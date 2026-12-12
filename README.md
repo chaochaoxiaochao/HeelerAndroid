@@ -87,13 +87,13 @@ UI 从 APK 内加载，远程终端内容不会作为页面执行。Java 通过 
 
 [Android CI](.github/workflows/android.yml) 在推送到 main 或 master、提交拉取请求以及手动运行时触发。工作流只需要读取仓库内容，使用 GitHub 托管的 Ubuntu 24.04 运行器。没有配置生产签名或发布到商店。
 
-1. 在仓库里打开 **Actions → Android CI**，选择一次成功的运行。点摘要中的 **Download Android debug APK**，或在 **Artifacts** 下载以 `.apk` 结尾的文件。私有仓库需要使用有权限的 GitHub 账号登录。APK 保留 14 天。
+1. 登录 GitHub，在仓库里打开 **Actions → Android CI**，选择一次成功的运行。点摘要中的 **Download Android debug APK**，或在 **Artifacts** 下载以 `.apk` 结尾的文件。APK 保留 14 天。
 2. 下载 **Heeler-test-reports**，解压后打开 `ci/pages/index.html` 查看页面截图。`ci/SHA256SUMS` 是同一次构建的 APK 摘要。测试记录和 Lint 报告保留 7 天，失败时也会尝试上传已有记录。
-3. 需要 Android 系统键盘测试时，选择 **Run workflow** 并勾选模拟器，使用全新的 Android 15 虚拟机验证直输、起草、取消、发送和模式切换。默认运行只在 Chromium 下检查页面交互。
+3. 推送到 main 或 master 时，工作流还会启动全新的 Android 15 模拟器，安装本次构建并验证直输、起草、取消、发送和模式切换。截图和日志保存在报告的 `ci/device/` 目录。拉取请求只做 Chromium 页面回归及构建、协议等主机端检查。手动运行时可在 **Run workflow** 勾选模拟器。
 
 **安装提示**　每台临时运行器生成独立的调试签名。手机已有同包名且签名不同的版本时，Android 会拒绝覆盖更新。卸载会丢失本机密钥和配置，先确认能重新配对。仓库不包含签名密钥。
 
-### 本地复现默认 CI
+### 本地复现构建和主机端检查
 
 Linux x86_64 需要 JDK 21、Android SDK 35、Node.js 24、OpenSSH Server、tmux、中文字体、Clang 和 LLD。设置好 JAVA_HOME、ANDROID_HOME，并将 LLVM 的 bin 目录加入 PATH。在普通用户拥有的目录运行，SSH 测试使用本机临时端口、测试密钥与临时目录。
 

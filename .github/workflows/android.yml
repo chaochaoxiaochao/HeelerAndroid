@@ -74,7 +74,7 @@ jobs:
         run: bash ci/test.sh
 
       - name: Run Android input tests on an emulator
-        if: github.event_name == 'workflow_dispatch' && inputs.emulator
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.emulator)
         timeout-minutes: 15
         run: bash ci/emulator.sh
 
