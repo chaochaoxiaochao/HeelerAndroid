@@ -1,0 +1,23 @@
+build/
+.gradle/
+.idea/
+local.properties
+fixture.*/
+*.jks
+node_modules/
+.kotlin/
+# Downloaded libraries and local artifacts
+/libs/*.jar
+/QA*/
+/dist/
+*.apk
+*.aab
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+**/captures/
+*.iml
+.DS_Store
