@@ -11,7 +11,7 @@ const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
 const ctx = vm.createContext({ TextEncoder });
 vm.runInContext(fs.readFileSync(path.join(__dirname, "../../assets/remote.js"), "utf8"), ctx);
-const fields = vm.runInContext('tmuxFields.map(f => "#{" + f + "}").join("\\t")', ctx);
+const fields = vm.runInContext("tmuxListFormat", ctx);
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "heeler-session-"));
 const env = { ...process.env, HOME: home, TMUX_TMPDIR: home, LC_ALL: "C.UTF-8", TERM: "xterm-256color" };
 delete env.TMUX;
@@ -55,13 +55,14 @@ async function main() {
   await until(() => response.includes("%session-changed"));
   const record = { session: "s1", file: "/home/test/.claude/projects/test/s1.jsonl", pid: +pane().pid };
   const json = JSON.stringify(record);
-  const special = JSON.stringify({ ...record, file: "/名 📎/a'b,\"\\{}; $USER #{pane_id} #(printf inert) #, #}.jsonl" });
+  const special = JSON.stringify({ ...record, file: "/名 📎/a'b,\"\\{}; $USER \\$HOME ${var} $_ $0 #{pane_id} #(printf inert) #, #}.jsonl" });
   const cases = ["", "legacy-id_1.2:/+", json, special, "all " + Array.from({length: 95}, (_, i) => String.fromCharCode(32 + i)).join("") + " end"];
   for (const [i, value] of cases.entries()) {
     setSession(value);
     const p = pane();
     assert(p.agent);
     assert.equal(p.tmuxSession, value);
+    assert.equal(ctx.tmuxSessionOutput(p), tmux("display-message", "-p", "-t", "%0", "#{@heeler-session}"));
     const wire = ctx.tmuxEncodedInput(p, "ALLOWED-" + i + "\r");
     assert.equal(wire.split("\n").length, 2);
     assert(!wire.includes("#(") && !wire.includes("#{pane_id}") && !wire.includes("$USER"));

@@ -65,7 +65,7 @@ const ctx = vm.createContext({
   },
 });
 vm.runInContext(fs.readFileSync("assets/remote.js", "utf8"), ctx);
-const format = vm.runInContext('tmuxFields.map(f=>"#{"+f+"}").join("\\t")', ctx);
+const format = vm.runInContext("tmuxListFormat", ctx);
 const list = () => ctx.fromTmux(host, t("list-panes", "-a", "-F", format));
 const capture = (id) => t("capture-pane", "-p", "-t", id);
 const until = async (f, describe) => {

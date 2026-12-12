@@ -114,6 +114,13 @@ const tmuxFields = [
   "@heeler-attach",
   "@heeler-session",
 ];
+// Some tmux releases (including 3.4) quote $NAME on stdout but compare
+// unquoted bytes inside if-shell -F. Probe that behavior on the same line.
+const tmuxListFormat = tmuxFields.map(x => "#{" + x + "}").join("\t") + "\t#{a:36}A";
+function tmuxSessionOutput(p) {
+  const raw = p.tmuxSession || "";
+  return p.tmuxQuotesDollar ? raw.replace(/\$(?=[A-Za-z_{])/g, () => "\\$") : raw;
+}
 function fromTmux(host, raw) {
   return raw
     .trimEnd()
@@ -136,7 +143,10 @@ function fromTmux(host, raw) {
         dead,
         privateAttach,
         tmuxSession = "",
+        dollarProbe,
       ] = line.split("\t");
+      const tmuxQuotesDollar = dollarProbe === "\\$A";
+      if (tmuxQuotesDollar) tmuxSession = tmuxSession.replace(/\\(\$[A-Za-z_{])/g, "$1");
       let command = kind;
       let meta = Object.fromEntries((status || "").split(":").map((w) => w.split("=")));
       status = meta.state || "";
@@ -151,6 +161,7 @@ function fromTmux(host, raw) {
         dead,
         privateAttach,
         tmuxSession,
+        tmuxQuotesDollar,
         backend: "tmux",
         pid,
         inMode,
@@ -176,7 +187,7 @@ async function inventory(h) {
     let tmux = await exec(
       h,
       "if command -v tmux >/dev/null; then echo tmux; tmux list-panes -a -F " +
-        quote(tmuxFields.map((x) => "#{" + x + "}").join("\t")) +
+        quote(tmuxListFormat) +
         " 2>/dev/null || :; fi; if test -S " +
         quote(h.socket) +
         "; then echo __HERDR__; fi",
@@ -293,7 +304,7 @@ function tmuxGuard(p, forInput = false) {
   const value =
     tmuxIdentity(p) +
     (forInput ? ":0:0" : "") +
-    (p.agent ? ":" + p.command + ":" + (p.tmuxSession || "") : "");
+    (p.agent ? ":" + p.command + ":" + tmuxSessionOutput(p) : "");
   return (
     "state=$(tmux -N display-message -p -t " +
     t +
@@ -553,7 +564,7 @@ async function promptAgent(p, text) {
         tmuxIDFormat +
           ":#{pane_current_command}:#{pane_in_mode}:#{synchronize-panes}:#{@heeler-session}:#{bracket_paste_flag}:#{@heeler-status}",
       );
-      const prefix = quote([tmuxIdentity(p), p.command, "0", "0", p.tmuxSession || "", ""].join(":"));
+      const prefix = quote([tmuxIdentity(p), p.command, "0", "0", tmuxSessionOutput(p), ""].join(":"));
       const target = quote(tmuxTarget(p)),
         buffer = "heeler-" + uid();
       // Recheck the foreground process group immediately before paste and Enter.
