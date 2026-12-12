@@ -4,14 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p libs build/host
 fetch_jar() {
-  local digest="$1" gav="$2" folder="$3" group name version jar path tmp
+  local digest="$1" gav="$2" folder="$3" group name version jar path tmp artifact
   IFS=: read -r group name version <<< "$gav"
   jar="$name-$version.jar"
   path="$folder/$jar"
   if [[ ! -f "$path" ]]; then
     tmp="$(mktemp "$folder/.jar.XXXXXX")"
-    curl --fail --silent --show-error --location --retry 3 --max-time 90 \
-      "https://repo.maven.apache.org/maven2/${group//./\/}/$name/$version/$jar" -o "$tmp"
+    artifact="${group//./\/}/$name/$version/$jar"
+    # Maven Central can throttle shared GitHub-hosted runner addresses.
+    curl -fsSL --retry 2 --max-time 90 \
+      "https://maven-central.storage-download.googleapis.com/maven2/$artifact" -o "$tmp" ||
+      curl -fsSL --retry 3 --max-time 90 "https://repo.maven.apache.org/maven2/$artifact" -o "$tmp"
     echo "$digest  $tmp" | sha256sum --check --status
     mv "$tmp" "$path"
   fi
