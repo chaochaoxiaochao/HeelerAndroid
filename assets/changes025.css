@@ -1,0 +1,145 @@
+/* The navigation bar sits inside the Android system insets. */
+#overlay > .sheet.gitPage {
+  --card: #1c1c1e;
+  --line: #39393b;
+  --muted: #909094;
+  --green: #39bd56;
+  --red: #ff766f;
+  --amber: #e5c28d;
+  --git-glass: #202022;
+  --git-selection: #0b0b0c;
+  --git-inset: 20px;
+  background: var(--bg);
+  height: 100%;
+  max-height: 100%;
+  max-width: none;
+  padding: 0 0 34px;
+  border-radius: 0;
+  scrollbar-width: none;
+}
+.gitPage::before, .gitPage .sheetGrip { display: none }
+.gitPage > .bar {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  height: 58px;
+  margin: 0;
+  padding: 0 var(--git-inset);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  background: var(--bg);
+}
+.gitPage .bar .round, .gitPage .bar .segment {
+  border: 1px solid #ffffff14;
+  box-shadow: inset 0 1px 2px #ffffff10, inset 0 -1px 2px #ffffff1a;
+  background: var(--git-glass);
+}
+.gitPage .bar .round { width: 44px; height: 44px; font-size: 22px }
+.gitPage .round svg { stroke-width: 2.6 }
+.gitPage .bar .segment { width: 158px; height: 48px; padding: 3px; gap: 6px }
+.gitPage .segment button { font-size: 15px; height: 40px; font-weight: 500; flex: 1 }
+.gitPage .segment .on { background: var(--git-selection) }
+.gitPage .gitList {
+  max-width: 800px;
+  margin: 37.5px auto 0;
+  padding: 0 var(--git-inset);
+}
+.gitPage .card { margin: 0; padding: 0 var(--git-inset); border-radius: 27px }
+.gitPage .gitSummary { padding-block: 15px; font-size: 15px }
+.gitSummary > * {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 8px;
+  min-height: 24px;
+}
+.gitName { flex-wrap: wrap; font-size: 17px; line-height: 22px; align-items: baseline }
+.gitName b { max-width: 100%; margin-right: auto }
+.gitSummary svg { width: 18px; height: 14px; color: var(--muted); stroke-width: 2.2 }
+.gitLatest .muted { flex: none }
+.gitLatest .arrow { margin-left: auto }
+.gitLatest .arrow svg { width: 14px; height: 18px; stroke-width: 3; color: var(--dim) }
+.gitLabel {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  height: 40px;
+  padding: 15px var(--git-inset) 9px;
+  font: 600 12px/16px Roboto, Arial, sans-serif;
+}
+.gitPage .cell { font-size: 16px; min-height: 52px; line-height: 21px }
+.gitPath { display: flex; gap: 6px; align-items: baseline; overflow: hidden }
+.gitPath > :first-child { flex: 0 0 auto; max-width: 100% }
+.gitPath .sub { font-size: 12px }
+.gitPath > .muted { font-size: 12px }
+.gitCounts {
+  display: inline-flex;
+  gap: 4px;
+  flex: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--muted);
+}
+.gitKind { font: 700 15px/20px "JetBrains Mono", monospace; text-align: center; width: 16px; flex: none; color: var(--green) }
+.gitKindM .gitKind { color: var(--amber) }
+.gitKindD .gitKind, .gitKindU .gitKind { color: var(--red) }
+.gitKindD .gitPath > :first-child { text-decoration: line-through }
+.sLight #overlay > .sheet.gitPage {
+  --line: #d7d7dc;
+  --green: #197633;
+  --red: #b83430;
+  --amber: #895708;
+  --muted: #686870;
+  --git-glass: #e3e3e7;
+  --git-selection: #fff;
+}
+@media (max-width: 360px) {
+  #overlay > .sheet.gitPage { --git-inset: 14px }
+  .gitPage .cell { gap: 8px }
+}
+@media (max-height: 500px) {
+  .gitPage .gitList { margin-top: 10px }
+}
+.gitDiff .bar { grid-template-columns: 44px minmax(0, 1fr) 44px }
+.gitTitle { min-width: 0; text-align: center; line-height: 20px; font-size: 17px }
+.gitTitle b { display: block }
+.gitTitle small { margin: 0; font: 12px/16px "JetBrains Mono", monospace }
+.gitDiff .segment { display: none }
+.gitInfo { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; padding: 9px 16px }
+.gitInfo .gitKind { border: 1.5px solid; border-radius: 5px; width: 18px; font-size: 12px; line-height: 16px }
+.gitInfo .gitCounts { margin-left: auto }
+.gitDiff pre { font: 13px/18px "JetBrains Mono", monospace; margin: 0; tab-size: 4; white-space: normal }
+.gitMeta { display: block; padding: 0 14px; font-size: 11px; color: var(--muted); white-space: pre-wrap }
+.gitMeta.hunk { background: #8882; border-block: 1px solid #8882; padding-block: 4px }
+.gitLine { display: flex; min-width: 0; --sign: var(--muted) }
+.gitLine.added { --sign: var(--green); background: #2fbd5130 }
+.gitLine.removed { --sign: var(--red); background: #f84c4533 }
+.gitGutter {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 9ch;
+  gap: 6px;
+  color: var(--sign);
+  text-align: right;
+  padding-inline: 6px;
+  font-size: 11px;
+  user-select: none;
+  flex: none;
+}
+.gitGutter span { min-width: 3ch }
+.added .gitGutter { background: #25b95123 }
+.removed .gitGutter { background: #fc544423 }
+.gitCode { padding-right: 8px; padding-left: 1ch; text-indent: -1ch; white-space: pre-wrap; min-width: 0 }
+.gitCode > span { color: var(--sign); font-weight: bold }
+.gitPair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.gitPair > :last-child { border-left: 1px solid var(--line) }
+.gitPair .gitGutter { min-width: 5ch }
+.gitFiller { background: repeating-linear-gradient(-45deg, transparent 0 4px, #8882 4px 5px) }
+@media (min-width: 760px) {
+  .gitDiff .bar:has(.segment) { grid-template-columns: 44px 1fr 158px 44px }
+  .gitDiff .bar:has(.segment) .gitTitle { padding-left: 168px }
+  .gitDiff .segment { display: flex }
+}

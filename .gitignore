@@ -21,3 +21,6 @@ node_modules/
 **/captures/
 *.iml
 .DS_Store
+# Optional upstream test captures stay local. Public tests use generated examples.
+/tests/core/herdr-core-agent-rule-v1.json
+/tests/usage-v1.json

@@ -1,0 +1,53 @@
+import java.security.MessageDigest
+
+plugins {
+    id 'com.android.application' version '8.7.3'
+    id 'org.jetbrains.kotlin.android' version '2.0.21'
+}
+android {
+    namespace 'dev.heeler'
+    compileSdk 35
+    buildToolsVersion "35.0.0"
+    defaultConfig {
+        applicationId 'dev.heeler'
+        minSdk 28
+        targetSdk 35
+        versionCode 10
+        versionName '0.2.8'
+        testInstrumentationRunner 'dev.heeler.DeviceChecks'
+    }
+    kotlinOptions { jvmTarget = '11' }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    sourceSets {
+        androidTest.java.srcDirs = ['tests/device']
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['src']
+            res.srcDirs = ['res']
+            assets.srcDirs = ['assets']
+        }
+    }
+    packaging {
+        resources.excludes += ['META-INF/*.SF','META-INF/*.RSA','META-INF/*.DSA','META-INF/versions/**']
+    }
+}
+dependencies {
+    // Android Studio can resolve Maven directly. The CI and standalone JVM
+    // tests also support the checksum-verified jars prepared by ci/deps.sh.
+    file("gradle/libraries.txt").eachLine { line ->
+        def (digest, gav) = line.tokenize()
+        def (groupId, artifact, version) = gav.split(':')
+        def jar = file("libs/${artifact}-${version}.jar")
+        if (jar.isFile()) {
+            def actual = MessageDigest.getInstance("SHA-256").digest(jar.bytes).encodeHex().toString()
+            if (actual != digest) throw new GradleException("Invalid checksum for $jar.name")
+            implementation files(jar)
+        } else {
+            implementation "${gav}@jar"
+        }
+    }
+}
+apply from: 'native.gradle'

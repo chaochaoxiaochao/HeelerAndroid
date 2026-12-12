@@ -1,0 +1,2630 @@
+"use strict";
+let terminal,
+  fit,
+  watch,
+  tid = "",
+  poller,
+  mode = "",
+  ctrl = false,
+  more = false,
+  scrollTop = 0;
+const drafts = new Map();
+// Track only whether this phone has typed a potentially unfinished line.
+// Never store the actual PTY keystrokes or assume a remote editor is empty.
+const pendingDirect = new Set();
+const pendingWarning = "刚才直输的文字可能还在终端输入行。继续发送可能会把两段文字一起提交。";
+function noteDirect(p, text) {
+  if (!p?.agent || !text) return;
+  const id = targetID(p);
+  if (text === "\r" || text === "\x03" || text === "\x15") pendingDirect.delete(id);
+  else if (!text.startsWith("\x1b") && /[^\x00-\x1f\x7f]/.test(text)) pendingDirect.add(id);
+}
+/*
+Palette data from https://github.com/mbadolato/iTerm2-Color-Schemes
+fc1d21af4bdca222fcff1ec7f0e65c97094edd4e
+MIT License
+
+Copyright (c) 2011 to Present Mark Badolato
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+This license covers the iTerm-Color-Schemes repository collection of themes. 
+
+The copyright/license for each individual theme belongs to the author of that theme.
+*/
+const themes = {
+  Default: [
+    "#151515 #ac4142 #7e8e50 #e5b567 #6c99bb #9f4e85 #7dd6cf #d0d0d0 #505050 #ac4142 #7e8e50 #e5b567 #6c99bb #9f4e85 #7dd6cf #f5f5f5 #212121 #d0d0d0 #d0d0d0 #151515 #303030 #d0d0d0",
+    "#000000 #aa3731 #448c27 #cb9000 #325cc0 #7a3e9d #0083b2 #b7b7b7 #777777 #f05050 #60cb00 #f2af50 #007acc #e64ce6 #00aacb #f7f7f7 #f7f7f7 #000000 #007acc #bfdbfe #bfdbfe #000000",
+  ],
+  Vesper: [
+    "#101010 #f5a191 #90b99f #e6b99d #aca1cf #e29eca #ea83a5 #a0a0a0 #7e7e7e #ff8080 #99ffe4 #ffc799 #b9aeda #ecaad6 #f591b2 #ffffff #101010 #ffffff #acb1ab #ffffff #988049 #b9beb8",
+  ],
+  "Apple System Colors": [
+    "#1a1a1a #cc372e #26a439 #cdac08 #0869cb #9647bf #479ec2 #98989d #464646 #ff453a #32d74b #ffd60a #0a84ff #bf5af2 #76d6ff #ffffff #1e1e1e #ffffff #98989d #ffffff #3f638b #ffffff",
+    "#1a1a1a #cc372e #26a439 #cdac08 #0869cb #9647bf #479ec2 #98989d #464646 #ff453a #32d74b #e5bc00 #0a84ff #bf5af2 #69c9f2 #ffffff #feffff #000000 #98989d #ffffff #abd8ff #000000",
+  ],
+  Dracula: [
+    "#21222c #ff5555 #50fa7b #f1fa8c #bd93f9 #ff79c6 #8be9fd #f8f8f2 #6272a4 #ff6e6e #69ff94 #ffffa5 #d6acff #ff92df #a4ffff #ffffff #282a36 #f8f8f2 #f8f8f2 #282a36 #44475a #ffffff",
+  ],
+  Solarized: [
+    "#073642 #dc322f #859900 #b58900 #268bd2 #d33682 #2aa198 #eee8d5 #335e69 #cb4b16 #586e75 #657b83 #839496 #6c71c4 #93a1a1 #fdf6e3 #002b36 #839496 #839496 #073642 #073642 #93a1a1",
+    "#073642 #dc322f #859900 #b58900 #268bd2 #d33682 #2aa198 #bbb5a2 #002b36 #cb4b16 #586e75 #657b83 #839496 #6c71c4 #93a1a1 #fdf6e3 #fdf6e3 #657b83 #657b83 #eee8d5 #eee8d5 #586e75",
+  ],
+  Catppuccin: [
+    "#45475a #f38ba8 #a6e3a1 #f9e2af #89b4fa #f5c2e7 #94e2d5 #bac2de #585b70 #f7aec2 #c2ecbf #fcd682 #aeccfc #f398da #b1eae1 #a6adc8 #1e1e2e #cdd6f4 #f5e0dc #1e1e2e #f5e0dc #1e1e2e",
+    "#bcc0cc #d20f39 #40a02b #df8e1d #1e66f5 #ea76cb #179299 #5c5f77 #acb0be #e7103f #46b02f #e49931 #3878f6 #ef95d7 #19a1a8 #6c6f85 #eff1f5 #4c4f69 #dc8a78 #eff1f5 #dc8a78 #eff1f5",
+  ],
+  "Tokyo Night": [
+    "#15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #ff899d #9fe044 #faba4a #8db0ff #c7a9ff #a4daff #c0caf5 #1a1b26 #c0caf5 #c0caf5 #1a1b26 #283457 #c0caf5",
+    "#e9e9ed #f52a65 #587539 #8c6c3e #2e7de9 #9854f1 #007197 #6172b0 #a1a6c5 #ff4774 #5c8524 #a27629 #358aff #a463ff #007ea8 #3760bf #e1e2e7 #3760bf #3760bf #e1e2e7 #99a7df #3760bf",
+  ],
+  Gruvbox: [
+    "#282828 #cc241d #98971a #d79921 #458588 #b16286 #689d6a #a89984 #928374 #fb4934 #b8bb26 #fabd2f #83a598 #d3869b #8ec07c #ebdbb2 #282828 #ebdbb2 #ebdbb2 #282828 #665c54 #ebdbb2",
+    "#fbf1c7 #cc241d #98971a #d79921 #458588 #b16286 #689d6a #7c6f64 #928374 #9d0006 #79740e #b57614 #076678 #8f3f71 #427b58 #3c3836 #fbf1c7 #3c3836 #3c3836 #fbf1c7 #3c3836 #fbf1c7",
+  ],
+  Nord: [
+    "#3b4252 #bf616a #a3be8c #ebcb8b #81a1c1 #b48ead #88c0d0 #e5e9f0 #596377 #bf616a #a3be8c #ebcb8b #81a1c1 #b48ead #8fbcbb #eceff4 #2e3440 #d8dee9 #eceff4 #282828 #eceff4 #4c566a",
+    "#3b4252 #bf616a #96b17f #c5a565 #81a1c1 #b48ead #7bb3c3 #a5abb6 #4c566a #bf616a #96b17f #c5a565 #81a1c1 #b48ead #82afae #eceff4 #e5e9f0 #414858 #7bb3c3 #3b4252 #d8dee9 #4c556a",
+  ],
+  "Monokai Pro": [
+    "#2d2a2e #ff6188 #a9dc76 #ffd866 #fc9867 #ab9df2 #78dce8 #fcfcfa #727072 #ff6188 #a9dc76 #ffd866 #fc9867 #ab9df2 #78dce8 #fcfcfa #2d2a2e #fcfcfa #c1c0c0 #8e8d8d #5b595c #fcfcfa",
+    "#faf4f2 #e14775 #269d69 #cc7a0a #e16032 #7058be #1c8ca8 #29242a #a59fa0 #e14775 #269d69 #cc7a0a #e16032 #7058be #1c8ca8 #29242a #faf4f2 #29242a #706b6e #a39ea1 #bfb9ba #29242a",
+  ],
+  "Rosé Pine": [
+    "#26233a #eb6f92 #31748f #f6c177 #9ccfd8 #c4a7e7 #ebbcba #e0def4 #6e6a86 #eb6f92 #31748f #f6c177 #9ccfd8 #c4a7e7 #ebbcba #e0def4 #191724 #e0def4 #e0def4 #191724 #403d52 #e0def4",
+    "#f2e9e1 #b4637a #286983 #ea9d34 #56949f #907aa9 #d7827e #575279 #9893a5 #b4637a #286983 #ea9d34 #56949f #907aa9 #d7827e #575279 #faf4ed #575279 #575279 #faf4ed #dfdad9 #575279",
+  ],
+  Ayu: [
+    "#11151c #ea6c73 #7fd962 #f9af4f #53bdfa #cda1fa #90e1c6 #c7c7c7 #686868 #f07178 #aad94c #ffb454 #59c2ff #d2a6ff #95e6cb #ffffff #0b0e14 #bfbdb6 #e6b450 #0b0e14 #409fff #0b0e14",
+    "#000000 #ea6c6d #6cbf43 #eca944 #3199e1 #9e75c7 #46ba94 #bababa #686868 #f07171 #86b300 #f2ae49 #399ee6 #a37acc #4cbf99 #d1d1d1 #f8f9fa #5c6166 #ffaa33 #f8f9fa #035bd6 #f8f9fa",
+  ],
+  "One Half": [
+    "#282c34 #e06c75 #98c379 #e5c07b #61afef #c678dd #56b6c2 #dcdfe4 #5d677a #e06c75 #98c379 #e5c07b #61afef #c678dd #56b6c2 #dcdfe4 #282c34 #dcdfe4 #a3b3cc #e9ecf1 #474e5d #dcdfe4",
+    "#383a42 #e45649 #50a14f #c18401 #0184bc #a626a4 #0997b3 #bababa #4f525e #e06c75 #98c379 #d8b36e #61afef #c678dd #56b6c2 #ffffff #fafafa #383a42 #a5b4e5 #383a42 #bfceff #383a42",
+  ],
+  Kanagawa: [
+    "#090618 #c34043 #76946a #c0a36e #7e9cd8 #957fb8 #6a9589 #c8c093 #727169 #e82424 #98bb6c #e6c384 #7fb4ca #938aa9 #7aa89f #dcd7ba #1f1f28 #dcd7ba #dcd7ba #1f1f28 #dcd7ba #1f1f28",
+    "#1f1f28 #c84053 #6f894e #77713f #4d699b #b35b79 #597b75 #545464 #8a8980 #d7474b #6e915f #836f4a #6693bf #624c83 #5e857a #43436c #f2ecbc #545464 #43436c #f2ecbc #545464 #f2ecbc",
+  ],
+  Everforest: [
+    "#7a8478 #e67e80 #a7c080 #dbbc7f #7fbbb3 #d699b6 #83c092 #f2efdf #a6b0a0 #f85552 #8da101 #dfa000 #3a94c5 #df69ba #35a77c #fffbef #1e2326 #d3c6aa #e69875 #4c3743 #4c3743 #d3c6aa",
+    "#7a8478 #e67e80 #9ab373 #c1a266 #7fbbb3 #d699b6 #83c092 #b2af9f #a6b0a0 #f85552 #8da101 #dfa000 #3a94c5 #df69ba #35a77c #fffbef #efebd4 #5c6a72 #f57d26 #eaedc8 #eaedc8 #5c6a72",
+  ],
+  GitHub: [
+    "#2f3742 #ff7b72 #3fb950 #d29922 #58a6ff #be8fff #39c5cf #f0f6fc #656c76 #ffa198 #56d364 #e3b341 #79c0ff #d2a8ff #56d4dd #ffffff #0d1117 #f0f6fc #2f81f7 #6fc1ff #f0f6fc #0d1117",
+    "#1f2328 #cf222e #116329 #4d2d00 #0969da #8250df #1b7c83 #59636e #393f46 #a40e26 #1a7f37 #633c01 #218bff #a475f9 #3192aa #818b98 #ffffff #1f2328 #0969da #3c9cff #1f2328 #ffffff",
+  ],
+  "Night Owl": [
+    "#011627 #ef5350 #22da6e #addb67 #82aaff #c792ea #21c7a8 #ffffff #575656 #ef5350 #22da6e #ffeb95 #82aaff #c792ea #7fdbca #ffffff #011627 #d6deeb #7e57c2 #ffffff #5f7e97 #dfe5ee",
+    "#011627 #d3423e #2aa298 #daaa01 #4876d6 #403f53 #08916a #7a8181 #7a8181 #f76e6e #49d0c5 #dac26b #5ca7e4 #697098 #00c990 #989fb1 #ffffff #403f53 #403f53 #fbfbfb #f2f2f2 #403f53",
+  ],
+  Iceberg: [
+    "#1e2132 #e27878 #b4be82 #e2a478 #84a0c6 #a093c7 #89b8c2 #c6c8d1 #6b7089 #e98989 #c0ca8e #e9b189 #91acd1 #ada0d3 #95c4ce #d2d4de #161821 #c6c8d1 #c6c8d1 #161821 #c6c8d1 #161821",
+    "#dcdfe7 #cc517a #668e3d #c57339 #2d539e #7759b4 #3f83a6 #33374c #8389a3 #cc3768 #598030 #b6662d #22478e #6845ad #327698 #262a3f #e8e9ec #33374c #33374c #e8e9ec #33374c #e8e9ec",
+  ],
+  Flexoki: [
+    "#100f0f #d14d41 #879a39 #d0a215 #4385be #ce5d97 #3aa99f #878580 #575653 #af3029 #66800b #ad8301 #205ea6 #a02f6f #24837b #cecdc3 #100f0f #cecdc3 #cecdc3 #100f0f #403e3c #cecdc3",
+    "#100f0f #af3029 #66800b #ad8301 #205ea6 #a02f6f #24837b #6f6e69 #b7b5ac #d14d41 #879a39 #d0a215 #4385be #ce5d97 #3aa99f #cecdc3 #fffcf0 #100f0f #100f0f #fffcf0 #cecdc3 #100f0f",
+  ],
+  Selenized: [
+    "#184956 #fa5750 #75b938 #dbb32d #4695f7 #f275be #41c7b9 #adbcbc #72898f #ff665c #84c747 #ebc13d #58a3ff #ff84cd #53d6c7 #cad8d9 #103c48 #adbcbc #adbcbc #103c48 #184956 #53d6c7",
+    "#ece3cc #d2212d #489100 #ad8900 #0072d4 #ca4898 #009c8f #53676d #909995 #cc1729 #428b00 #a78300 #006dce #c44392 #00978a #3a4d53 #fbf3db #53676d #53676d #fbf3db #ece3cc #00978a",
+  ],
+  Modus: [
+    "#000000 #ff5f59 #44bc44 #d0bc00 #2fafff #feacd0 #00d3d0 #a6a6a6 #595959 #ff7f9f #00c06f #fec43f #79a8ff #b6a0ff #6ae4b9 #ffffff #000000 #ffffff #ffffff #000000 #5a5a5a #ffffff",
+    "#000000 #a60000 #006800 #6f5500 #0031a9 #721045 #005e8b #a6a6a6 #595959 #972500 #00663f #884900 #3548cf #531ab6 #005f5f #595959 #ffffff #000000 #000000 #ffffff #bdbdbd #000000",
+  ],
+  Tomorrow: [
+    "#000000 #cc6666 #b5bd68 #f0c674 #81a2be #b294bb #8abeb7 #ffffff #4c4c4c #cc6666 #b5bd68 #f0c674 #81a2be #b294bb #8abeb7 #ffffff #1d1f21 #c5c8c6 #c5c8c6 #1d1f21 #373b41 #c5c8c6",
+    "#000000 #c82829 #718c00 #eab700 #4271ae #8959a8 #3e999f #bfbfbf #000000 #c82829 #718c00 #eab700 #4271ae #8959a8 #3e999f #ffffff #ffffff #4d4d4c #4d4d4c #ffffff #d6d6d6 #4d4d4c",
+  ],
+  Melange: [
+    "#34302c #bd8183 #78997a #e49b5d #7f91b2 #b380b0 #7b9695 #c1a78e #867462 #d47766 #85b695 #ebc06d #a3a9ce #cf9bc2 #89b3b6 #ece1d7 #292522 #ece1d7 #ece1d7 #292522 #ece1d7 #403a36",
+    "#e9e1db #c77b8b #6e9b72 #bc5c00 #7892bd #be79bb #739797 #7d6658 #a98a78 #bf0021 #3a684a #a06d00 #465aa4 #904180 #3d6568 #54433a #f1f1f1 #54433a #54433a #f1f1f1 #54433a #d9d3ce",
+  ],
+  Zenbones: [
+    "#1c1917 #de6e7c #819b69 #b77e64 #6099c0 #b279a7 #66a5ad #b4bdc3 #4d4540 #e8838f #8bae68 #d68c67 #61abda #cf86c1 #65b8c1 #888f94 #1c1917 #b4bdc3 #c4cacf #1c1917 #3d4042 #b4bdc3",
+    "#f0edec #a8334c #4f6c31 #944927 #286486 #88507d #3b8992 #2c363c #b5a7a0 #94253e #3f5a22 #803d1c #1d5573 #7b3b70 #2b747c #4f5e68 #f0edec #2c363c #2c363c #f0edec #cbd9e3 #2c363c",
+  ],
+  "One Dark": [
+    "#21252b #e06c75 #98c379 #e5c07b #61afef #c678dd #56b6c2 #abb2bf #767676 #e06c75 #98c379 #e5c07b #61afef #c678dd #56b6c2 #abb2bf #21252b #abb2bf #528bff #21252b #323844 #abb2bf",
+  ],
+  Snazzy: [
+    "#000000 #fc4346 #50fb7c #f0fb8c #49baff #fc4cb4 #8be9fe #ededec #555555 #fc4346 #50fb7c #f0fb8c #49baff #fc4cb4 #8be9fe #ededec #1e1f29 #ebece6 #e4e4e4 #a9a9a9 #81aec6 #000000",
+  ],
+  "Oceanic Next": [
+    "#162c35 #ec5f67 #99c794 #fac863 #6699cc #c594c5 #5fb3b3 #ffffff #65737e #ec5f67 #99c794 #fac863 #6699cc #c594c5 #5fb3b3 #ffffff #162c35 #c0c5ce #c0c5ce #1b2b34 #4f5b66 #c0c5ce",
+  ],
+  Poimandres: [
+    "#1a1e28 #d0679d #5de4c7 #fffac2 #89ddff #fcc5e9 #add7ff #ffffff #a6accd #d0679d #5de4c7 #fffac2 #add7ff #fae4fc #89ddff #ffffff #1a1e28 #a6accd #ffffff #1a1e29 #a6accd #ffffff",
+  ],
+  Horizon: [
+    "#000000 #e95678 #29d398 #fab795 #26bbd9 #ee64ac #59e1e3 #e5e5e5 #666666 #ec6a88 #3fdaa4 #fbc3a7 #3fc4de #f075b5 #6be4e6 #e5e5e5 #1c1e26 #d5d8da #6c6f93 #9fa2c6 #6c6f93 #1c1e26",
+  ],
+  Zenburn: [
+    "#4d4d4d #7d5d5d #60b48a #f0dfaf #5d6d7d #dc8cc3 #8cd0d3 #dcdccc #709080 #dca3a3 #c3bf9f #e0cf9f #94bff3 #ec93d3 #93e0e3 #ffffff #3f3f3f #dcdccc #73635a #000000 #21322f #c2d87a",
+  ],
+};
+const colorNames =
+  "black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite background foreground cursor cursorAccent selectionBackground selectionForeground".split(
+    " ",
+  );
+function appearanceTheme(light) {
+  const saved = localStorage[light ? "lightPalette" : "darkPalette"] ||
+    ((localStorage.themeLight === "1") === light && !localStorage.lightPalette && !localStorage.darkPalette ? localStorage.theme : "");
+  return Object.prototype.hasOwnProperty.call(themes, saved) ? saved : light ? "Vesper" : "Dracula";
+}
+const themeName = () => appearanceTheme(localStorage.themeLight === "1");
+function theme(name = themeName(), light = localStorage.themeLight === "1") {
+  const palette = (themes[name][+light] || themes[name][0]).split(" ");
+  return Object.fromEntries(colorNames.map((key, i) => [key, palette[i]]));
+}
+const fontFaces = ["JetBrains Mono", "IBM Plex Mono", "monospace"];
+const face = () => (fontFaces.includes(localStorage.face) ? localStorage.face : fontFaces[0]);
+function setFace(t) {
+  const family = face();
+  t.options.fontFamily = family + ", monospace";
+  const size = t.options.fontSize;
+  if (family === "monospace") return;
+  Promise.all([400, 700].map((weight) => document.fonts.load(weight + " " + size + 'px "' + family + '"')))
+    .then(() => {
+      if (t !== terminal) return;
+      t.options.fontFamily = '"' + family + '", monospace';
+      fit.fit();
+      t.refresh(0, t.rows - 1);
+    })
+    .catch(() => toast("终端字体加载失败"));
+}
+function appearance() {
+  const names = Object.keys(themes);
+  sheet(
+    "终端外观",
+    '<div id="theme-preview"></div>' +
+      '<label class="field">配色<select id="theme">' +
+      names
+        .map((n) => "<option " + (themeName() === n ? "selected" : "") + ">" + esc(n) + "</option>")
+        .join("") +
+      "</select></label>" +
+      '<label class="field">外观<select id="theme-light"><option value="0">深色</option><option value="1" ' +
+      (localStorage.themeLight === "1" ? "selected" : "") +
+      ">浅色</option></select></label>" +
+      '<label class="field">字体<select id="fontFace">' +
+      fontFaces
+        .map(
+          (f) =>
+            "<option " +
+            (face() === f ? "selected" : "") +
+            ' value="' +
+            f +
+            '">' +
+            (f === "monospace" ? "系统等宽字体" : f) +
+            "</option>",
+        )
+        .join("") +
+      "</select></label>" +
+      field("字号（4–32）", "size", localStorage.size || 8, "number") +
+      btn(
+        "完成",
+        () => {
+          localStorage.face = $("#fontFace").value;
+          localStorage.theme = $("#theme").value;
+          localStorage.themeLight = $("#theme-light").value;
+          localStorage[localStorage.themeLight === "1" ? "lightPalette" : "darkPalette"] = localStorage.theme;
+          localStorage.colorMode = localStorage.themeLight === "1" ? "light" : "dark";
+          if (typeof updateColorMode === "function") updateColorMode();
+          localStorage.size = Math.round(Math.max(4, Math.min(32, +$("#size").value || 8)));
+          applyTheme();
+          if (terminal) {
+            terminal.options.theme = theme();
+            terminal.options.fontSize = terminalPixels(+localStorage.size);
+            setFace(terminal);
+            fit.fit();
+          }
+          dismiss();
+        },
+        "primary",
+      ),
+  );
+  const preview = () => {
+    $("#theme-preview").style.setProperty("--previewFont", $("#fontFace").value);
+    const name = $("#theme").value;
+    const t = theme(name, $("#theme-light").value === "1");
+    
+    $("#theme-preview").innerHTML =
+      '<div class="sample" style="background:' +
+      t.background +
+      ";color:" +
+      t.foreground +
+      ";font-size:" +
+      Math.max(4, Math.min(32, +$("#size").value || 8)) +
+      'pt"><span style="color:' +
+      t.green +
+      '">❯ </span>git status<br>On branch <span style="color:' +
+      t.blue +
+      '">main</span><br>' +
+      colorNames
+        .slice(0, 16)
+        .map((key) => '<i style="background:' + t[key] + '"></i>')
+        .join("") +
+      "</div>";
+  };
+  $("#theme-light").oninput = () => {
+    $("#theme").value = appearanceTheme($("#theme-light").value === "1");
+    preview();
+  };
+  for (const sel of ["#theme", "#size", "#fontFace"]) $(sel).oninput = preview;
+  preview();
+}
+function applyTheme() {
+  // Chat uses the neutral reading surface until a palette is chosen explicitly.
+  const t = mode === "chat" && localStorage.themeLight !== "1" && !localStorage.darkPalette && !localStorage.theme
+    ? theme("Vesper", false) : theme();
+  main.style.setProperty("--surface", t.background);
+  main.style.setProperty("--terminal-ink", t.foreground);
+}
+function snippets(insert) {
+  let list = JSON.parse(localStorage.snips || "[]");
+  function save() {
+    localStorage.snips = JSON.stringify(list);
+    snippets(insert);
+  }
+  sheet(
+    "常用片段",
+    card(
+      list
+        .map(
+          (v, i) =>
+            '<div class="cell">' +
+            btn(
+              '<span class="clip">' + esc(v) + "</span>",
+              () => {
+                if (insert) {
+                  dismiss();
+                  append(v);
+                } else $("#snippet").value = v;
+              },
+              "grow",
+            ) +
+            ib(
+              "trash-2",
+              () => {
+                list.splice(i, 1);
+                save();
+              },
+              "删除",
+              "red",
+            ) +
+            "</div>",
+        )
+        .join(""),
+    ) +
+      '<label class="field">新片段<textarea rows="3" id="snippet"></textarea></label>' +
+      btn(
+        "添加",
+        () => {
+          let s = $("#snippet").value.trim();
+          if (s) {
+            list.push(s);
+            save();
+          }
+        },
+        "primary",
+      ),
+  );
+}
+function stopDetail() {
+  clearRepeat();
+  clearInterval(poller);
+  watch?.disconnect();
+  if (tid && window.Android) call("close", { tid }).catch(showError);
+  if (tid && current?.backend === "tmux") forgetTmux(tid);
+  tid = "";
+  terminal?.dispose();
+  terminal = null;
+  current = null;
+  ctrl = more = alt = shift = false;
+  resetModifiers();
+}
+function leave() {
+  stopDetail();
+  dismiss();
+  render();
+  main.scrollTop = scrollTop;
+}
+// The header changes the detail surface. The pen changes terminal input only.
+// Keep their preferences separate, including when trying the demo. Do not
+// import the old agentInput flag from the chat-first UI.
+function agentPreference(key, value) {
+  const name = (demo ? "demo." : "") + "agent." + key;
+  try {
+    if (value !== undefined) localStorage.setItem(name, value);
+    return localStorage.getItem(name);
+  } catch { return null; }
+}
+function showAgentSurface(p, view) {
+  if (openPane(p, view)) agentPreference("surface", view);
+}
+function openPane(p, view, takeover = false) {
+  if (p.backend !== "ssh" && !liveRow(p, targetID(p))) {
+    toast(staleAgent);
+    return false;
+  }
+  view ??= p.agent && agentPreference("surface") === "chat" ? "chat" : "terminal";
+  if (!current) scrollTop = main.scrollTop;
+  stopDetail();
+  dismiss();
+  current = p;
+  mode = view;
+  nav.hidden = true;
+  main.className = "detail";
+  applyTheme();
+  main.scrollTop = 0;
+  let chat = view === "chat";
+  main.classList.toggle("chat-view", chat);
+  main.classList.toggle("shell-view", !p.agent);
+  const live = !chat && p.agent;
+  main.classList.toggle("agent-term", !!live);
+  main.classList.toggle("header-open", live && localStorage.agentHeader === "open");
+  directMode = !chat && (!p.agent || agentPreference("inputMode") !== "composer");
+  const switcher = switcherItems(p);
+  mount(
+    main,
+    '<div class="caption">' +
+      ib("chevron-left", leave, "返回", "round") +
+      btn(
+        '<span class="clip"><b>' +
+          esc(p.name) +
+          "</b><small>" +
+          (chat ? mark(p) + " · " + esc([p.model || p.group || p.kind || p.host.name, p.effort].filter(Boolean).join(" · "))
+            : esc(p.kind || p.host.name) + " · " + esc(p.group || p.host.addr)) +
+          "</small></span>",
+        () => menu(p),
+        "grow",
+      ) +
+      bubble(
+        (p.agent
+          ? btn(
+              chat ? icon("message-square-code") : terminalIcon("chat"),
+              () => showAgentSurface(p, chat ? "terminal" : "chat"),
+              "", chat ? "实时终端" : "对话",
+            )
+          : "") + ib("ellipsis", () => menu(p), "更多"),
+      ) +
+      "</div>" +
+      '<div id="screen" class="' +
+      (chat ? "chat" : "") +
+      '"></div>' +
+      (chat ? '<div class="chatJump"><div hidden>' +
+        '<button hidden aria-label="上一条消息" title="长按回到开头">' + icon("chevron-up") + '</button>' +
+        '<button hidden aria-label="下一条消息" title="长按跳到最新">' + icon("chevron-down") + '</button></div></div>' : "") +
+      (live ? '<aside id="termFloat">' +
+        ib("chevron-left", () => workspaceOverview(p), "工作区终端") +
+        ib("chevron-up", () => scrollTerm(-1), "上一条输出") +
+        ib("chevron-down", () => scrollTerm(1), "下一条输出") + '</aside>' : "") +
+      '<div id="blocked"></div>' +
+      (live ? liveStatus(p) : '') +
+      '<section id="inputCard"><div class="composerGrip" aria-hidden="true"></div>' +
+      (live ? "" : chat ? '<div class="status">' + chatStatus(p) + "</div>" : '<div class="status">' +
+      dot(p) +
+      '<span class="grow clip">' +
+      esc(p.status || "SSH") +
+      " · " +
+      esc(p.cwd) +
+      "</span>" +
+      btn(diff(p) || icon("git-branch"), () => changes(p), "", "更改") +
+      " " +
+      (p.host.ms || 0) +
+      " ms</div>") +
+      '<div id="tools"></div><div class="strip"><div class="switcher">' +
+      switcherHTML(switcher, p, view) +
+      '</div><div id="inputButtons"></div></div></section><div id="keyDock"></div>',
+  );
+  bindChips(switcher);
+  if (!chat) openTerminal(p, takeover).catch(showError);
+  keyboard(p);
+  if (chat) {
+    applyChatType($("#screen"));
+    loadChat(p);
+  }
+  $(".chip.active")?.scrollIntoView({ block: "nearest", inline: "center" });
+  return true;
+}
+function chatStatus(p) {
+  const labels = {idle:"空闲",running:"运行中",working:"运行中",blocked:"等待回应",done:"已完成",error:"错误"};
+  const branch = p.branch || (demo ? "main" : "");
+  const location = branch || p.group || p.cwd || p.host.name;
+  return '<span class="chatState" style="color:' + color(p) + '">' + dot(p) +
+    esc(labels[p.status] || "未知") + '</span>' +
+    (p.permissionMode ? '<span class="chatMode clip">' + esc(p.permissionMode) + '</span>' : "") +
+    btn('<span class="grow clip">' + icon(branch ? "git-branch" : "folder") + esc(location) + '</span>' +
+      diff(p), () => changes(p), "chatChanges", "更改") +
+    '<span class="chatLatency">' + esc(p.host.ms ?? "—") + ' ms</span>';
+}
+function terminalIcon(name) {
+  const shapes = {
+    chat: '<path d="M5.5 3.5h13A4 4 0 0 1 22.5 7.5v7a4 4 0 0 1-4 4H12l-5 4v-4H5.5a4 4 0 0 1-4-4v-7a4 4 0 0 1 4-4Z"/><path d="M7 9h10m-10 4h6"/>',
+    keys: Array.from({length:9},(_,i) =>
+      '<rect x="'+ (2+(i%3)*7.5) +'" y="'+ (2+Math.floor(i/3)*7.5) +'" width="5" height="5" rx="1.4"/>').join(""),
+    skills: '<path stroke="none" fill="currentColor" d="M13 4c0 7 2 10 8 10-6 0-8 3-8 10 0-7-2-10-8-10 6 0 8-3 8-10ZM6 1q0 5 4 5-4 0-4 5 0-5-4-5 4 0 4-5Z"/>',
+    snips: '<path d="M6 2h12a4 4 0 0 1 4 4v9a4 4 0 0 1-4 4h-5l-5 3.5V19H6a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4Z"/><path d="M8 8h2l-2 4m6-4h2l-2 4" stroke-width="2.5"/>',
+  };
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">' + shapes[name] + '</svg>';
+}
+function liveStatus(p) {
+  const labels = {idle:"空闲",running:"运行中",working:"运行中",blocked:"等待回应",done:"已完成",error:"错误"};
+  const label = labels[p.status] || "状态未知";
+  return '<div class="agentMeta">' +
+    btn(dot(p) + label, leave, "agentState", "返回") +
+    btn(esc(p.host.ms ?? "—") + " ms", () => changes(p), "agentLatency", "更改") + "</div>";
+}
+function workspaceOverview(p) {
+  const panes = (p.host.items || []).filter(x => sameCreationGroup(p,x) && (p.workspace != null || x.group === p.group));
+  sheet(p.group || "工作区终端", card(panes.map(x => {
+    const key = targetID(x);
+    return cell(x.agent ? "sparkles" : "square-terminal", x.name, () => {
+      const next = liveRow(x,key);
+      if (!next || current !== p || !sameCreationGroup(next,p)) return toast(staleAgent);
+      dismiss();
+      switchTarget(next, "terminal");
+    }, key === targetID(p) ? icon("check") : arrow, x.cwd);
+  }).join("") + cell("plus","新建终端",() => newPane(false,p))));
+  $(".sheet").classList.add("workspaceOverview");
+}
+// Only scroll xterm's local transcript. Never synthesize cursor keys in the PTY.
+function scrollTerm(direction) {
+  const b = terminal?.buffer.active;
+  if (!b || !b.baseY) return toast("没有可滚动的历史输出");
+  for (let i=b.viewportY+direction; i>=0 && i<=b.baseY; i+=direction) {
+    const line = b.getLine(i);
+    if (!line?.isWrapped && /^\s*[❯›>$]\s/.test(line?.translateToString(true))) {
+      terminal.scrollToLine(i);
+      return;
+    }
+  }
+  terminal.scrollPages(direction);
+}
+function menu(p) {
+  sheet(
+    p.name,
+    card(
+      (main.classList.contains("agent-term") ?
+        cell("chevron-left","返回列表",leave) +
+        cell("maximize-2", main.classList.contains("header-open") ? "收起标题栏" : "展开标题栏", () => {
+          localStorage.agentHeader = main.classList.toggle("header-open") ? "open" : "closed";
+          dismiss();
+        }) + cell("square-terminal","工作区终端",() => workspaceOverview(p)) : "") +
+      (p.agent ? cell("message-square-code", "对话", () => showAgentSurface(p, "chat")) : "") +
+        cell("square-terminal", "实时终端", () => p.agent ? showAgentSurface(p, "terminal") : openPane(p, "terminal")) +
+        (mode === "terminal"
+          ? cell("square-pen", "先编辑再发送", () => composeTerminal(p)) +
+            cell("keyboard", "终端键盘", () => {
+              dismiss();
+              setTools(p, true);
+            }) +
+            cell("copy", "复制所选", copySelection) +
+            cell("arrow-down", "滚动到底部", () => {
+              dismiss();
+              terminal.scrollToBottom();
+            })
+          : "") +
+        (p.backend === "herdr"
+          ? cell("rotate-ccw", "接管终端", () =>
+              question("接管终端？", "这会接替当前终端控制者。", "接管", () => openPane(p, "terminal", true)),
+            )
+          : "") +
+        cell("git-branch", "更改与历史", () => changes(p)) +
+        cell("folder-git-2", "工作树", () => worktrees(p)) +
+        cell("globe", "端口预览", () => previewForm(p.host)) +
+        cell("folder", "文件", () => files(p.host, p.cwd)) +
+        cell("terminal", "在此目录新建终端", () => newPane(false, p)) +
+        cell("palette", "终端外观", appearance) +
+        (mode === "chat" ? cell("message-square-code", "对话字体", chatTypeSettings) : "") +
+        cell("refresh-cw", "重新加载", () => openPane(p, mode)) +
+        (demo || ["herdr", "tmux", "core"].includes(p.backend)
+          ? ((p.agent && p.backend !== "core") || p.backend === "tmux"
+              ? cell("square-pen", p.backend === "tmux" ? "重命名窗口" : "重命名", () => renamePane(p))
+              : "") + cell("trash-2", "关闭远端窗格", () => closePane(p))
+          : ""),
+    ),
+  );
+}
+function append(text) {
+  let d = $("#draft");
+  if (!d) return;
+  d.setRangeText(text, d.selectionStart, d.selectionEnd, "end");
+  d.oninput();
+  d.focus();
+}
+window.addEventListener("resize", () => {
+  const d = $("#draft");
+  if (d && d === document.activeElement && d.selectionStart === d.value.length)
+    d.scrollTop = d.scrollHeight;
+});
+function composer(p) {
+  mount(
+    $("#tools"),
+    '<div class="composer">' +
+      ib(
+        "plus",
+        () =>
+          sheet(
+            "输入工具",
+            card(
+              cell(
+                "paperclip",
+                "上传文件或图片",
+                async () => {
+                  if (demo) return toast("演示模式不上传文件");
+                  dismiss();
+                  let file = await call("upload", { id: p.host.id });
+                  if (file && current === p) append(quote(file) + " ");
+                },
+                arrow,
+                "SFTP · 最多 64 MiB",
+              ) +
+                (mode === "terminal" ? cell("maximize-2", "先编辑再发送", () => composeTerminal(p)) : "") +
+                cell("book-open", "常用片段", () => snippets(true)) +
+                cell("sparkles", "Skills", () => skills(p)) +
+                cell("keyboard", "控制键", () => quickKeys(p)),
+            ),
+          ),
+        "工具",
+        "round",
+      ) +
+      '<textarea id="draft" rows="1" placeholder="向 Agent 发消息" enterkeyhint="enter"></textarea>' +
+      ib(
+        "mic",
+        async () => {
+          if (!await voiceConsent() || current !== p) return;
+          if (!window.Android) return toast("需要 Android 语音服务");
+          let text = await call("speech");
+          if (current === p) append(text);
+        },
+        "语音",
+        "round",
+      ) +
+      ib("arrow-up", () => send(p), "发送", "round send") +
+      "</div>",
+  );
+  let d = $("#draft");
+  d.oninput = () => {
+    // IMEs can finish an old composition after another pane has mounted.
+    if (!d.isConnected || current !== p) return;
+    d.style.height = "28px";
+    d.style.height = Math.min(140, d.scrollHeight) + "px";
+    if (d.selectionStart === d.value.length) d.scrollTop = d.scrollHeight;
+    saveDraft(p, d.value);
+    suggestSkills(p,d);
+    $(".send").disabled = composing || dispatchingDraft.has(targetID(p)) || !d.value.trim();
+    d.closest(".composer").classList.toggle("nonempty", !!d.value);
+  };
+  let composing = false;
+  d.addEventListener("compositionstart", () => {
+    d.composing = composing = true;
+    d.oninput();
+  });
+  d.addEventListener("compositionend", () => {
+    d.composing = composing = false;
+    d.oninput();
+  });
+  d.value = drafts.get(targetID(p)) || "";
+  d.oninput();
+  d.onkeydown = (e) => {
+    if (!d.isConnected || current !== p || overlay.childElementCount) return;
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !composing && e.keyCode !== 229) {
+      e.preventDefault();
+      $(".send").click();
+    }
+  };
+}
+async function skillCatalog(p) {
+  if (demo) return [
+    ["review", "检查当前改动并提出审查意见"],
+    ["deploy", "检查部署准备情况"],
+    ["audit", "审查项目依赖"],
+    ["test", "运行测试并总结结果"],
+    ["better-accessibility", "Reviews and fixes keyboard and focus behavior, ARIA, accessible names and contrast."],
+    ["better-colors", "Builds and checks color systems by generating palettes, naming semantic tokens and checking contrast."],
+    ["better-interface", "Reviews a screen, flow or whole interface across accessibility, layout and color."],
+    ["better-layout", "Sets grouping, alignment, reading order, responsive structure and rhythm."],
+  ];
+  // Return only a folder name and the first line of its front matter summary.
+  // The user's draft never enters the remote command.
+  const output = await exec(p.host, inDir(p) + `for f in .claude/skills/*/SKILL.md .agents/skills/*/SKILL.md "$HOME"/.claude/skills/*/SKILL.md "$HOME"/.agents/skills/*/SKILL.md; do
+    [ -f "$f" ] && [ -r "$f" ] || continue
+    dir=\${f%/*}
+    name=\${dir##*/}
+    case "$name" in *[[:space:][:cntrl:]]*) continue;; esac
+    summary=$(awk '
+      NR == 1 { if ($0 !~ /^---[[:space:]]*$/) exit; next }
+      NR > 60 || /^---[[:space:]]*$/ { exit }
+      /^description:[[:space:]]*/ {
+        sub(/^description:[[:space:]]*/, "")
+        if (/^[|>][-+]?[[:space:]]*$/) { folded=1; next }
+        print substr($0,1,300); exit
+      }
+      folded && /^[[:space:]]+/ { sub(/^[[:space:]]+/, ""); print substr($0,1,300); exit }
+    ' "$f")
+    printf '%s\\t%s\\n' "$name" "$summary"
+  done; :`);
+  const found = new Map();
+  for (const line of output.split("\n")) {
+    const [name, summary = ""] = line.split("\t", 2);
+    if (name && !/[\s/]/.test(name) && !found.has(name))
+      found.set(name, summary.trim().replace(/^(['"])(.*)\1$/, "$2"));
+  }
+  return [...found];
+}
+async function skillList(p) {
+  return (await skillCatalog(p)).map(([name]) => name);
+}
+function suggestSkills(p, d) {
+  if (!p.agent) return;
+  if (!d.skillState) {
+    const menu = document.createElement("section");
+    menu.id = "commandMenu";
+    menu.hidden = true;
+    menu.setAttribute("aria-label", "命令建议");
+    menu.onmousedown = e => e.preventDefault();
+    d.closest(".composer").before(menu);
+    d.skillState = { menu };
+    d.addEventListener("focus", () => suggestSkills(p,d));
+    d.addEventListener("blur", () => setTimeout(() => {
+      if (d.isConnected && current === p) suggestSkills(p,d);
+    }, 0));
+  }
+  const state = d.skillState, menu = state.menu;
+  const chat = mode === "chat";
+  const prefix = p.kind === "codex" ? "$" : "/";
+  const command = chat && /^\/[^/\s]*$/.test(d.value);
+  const token = command ? d.value : d.value.match(/(?:^|\s)([/$][^/\s]*)$/)?.[1];
+  const active = command || ((!chat || prefix === "$") && token?.startsWith(prefix));
+  if (!active) state.dismissed = false;
+  if (!active || state.dismissed || document.activeElement !== d) {
+    if (!menu.hidden) mount(menu, "");
+    menu.hidden = true;
+    return;
+  }
+  if (!state.items && !state.pending) {
+    state.pending = true;
+    skillCatalog(p).then(items => {
+      state.pending = false;
+      state.items = items;
+      if (current === p && d.isConnected) suggestSkills(p,d);
+    }, () => {
+      // Keep local commands available and retry after a new trigger.
+      state.pending = false;
+    });
+  }
+  const query = token.slice(1).toLowerCase();
+  const rows = [];
+  if (command) {
+    rows.push(["compact", "总结对话以释放上下文"], ["resume", "切换此目录中的对话"]);
+  }
+  for (const entry of state.items || []) {
+    if (command && (entry[0] === "compact" || entry[0] === "resume")) continue;
+    rows.push(entry);
+  }
+  const matches = rows.filter(([name, summary]) => command
+    ? name.toLowerCase().startsWith(query)
+    : (name + " " + summary).toLowerCase().includes(query));
+  menu.hidden = !matches.length;
+  if (menu.hidden) return mount(menu,"");
+  const draft = d.value;
+  const close = () => {
+    state.dismissed = true;
+    suggestSkills(p,d);
+  };
+  const select = name => {
+    const valid = () => current === p && d.isConnected && d.value === draft && !overlay.childElementCount;
+    if (!valid()) return;
+    if (command && name === "resume") return completeResume(p,d);
+    if (d.composing) d.blur();
+    if (!valid() || d.composing) return;
+    d.setRangeText(token[0] + name + " ", draft.length - token.length, draft.length, "end");
+    d.oninput();
+    d.focus();
+  };
+  mount(menu, '<div class="commandTitle">' + (command ? "COMMANDS" : "SKILLS") +
+    ib("x", close, "收起建议") + '</div><div class="commandRows">' +
+    matches.map(([name, summary]) => {
+      const label = token[0] + name;
+      return btn("<span>" + esc(label) + "</span>" + (summary ? "<small>" + esc(summary) + "</small>" : ""),
+        () => select(name), "commandRow", label);
+    }).join("") + "</div>");
+}
+async function skills(p) {
+  const list = await skillList(p);
+  if (current !== p) return;
+  sheet(
+    "Skills",
+    list.length
+      ? card(
+          [...new Set(list)]
+            .map((s) =>
+              cell("sparkles", s, () => {
+                dismiss();
+                append((p.kind === "codex" ? "$" : "/") + s + " ");
+              }),
+            )
+            .join(""),
+        )
+      : "未找到 SKILL.md",
+  );
+}
+// Inventory objects are replaced on each refresh. Bind a draft to the
+// originally opened target, not just a reused pane number.
+const targetID = (p) =>
+  JSON.stringify([
+    p.key,
+    p.host?.id,
+    p.host?.addr,
+    p.host?.port,
+    p.host?.user,
+    p.host?.fp,
+    p.host?.jump,
+    p.host?.socket ?? p.host?.sock,
+    p.backend,
+    p.agent,
+    p.kind,
+    p.workspace,
+    p.terminal,
+    p.session?.agent,
+    p.session?.kind,
+    p.session?.value,
+    p.pid,
+    p.command,
+    p.serverPid,
+    p.serverStart,
+    p.windowID,
+    p.core?.id,
+    p.core?.session,
+  ]);
+const staleAgent = "会话已结束或目标已改变，未发送。请返回列表重新打开。";
+async function verifyPane(p, listTarget = null) {
+  const stillHere = () => listTarget ? !current && liveRow(p, listTarget) : current === p;
+  if (!stillHere()) throw Error(staleAgent);
+  if (demo) return p;
+  const local = p.host.items?.find((x) => x.key === p.key);
+  if (!p.host.online || !local || targetID(p) !== targetID(local)) throw Error(staleAgent);
+  let items;
+  if (p.backend === "tmux") {
+    const raw = await exec(
+      p.host,
+      "tmux list-panes -a -F " + quote(tmuxFields.map((x) => "#{" + x + "}").join("\t")),
+    );
+    items = fromTmux(p.host, raw);
+  } else if (p.backend === "core") {
+    items = (await coreInventory(p.host)) || [];
+  } else if (p.backend === "herdr") {
+    items = fromSnapshot(p.host, (await rpc(p.host, "session.snapshot")).snapshot);
+  } else throw Error("该会话不支持 Agent 操作");
+  const latest = items.find((x) => x.key === p.key);
+  if (
+    p.backend === "tmux" &&
+    p.agent &&
+    (!latest ||
+      latest.inMode !== "0" ||
+      !latest.pid ||
+      !latest.serverPid ||
+      !/^(codex|claude|claude-code|gemini|node|opencode|pi|grok|aider|amp|kiro-cli|droid|agy|omp|bun)$/i.test(
+        latest.command,
+      ))
+  )
+    throw Error(staleAgent);
+  if (!stillHere() || !latest || targetID(p) !== targetID(latest) || !p.host.online) throw Error(staleAgent);
+  return latest;
+}
+const tmuxNames = {
+  esc: "Escape",
+  enter: "Enter",
+  up: "Up",
+  down: "Down",
+  left: "Left",
+  right: "Right",
+  tab: "Tab",
+  "shift+tab": "BTab",
+  "ctrl+c": "C-c",
+  "ctrl+d": "C-d",
+  backspace: "BSpace",
+};
+async function agentKey(p, k, expected) {
+  const live = await verifyPane(p);
+  if (expected !== undefined) {
+    if (live.status !== "blocked" || (!demo && (await readOutput(p)).trimEnd() !== expected) || p !== current)
+      throw Error("远端问题已变化，请重新查看");
+    if (!demo && (await verifyPane(p)).status !== "blocked") throw Error(staleAgent);
+  }
+  if (demo) {
+    if (expected !== undefined) {
+      p.status = "running";
+      p.messages.push("已选择 " + k, "演示已继续。");
+      openPane(p, "chat");
+    }
+    return;
+  }
+  if (p.backend === "tmux") await tmuxAction(p, "send-keys", [tmuxNames[k] || k]);
+  else if (p.backend === "core") await coreKeys(p, [k]);
+  else await rpc(p.host, "agent.send_keys", { target: p.id, keys: [k] });
+}
+function quickKeys(p) {
+  sheet(
+    "控制键",
+    card(
+      Object.entries(tmuxNames)
+        .map(([key, label]) =>
+          cell("keyboard", label, async () => {
+            await agentKey(p, key);
+            if (p === current) {
+              dismiss();
+              toast(label);
+            }
+          }),
+        )
+        .join(""),
+    ),
+  );
+}
+async function renamePane(p, listTarget = null) {
+  sheet(
+    "重命名",
+    field("名称", "rename", p.name) +
+      btn(
+        "保存",
+        async () => {
+          const field = $("#rename");
+          const name = field.value.trim();
+          if (!name || /[\0-\x1f]/.test(name)) throw Error("请输入有效名称");
+          await verifyPane(p, listTarget);
+          if (!field.isConnected) return;
+          if (!demo) {
+            if (p.backend === "tmux") await tmuxAction(p, "rename-window", ["--", name]);
+            else await rpc(p.host, "agent.rename", { target: p.id, name });
+          }
+          p.name = name;
+          const local = p.host.items.find((x) => x.key === p.key);
+          if (local && targetID(local) === targetID(p)) local.name = name;
+          if (listTarget && !current) {
+            if (field.isConnected) dismiss();
+            refresh();
+          }
+          if (current === p) {
+            dismiss();
+            $(".caption b").textContent = name;
+          }
+        },
+        "primary",
+      ),
+  );
+}
+function closePane(p, listTarget = null) {
+  question(
+    "关闭远端窗格？",
+    p.host.name + " · " + p.name + "\n关闭会终止此窗格的程序，未保存的工作可能丢失。",
+    "关闭窗格",
+    async () => {
+      await verifyPane(p, listTarget);
+      if (!demo) {
+        if (p.backend === "tmux") await tmuxAction(p, "kill-pane");
+        else if (p.backend === "core") await coreClose(p);
+        else await rpc(p.host, "pane.close", { pane_id: p.id });
+      }
+      p.host.items = p.host.items.filter((x) => targetID(x) !== targetID(p));
+      if (isPinned(p)) setPin(p, false);
+      drafts.delete(targetID(p));
+      terminalDrafts.delete(targetID(p));
+      returnDisabled.delete(targetID(p));
+      if (current === p) leave();
+      else if (!current) refresh();
+    },
+  );
+}
+function blockedCard(p, text) {
+  const panel = $("#blocked");
+  if (!panel || p !== current || panel.dataset.last === text) return;
+  panel.dataset.last = text;
+  // Only expose digit keys when we see a contiguous, numbered question.
+  // Always show the actual terminal context before submitting a choice.
+  const rows = text.split("\n").slice(-14);
+  const choices = [];
+  for (const row of rows) {
+    const m = /^\s*[❯>›]?\s*([1-9])[.)]\s+(.+)$/.exec(row);
+    if (m && Number(m[1]) === choices.length + 1) choices.push([m[1], m[2].trim()]);
+  }
+  const view = () =>
+    sheet(
+      "等待回应",
+      "<pre>" +
+        esc(rows.join("\n")) +
+        "</pre>" +
+        (choices.length > 1
+          ? card(
+              choices
+                .map(([key, title]) =>
+                  cell("", key + ". " + title, async () => {
+                    await agentKey(p, key, text);
+                    if (current === p) dismiss();
+                  }),
+                )
+                .join(""),
+            )
+          : "") +
+        btn("查看实时终端", () => showAgentSurface(p, "terminal"), "secondary"),
+    );
+  mount(panel, btn(icon("message-square-code") + " 等待回应 " + icon("chevron-right"), view, "answer"));
+}
+const example =
+  "**检查结果**\n\n已检查库存同步逻辑。重试时，同一条记录可能重复写入。现在按事件 ID 去重，并保留第一次成功的结果。\n\n~~~js\nconst seen = new Set();\nfor (const item of events) {\n  if (seen.has(item.id)) continue;\n  seen.add(item.id);\n  await apply(item);\n}\n~~~\n\n**测试**\n\n• 覆盖了重复事件、空列表和重试场景。\n• npm test 通过，12 个测试全部成功。\n\n检查报告已保存到 `out/report`，可在「更改」中查看文件差异。";
+// All markup is local. Host text and code stay inert, including HTML in fences.
+// Only a complete project-relative reference is actionable. Never make URLs,
+// flags, media, absolute paths or parent references into remote file commands.
+function chatFilePath(token, explicit) {
+  if (token.length > 1024) return "";
+  const path = token.replace(/(?::\d+(?:-\d+)?)+$/, "").replace(/^\.\//, "");
+  if (!path || path.length > 1024 || path.startsWith("-") ||
+      !/^[\p{L}\p{N}._+/-]+$/u.test(path) ||
+      path.split("/").some((part) => !part || part === "." || part === "..") ||
+      /\.(png|jpe?g|gif|webp|mp4|mov|svg|heic)$/i.test(path)) return "";
+  const file = /(?:^|\/)(?:[^/]+\.[a-z][a-z0-9]*|README|LICENSE|Makefile|Dockerfile)$/.test(path);
+  return explicit ? (file || path.includes("/") ? path : "") : file && token.includes("/") ? path : "";
+}
+function chatFileToken(token, explicit) {
+  const path = chatFilePath(token, explicit);
+  return path
+    ? '<button type="button" class="chat-file" data-chat-file="' + esc(path) + '">' + esc(token) + "</button>"
+    : esc(token);
+}
+function chatInline(text) {
+  return text.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*)/g).map((part, i) => {
+    if (i % 2) return part.startsWith("**")
+      ? "<b>" + esc(part.slice(2, -2)) + "</b>"
+      : "<code>" + chatFileToken(part.slice(1, -1), true) + "</code>";
+    return part.split(/([\s"'()\[\]{}<>,，。；：、！？（）【】「」『』《》“”‘’]+)/u)
+      .map((token, index) => {
+        if (index % 2 || token.length > 1024 || !token.includes("/")) return esc(token);
+        const bare = token.replace(/[.:;!?]+$/, "");
+        return chatFileToken(bare, false) + esc(token.slice(bare.length));
+      }).join("");
+  }).join("");
+}
+
+// Walk every directory by descriptor, rejecting symlinks (including the work
+// directory itself). Only open a regular, bounded, UTF-8 file for reading.
+// Python isolation keeps site hooks and imports in the project out of the reader.
+const chatFileReader = [
+  "import os,sys,stat",
+  "root,path=sys.argv[1:]",
+  "parts=root[1:].split('/')+path.split('/')",
+  "if not root.startswith('/') or any(s in ('','.','..') for s in parts): sys.exit(1)",
+  "flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_NOCTTY",
+  "fd=os.open('/',flags|os.O_DIRECTORY)",
+  "for part in parts[:-1]:",
+  " child=os.open(part,flags|os.O_DIRECTORY,dir_fd=fd)",
+  " os.close(fd); fd=child",
+  "if not stat.S_ISREG(os.stat(parts[-1],dir_fd=fd,follow_symlinks=False).st_mode): sys.exit(1)",
+  "file=os.open(parts[-1],flags,dir_fd=fd)",
+  "info=os.fstat(file)",
+  "if not stat.S_ISREG(info.st_mode) or info.st_size>262144: sys.exit(1)",
+  "data=os.fdopen(file,'rb').read(262145)",
+  "if len(data)>262144 or b'\\0' in data: sys.exit(1)",
+  "data.decode('utf-8')",
+  "sys.stdout.buffer.write(data)",
+].join("\n");
+function chatFileCommand(cwd, path) {
+  if (!cwd?.startsWith("/") || cwd === "/" || /[\x00-\x1f]/.test(cwd) || !path || chatFilePath(path, true) !== path)
+    throw Error("不支持该路径");
+  return "python3 -I -S -c " + quote(chatFileReader) + " " + quote(cwd) + " " + quote(path);
+}
+async function chatFilePreview(p, el, link) {
+  const source = chatSources.get(el), path = link.dataset.chatFile;
+  if (!source || overlay.childElementCount || window.getSelection()?.toString() ||
+      !path || chatFilePath(path, true) !== path) return;
+  const same = () => el.isConnected && current === p && mode === "chat" && p.host.online &&
+    hosts.includes(p.host) && targetID(p) === source.target && p.cwd === source.cwd &&
+    p.host.items?.some(x => targetID(x) === source.target && x.cwd === source.cwd);
+  if (!same()) return toast(staleAgent);
+  const cwd = p.cwd?.replace(/\/$/, "");
+  mount(overlay,
+    '<section class="sheet chat-file-preview" role="dialog" aria-label="文件预览"><div class="chat-file-bar">' +
+    btn("完成", dismiss, "blue") + '<div class="clip"><b>' + esc(path.split("/").pop()) +
+    '</b><small>只读</small></div>' +
+    ib("ellipsis", () => { menu.hidden = !menu.hidden; }, "文件操作", "round") +
+    '</div><div class="chat-file-menu" hidden></div><pre>正在读取…</pre></section>');
+  const panel = $(".chat-file-preview"), menu = $(".chat-file-menu"), body = panel.querySelector("pre");
+  panel.querySelector("button.round").disabled = true;
+  panel.addEventListener("click", e => {
+    if (!e.target.closest("button, .chat-file-menu")) menu.hidden = true;
+  });
+  try {
+    let text;
+    if (demo) {
+      if (path !== "out/report") throw Error();
+      text = "库存同步检查\n\n按事件 ID 去重。重复事件只处理一次。\n12 项测试全部通过。";
+    } else {
+      const live = await verifyPane(p);
+      if (!panel.isConnected) return;
+      if (!same() || live.cwd !== source.cwd) throw Error();
+      text = await exec(p.host, chatFileCommand(cwd, path));
+    }
+    if (!panel.isConnected) return;
+    if (!same()) throw Error();
+    body.textContent = text || "空文件";
+    panel.querySelector("small").textContent = new TextEncoder().encode(text).length + " 字节 · 只读";
+    const check = () => {
+      if (panel.isConnected && same()) return true;
+      if (panel.isConnected) dismiss();
+      toast(staleAgent);
+      return false;
+    };
+    mount(menu, cell("copy", "复制路径", async () => {
+      if (!check()) return;
+      menu.hidden = true;
+      await call("copy", { text: cwd.replace(/^~\//, p.host.home + "/") + "/" + path });
+      toast("路径已复制");
+    }, "") + cell("square-pen", "将路径添加到消息", () => {
+      if (!check() || !$("#draft")) return;
+      if ($("#draft").composing) return toast("请先完成输入法选字");
+      dismiss();
+      append(path);
+    }, ""));
+    panel.querySelector("button.round").disabled = false;
+  } catch {
+    if (panel.isConnected) body.textContent = same()
+      ? "无法读取。仅支持工作目录内的普通 UTF-8 文件，最大 256 KiB。请检查文件、权限及主机 Python 3。"
+      : staleAgent;
+  }
+}
+function formatChat(text) {
+  const blocks = [];
+  let fence, language, lines = [], codeIndex = 0;
+  const flush = () => {
+    if (!lines.length && !fence) return;
+    const content = lines.join("\n");
+    blocks.push(
+      fence
+        ? '<pre data-code="' + ++codeIndex + '">' +
+            (language ? '<span class="chat-language">' + esc(language) + "</span>" : "") +
+            "<code>" + esc(content) + "</code></pre>"
+        : '<div class="chat-paragraph">' + chatInline(content) + "</div>",
+    );
+    lines = [];
+  };
+  for (const line of text.split(/\r?\n/)) {
+    if (fence) {
+      if (line.trim() === fence) {
+        flush();
+        fence = null;
+      } else lines.push(line);
+      continue;
+    }
+    const match = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+    const heading = /^ {0,3}(#{1,6})\s+(.+)$/.exec(line);
+    const item = /^ {0,3}([-*+•]|\d{1,6}[.)])\s+(.+)$/.exec(line);
+    if (match) {
+      flush();
+      fence = match[1];
+      language = match[2].trim().split(/\s+/)[0];
+    } else if (item) {
+      flush();
+      const label = /^\d/.test(item[1]) ? item[1] : "•";
+      blocks.push('<div class="chatItem"><span>' + label + '</span><div>' + chatInline(item[2]) + '</div></div>');
+    } else if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      flush();
+      blocks.push("<hr>");
+    } else if (heading) {
+      flush();
+      blocks.push('<div role="heading" aria-level="' + heading[1].length + '">' + chatInline(heading[2]) + "</div>");
+    } else if (!line.trim()) flush();
+    else lines.push(line);
+  }
+  flush();
+  return blocks.join("");
+}
+
+// Keep the original message outside the DOM. A selection menu issued for one
+// render may never copy the next conversation, even if row indices coincide.
+const chatSources = new WeakMap();
+let chatRender = 0;
+function chatRows(el, rows) {
+  const token = ++chatRender;
+  chatSources.set(el, { token, rows, target: targetID(current), cwd: current.cwd });
+  return rows.map(({ role, text }, i) =>
+    '<div data-message="' + i + '" class="' + (role === "user" ? "me" : "chat-answer") + '">' +
+    (role === "user" ? esc(text) : formatChat(text)) + "</div>",
+  ).join("");
+}
+function selectedChatText() {
+  const sel = window.getSelection(), el = $("#screen.chat");
+  const source = el && chatSources.get(el);
+  if (!source || !sel?.rangeCount || sel.isCollapsed || overlay.childElementCount || document.hidden ||
+      document.activeElement?.matches("textarea, input") || !current || source.target !== targetID(current)) return;
+  const row = sel.anchorNode?.parentElement?.closest("[data-message]");
+  if (!row || row.parentElement !== el || !row.contains(sel.focusNode)) return;
+  const i = Number(row.dataset.message);
+  const message = source.rows[i]?.text;
+  if (!message) return;
+  const pre = sel.anchorNode.parentElement.closest("pre[data-code]");
+  const code = pre?.contains(sel.focusNode) ? pre.querySelector("code")?.textContent : "";
+  return { token: source.token + ":" + i + ":" + (code ? pre.dataset.code : "0"), message, code };
+}
+function chatSelectionToken() {
+  return selectedChatText()?.token || "";
+}
+function copyChatSelection(token, codeOnly) {
+  const target = selectedChatText();
+  if (!target || target.token !== token || (codeOnly && !target.code)) return false;
+  call("copy", { text: codeOnly ? target.code : target.message })
+    .then(() => toast(codeOnly ? "代码已复制" : "消息已复制"))
+    .catch(showError);
+  window.getSelection().removeAllRanges();
+  return true;
+}
+// A second demo conversation exercises long replies, multiple prompts and partial counts.
+const inventoryConversation = [
+  "检查库存模块，盘点和账面数量不一致时应该怎么处理？",
+  "现有的 `applyMovements` 可以逐项调整库存。建议先算出差额，再交给它处理，这样可以保留每次调整的记录。",
+  "请在 stock.js 中增加 reconcile 函数。只盘点部分商品时，不要动未盘点的库存。补上测试，先不用提交。",
+  [
+    "已添加 `reconcile`，它返回调整记录和盘点摘要，原始库存保持不变。", "",
+    "### 示例", "---", "~~~js",
+    'import { reconcile, applyMovements } from "./src/stock.js";', "",
+    "const stock = { bolt: 120, nut: 80, washer: 40 };",
+    "const counts = { bolt: 117, nut: 80, gasket: 6 };", "",
+    "const { corrections, summary } = reconcile(stock, counts);", "",
+    "// corrections",
+    '// [ { sku: "bolt", delta: -3 },',
+    '//   { sku: "gasket", delta: 6 } ]', "",
+    "// summary",
+    "// { checked: 3, drifted: 2, surplus: 6,",
+    '//   shortage: 3, uncounted: ["washer"] }', "",
+    "applyMovements(stock, corrections);",
+    "// { bolt: 117, nut: 80, washer: 40, gasket: 6 }", "",
+    "reconcile({ bolt: 5 }, { bolt: 5 });",
+    "// { corrections: [], summary: { checked: 1,",
+    "//   drifted: 0, surplus: 0, shortage: 0, uncounted: [] } }",
+    "~~~", "",
+    "- **差额可以直接入账。** 每个数量有出入的 SKU 都会生成一条 `{ sku, delta }` 记录，差额等于实盘数减去账面数。新发现的商品按账面数为 0 计算。",
+    "- **保留未盘点的库存。** 本次没有清点的商品会列在 `summary.uncounted` 里。只有明确录入 `0`，才表示这件商品已经没有库存。",
+    "- **分别统计盘盈和盘亏。** `checked` 和 `drifted` 记录商品种类数，`surplus` 和 `shortage` 则分别累计多出和缺少的件数，避免相互抵消。", "",
+    "`npm test` 的 4 项测试全部通过，包括新增的 3 项 `reconcile` 测试。改动已留在工作区，等待审核。",
+  ].join("\n"),
+];
+function demoChat(p) {
+  if (!p.messages) p.messages = p.group === "stock-reconcile" ? inventoryConversation.slice() :
+    ["请检查 " + p.group + "，修复重复处理的问题。", example];
+  return chatRows($("#screen"), p.messages.map((text, i) => ({ role: i % 2 ? "assistant" : "user", text })));
+}
+function chatNavigation(el) {
+  const group = $(".chatJump > div"), [up, down] = group.children;
+  let following = true;
+  const ceiling = () => el.getBoundingClientRect().top + parseFloat(getComputedStyle(el).paddingTop);
+  const sync = () => {
+    if (!el.isConnected) return;
+    following = el.scrollHeight - el.clientHeight - el.scrollTop < 3;
+    const first = el.querySelector(".me");
+    up.hidden = !first || first.getBoundingClientRect().top >= ceiling() - 2;
+    down.hidden = following;
+    group.hidden = up.hidden && down.hidden;
+  };
+  const jump = (direction, edge) => {
+    if (!el.isConnected) return;
+    const top = ceiling();
+    let dest = direction < 0 ? 0 : el.scrollHeight;
+    if (!edge) {
+      const prompts = [...el.querySelectorAll(".me")];
+      if (direction < 0) prompts.reverse();
+      for (const node of prompts) {
+        const distance = node.getBoundingClientRect().top - top;
+        if (distance * direction > 2) {
+          dest = el.scrollTop + distance;
+          break;
+        }
+      }
+    }
+    el.scrollTo({top:dest, behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+  };
+  for (const button of [up, down]) {
+    const dir = button === up ? -1 : 1;
+    let timer, held;
+    button.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      held = false;
+      timer = setTimeout(() => {
+        held = true;
+        jump(dir, true);
+      }, 350);
+    };
+    button.onpointerup = button.onpointercancel = button.onpointerleave = () => clearTimeout(timer);
+    button.oncontextmenu = e => e.preventDefault();
+    button.onclick = e => { if (!held || !e.detail) jump(dir, false); };
+  }
+  el.addEventListener("scroll", sync, {passive:true});
+  // stopDetail disconnects this observer on navigation. Follow a changing
+  // keyboard height only when the reader was already at the bottom.
+  watch = new ResizeObserver(() => {
+    if (following) el.scrollTop = el.scrollHeight;
+    sync();
+  });
+  watch.observe(el);
+  return sync;
+}
+function loadChat(p) {
+  let el = $("#screen"),
+    busy = false,
+    last;
+  const sync = chatNavigation(el);
+  let statusKey;
+  el.addEventListener("click", (e) => {
+    const link = e.target.closest(".chat-file");
+    if (link) chatFilePreview(p, el, link).catch(showError);
+  });
+  if (demo) {
+    el.innerHTML = demoChat(p);
+    if (p.status === "blocked") blockedCard(p, "是否继续运行测试？\n❯ 1. 继续\n  2. 停止");
+    el.scrollTop = el.scrollHeight;
+    sync();
+    return;
+  }
+  el.textContent = "正在读取会话…";
+  async function update() {
+    if (busy || !el.isConnected || document.hidden) return;
+    busy = true;
+    try {
+      let history = await transcript(p).catch(() => null);
+      const latest = p.host.items?.find((x) => x.key === p.key);
+      if (!latest || targetID(latest) !== targetID(p)) throw Error(staleAgent);
+      const blocked = latest.status === "blocked";
+      const output = blocked || !history ? (await readOutput(p)).trimEnd() : "";
+      if (!el.isConnected) return;
+      if (blocked) blockedCard(p, output);
+      else if ($("#blocked").childElementCount) {
+        mount($("#blocked"), "");
+        delete $("#blocked").dataset.last;
+      }
+      const key = JSON.stringify([latest.status, latest.group, latest.cwd, latest.branch, latest.permissionMode, latest.diff, latest.host.ms]);
+      if (statusKey !== key) {
+        statusKey = key;
+        mount($(".status"), chatStatus(latest));
+      }
+      let text = history || output;
+      if (text === last || !el.isConnected || selectedChatText()) return;
+      let bottom = last === undefined || el.scrollHeight - el.clientHeight - el.scrollTop < 64;
+      last = text;
+      el.innerHTML = history
+        ? chatRows(el, history)
+        : "<small>终端输出</small>" + chatRows(el, [{ role: "assistant", text: text || "暂无输出" }]);
+      if (bottom) el.scrollTop = el.scrollHeight;
+      sync();
+    } catch (e) {
+      el.textContent = e.message;
+      last = undefined;
+    } finally {
+      busy = false;
+    }
+  }
+  update();
+  poller = setInterval(update, 2300);
+}
+const dispatchingDraft = new Set();
+function saveDraft(p, text) {
+  const key = targetID(p);
+  if (text) drafts.set(key, text);
+  else {
+    drafts.delete(key);
+    returnDisabled.delete(key);
+  }
+}
+function syncInline(p) {
+  const d = $("#draft");
+  if (!d || !current || targetID(current) !== targetID(p)) return;
+  const value = drafts.get(targetID(p)) || "";
+  // Preserve the live selection and IME candidate buffer when delivery finishes.
+  if (d.value !== value && !d.composing) d.value = value;
+  d.oninput();
+}
+async function send(p, mergeConfirmed = false) {
+  const d = $("#draft");
+  if (!d || current !== p || overlay.childElementCount) return;
+  const text = d.value,
+    key = targetID(p);
+  if (!text.trim() || dispatchingDraft.has(key) || d.composing) return;
+  if (mode === "chat" && text.trim() === "/resume") {
+    d.value=""; d.oninput(); d.blur(); return resumePicker(p);
+  }
+  if (!mergeConfirmed && pendingDirect.has(key)) {
+    return question("终端可能有未提交的内容", pendingWarning, "仍然发送", () => {
+      if (current !== p || !d.isConnected || d.value !== text || targetID(p) !== key) return;
+      return send(p, true);
+    });
+  }
+  dispatchingDraft.add(key);
+  d.oninput();
+  try {
+    if (demo) {
+      if (mode === "chat") {
+        p.messages.push(text, "演示模式已收到消息。连接真实主机后，内容将发送给 " + p.kind + "。");
+        $("#screen").innerHTML = demoChat(p);
+        $("#screen").scrollTop = $("#screen").scrollHeight;
+      } else echoDraft(text, true);
+    } else {
+      const latest = await verifyPane(p);
+      if (current !== p || !d.isConnected) return;
+      await promptAgent(latest, text);
+    }
+    if (mergeConfirmed) pendingDirect.delete(key);
+    if (drafts.get(key) === text) saveDraft(p, "");
+  } finally {
+    dispatchingDraft.delete(key);
+    syncInline(p);
+  }
+}
+let directMode = false,
+  alt = false,
+  shift = false,
+  symbolLayer = false,
+  functionsLayer = false,
+  keyboardTab = "keys",
+  softOpen = false;
+function resetModifiers() {
+  ctrl = alt = shift = symbolLayer = functionsLayer = softOpen = false;
+  keyboardTab = "keys";
+  controlPage = "agent";
+}
+const shortKeys = {
+  Esc: "\x1b",
+  Tab: "\t",
+  "⇧Tab": "\x1b[Z",
+  "↑": "\x1b[A",
+  "↓": "\x1b[B",
+  "←": "\x1b[D",
+  "→": "\x1b[C",
+  "⌫": "\x7f",
+  "⇧Enter": "\n",
+  Enter: "\r",
+};
+const extraKeys = {
+  Home: "\x1b[H",
+  End: "\x1b[F",
+  PgUp: "\x1b[5~",
+  PgDn: "\x1b[6~",
+  Del: "\x1b[3~",
+  Ins: "\x1b[2~",
+  Space: " ",
+  "↩": "\r",
+};
+const keyGlyphs = {
+  "↑": "arrow-up",
+  "↓": "arrow-down",
+  "←": "arrow-left",
+  "→": "arrow-right",
+  "↩": "corner-down-left",
+  "⌫": "delete",
+};
+const fnKeys = Array.from({ length: 12 }, (_, n) =>
+  n < 4 ? "\x1bO" + "PQRS"[n] : "\x1b[" + [15, 17, 18, 19, 20, 21, 23, 24][n - 4] + "~",
+);
+const unshifted = "\x601234567890-=[]\\;',./",
+  shifted = '~!@#$%^&*()_+{}|:"<>?';
+function shiftedChar(k) {
+  if (!shift || k.length !== 1) return k;
+  const i = unshifted.indexOf(k);
+  return i < 0 ? k.toUpperCase() : shifted[i];
+}
+function switchTarget(x, view) {
+  if (current && targetID(x) === targetID(current)) return;
+  const dock = more,
+    soft = softOpen;
+  if (!openPane(x, view)) return;
+  if (dock) setTools(x, true);
+  else if (soft) focusInput();
+}
+function focusInput() {
+  if (!current) return;
+  if (more) setTools(current, false);
+  const editor = directMode ? $(".xterm-helper-textarea") : $("#draft");
+  // Losing window focus can leave the DOM selection intact while the IME is gone.
+  // A second focus() on that same node does not generate a new focusin event.
+  if (editor && editor === document.activeElement && !softOpen) editor.blur();
+  if (directMode) terminal?.focus();
+  else editor?.focus();
+  if (editor && editor === document.activeElement) updateSoft(true);
+}
+function hideInput() {
+  document.activeElement?.blur();
+  if (current) setTools(current, false);
+}
+function setDirect(p, enabled, focus = true) {
+  if (current !== p || mode !== "terminal") return;
+  directMode = enabled || !p.agent;
+  if (p.agent) agentPreference("inputMode", directMode ? "direct" : "composer");
+  more = false;
+  resetModifiers();
+  keyboard(p);
+  if (focus) focusInput();
+}
+function setTools(p, show) {
+  if (p !== current) return;
+  more = show;
+  if (show) document.activeElement?.blur();
+  resetModifiers();
+  keyboard(p);
+}
+function updateSoft(focused) {
+  if (!current || more || softOpen === focused) return;
+  softOpen = focused;
+  updateBar(current);
+}
+// On Android the system Back gesture can hide the IME without a DOM blur.
+function imeDismissed() {
+  if (!current || more || overlay.childElementCount) return;
+  const active = document.activeElement;
+  if (active?.matches("#draft,.xterm-helper-textarea")) active.blur();
+  updateSoft(false);
+}
+document.addEventListener("focusin", (e) => {
+  if (current && more && e.target.matches("#draft")) setTools(current, false);
+  if (e.target.matches("#draft,.xterm-helper-textarea")) updateSoft(true);
+});
+document.addEventListener("focusout", (e) => {
+  if (e.target.matches("#draft,.xterm-helper-textarea"))
+    setTimeout(() => {
+      if (!document.activeElement.matches("#draft,.xterm-helper-textarea")) updateSoft(false);
+    }, 0);
+});
+document.addEventListener("mousedown", (e) => {
+  if (
+    e.target.closest(
+      ".shortcuts button,#inputButtons button,.composer button,.terminal-pad button,.kbd-tabs button,.shellBar button,.switcher .chip",
+    )
+  )
+    e.preventDefault();
+});
+function updateBar(p) {
+  if (!$("#inputButtons")) return;
+  if (!p.agent) {
+    mount($("#tools"), shellBar(p));
+    return;
+  }
+  const modeButton =
+    mode !== "terminal"
+      ? ""
+      : directMode
+        ? ib("square-pen", () => setDirect(p, false), "显示输入框")
+        : ib("panel-bottom", () => setDirect(p, true), "直接输入");
+  const change = more
+    ? ib("keyboard", focusInput, "显示系统键盘")
+    : softOpen
+      ? ib("wrench", () => setTools(p, true), "终端键盘")
+      : "";
+  const toggle =
+    more || softOpen
+      ? btn(icon("keyboard") + icon("chevron-down"), hideInput, "kbd-hide", "收起键盘")
+      : ib("keyboard", focusInput, "显示键盘");
+  mount($("#inputButtons"), modeButton + change + toggle);
+  $("#inputCard").classList.toggle("raised", more || softOpen);
+}
+function copySelection() {
+  const s = terminal?.getSelection();
+  if (!s) return toast("请先选择内容");
+  return call("copy", { text: s }).then(() => {
+    dismiss();
+    toast("已复制");
+  });
+}
+function moreActions(p) {
+  sheet(
+    "终端",
+    card(
+      cell("square-pen", "先编辑再发送", () => composeTerminal(p)) +
+        cell("keyboard", "终端键盘", () => {
+          dismiss();
+          setTools(p, true);
+        }) +
+        cell("clipboard-paste", "粘贴", () => reviewClipboard(p)) +
+        cell("copy", "复制所选", copySelection) +
+        cell("arrow-down", "滚动到底部", () => {
+          dismiss();
+          terminal.scrollToBottom();
+        }) +
+        cell("palette", "终端外观", appearance) +
+        cell("ellipsis", "更多操作", () => menu(p)),
+    ),
+  );
+}
+function shortcutStrip(p) {
+  const leading =
+    Object.keys(shortKeys)
+      .filter((k) => k !== "Enter")
+      .map((k) => {
+        const cap = k === "⌫" ? "退格" : keyGlyphs[k] ? icon(keyGlyphs[k]) : k;
+        return btn(cap, () => input(shortKeys[k]), "shortcut", k);
+      })
+      .join("") + (p.agent ? ib("clipboard-paste", () => reviewClipboard(p), "粘贴") : "");
+  return (
+    '<div class="shortcuts"><div class="quickScroll">' +
+    leading +
+    '</div><div class="quickFixed">' +
+    btn("Enter", () => input("\r"), "", "Enter") +
+    (p.agent ? ib("ellipsis", () => moreActions(p), "更多按键") : "") +
+    "</div></div>"
+  );
+}
+function shellBar(p) {
+  const toggle = () => {
+    localStorage.shellShortcuts = localStorage.shellShortcuts === "1" ? "0" : "1";
+    keyboard(p);
+  };
+  const show = localStorage.shellShortcuts === "1";
+  return (
+    (!more && show ? shortcutStrip(p) : "") +
+    '<div class="shellBar">' +
+    ib("ellipsis", () => moreActions(p), "更多按键") +
+    ib("clipboard-paste", () => reviewClipboard(p), "粘贴") +
+    '<div class="segment">' +
+    btn("文本", focusInput, more ? "" : "on", "直接输入") +
+    btn("按键", () => setTools(p, true), more ? "on" : "", "终端键盘") +
+    "</div>" +
+    (more ? "<span></span>" : ib("panel-bottom", toggle, show ? "隐藏快捷键" : "显示快捷键")) +
+    (more || softOpen
+      ? btn(icon("keyboard") + icon("chevron-down"), hideInput, "kbd-hide", "收起键盘")
+      : ib("keyboard", focusInput, "显示键盘")) +
+    "</div>"
+  );
+}
+function keyboard(p) {
+  const inline = !directMode;
+  const card = $("#inputCard");
+  card.classList.toggle("inline", inline);
+  if (inline) {
+    if (!$("#draft")) composer(p);
+  } else if (p.agent) mount($("#tools"), shortcutStrip(p));
+  if (terminal) {
+    terminal.options.disableStdin = inline || more;
+    const helper = $(".xterm-helper-textarea");
+    if (helper) helper.readOnly = inline || more;
+  }
+  updateBar(p);
+  paintDock(p);
+}
+function setModifierState(element) {
+  for (const b of element.querySelectorAll(".modifier")) b.setAttribute("aria-pressed", b.classList.contains("pressed"));
+}
+function fullKeyboard(p) {
+  return '<div class="terminal-pad">' + keyboardRows(p) + "</div>";
+}
+function keyboardRows(p) {
+  const keyButton = (key, character = false) => {
+    const label = character ? shiftedChar(key) : key;
+    const data = character
+      ? label
+      : (shortKeys[key] ?? extraKeys[key] ?? (/^F\d+$/.test(key) ? fnKeys[Number(key.slice(1)) - 1] : key));
+    const face =
+      key === "Space"
+        ? "空格"
+        : keyGlyphs[key]
+          ? icon(keyGlyphs[key])
+          : esc(character ? label.toUpperCase() : key);
+    return btn(face, () => input(data), character ? "glyph" : "", label);
+  };
+  const chars = (keys) => Array.from(keys, (k) => keyButton(k, true)).join("");
+  const row = (s, cls = "") => '<div class="keyline ' + cls + '">' + s + "</div>";
+  const utility = (a) => row(a.map((k) => keyButton(k)).join(""));
+  const toggle = (name, selected, change) =>
+    btn(
+      name === "⇧" ? icon("arrow-big-up") : name,
+      () => {
+        change();
+        paintDock(p);
+      },
+      selected ? "modifier pressed" : "modifier",
+      name,
+    );
+  return (
+    (functionsLayer
+      ? utility(["Esc", "F1", "F2", "F3", "F4", "F5", "F6"]) +
+        utility(["Tab", "F7", "F8", "F9", "F10", "F11", "F12"])
+      : utility(["Esc", "Tab", "Home", "End", "PgUp", "PgDn", symbolLayer ? "Ins" : "Del"]) +
+        row(chars("1234567890"))) +
+    row(chars(symbolLayer ? "-/\\:;()$&@" : "qwertyuiop")) +
+    row(chars(symbolLayer ? "[]=+#%^*{}" : "asdfghjkl"), symbolLayer ? "" : "homeRow") +
+    row(
+      toggle("⇧", shift, () => (shift = !shift)) +
+        chars(symbolLayer ? ".,?!'\x60" : "zxcvbnm") +
+        keyButton("⌫"),
+      symbolLayer ? "sideRow symbolRow" : "sideRow",
+    ) +
+    row(
+      toggle("Ctrl", ctrl, () => (ctrl = !ctrl)) +
+        toggle("Alt", alt, () => (alt = !alt)) +
+        toggle("Fn", functionsLayer, () => (functionsLayer = !functionsLayer)) +
+        toggle(symbolLayer ? "ABC" : "#+=", symbolLayer, () => (symbolLayer = !symbolLayer)) +
+        ["Space", "←", "↓", "↑", "→", "↩"].map((k) => keyButton(k)).join(""),
+      "bottomRow",
+    )
+  );
+}
+const chatFamilies = {
+  system: ["系统", "-apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif"],
+  rounded: ["圆体", "ui-rounded, 'sans-serif-rounded', Roboto, sans-serif"],
+  serif: ["衬线", "Georgia, 'Noto Serif', serif"],
+  mono: ["等宽", "'JetBrains Mono', monospace"],
+};
+const chatPointSizes = [14, 15, 16, 17, 19, 21, 23];
+const chatSizeOffset = (offset) => Number.isInteger(+offset) && Math.abs(+offset) <= 3 ? +offset : -1;
+function applyChatType(el, font = localStorage.chatFace, offset = localStorage.chatOffset) {
+  const step = chatSizeOffset(offset);
+  const face = Object.prototype.hasOwnProperty.call(chatFamilies, font) ? font : "system";
+  el.style.setProperty("--chatFont", chatFamilies[face][1]);
+  el.style.setProperty("--chatSize", chatPointSizes[step + 3] + "px");
+}
+function chatTypeSettings() {
+  sheet(
+    "对话字体",
+    '<div class="chatSample">检查结果<br>所有测试均已通过。<pre>npm test</pre></div>' +
+      '<label class="field">字体<select id="chatFace">' +
+      Object.entries(chatFamilies)
+        .map(
+          ([k, v]) =>
+            '<option value="' +
+            k +
+            '" ' +
+            (k === localStorage.chatFace ? "selected" : "") +
+            ">" +
+            v[0] +
+            "</option>",
+        )
+        .join("") +
+      '</select></label><label class="field">文字大小 <span id="stepValue"></span><input type="range" min="-3" max="3" step="1" id="chatStep"></label>' +
+      btn(
+        "完成",
+        () => {
+          localStorage.chatFace = $("#chatFace").value;
+          localStorage.chatOffset = $("#chatStep").value;
+          if ($("#screen.chat")) applyChatType($("#screen.chat"));
+          dismiss();
+        },
+        "primary",
+      ) +
+      btn(
+        "恢复默认",
+        () => {
+          $("#chatFace").value = "system";
+          $("#chatStep").value = "-1";
+          sample();
+        },
+        "plain",
+      ),
+  );
+  const sample = () => {
+    const step = +$("#chatStep").value;
+    $("#stepValue").textContent = chatPointSizes[step + 3] + " pt";
+    applyChatType($(".chatSample"), $("#chatFace").value, step);
+  };
+  $("#chatStep").value = localStorage.chatOffset ?? "-1";
+  $("#chatStep").oninput = $("#chatFace").onchange = sample;
+  sample();
+}
+// Terminal settings use points. xterm and the fit addon measure CSS pixels.
+const terminalPixels = (points) => points * 4 / 3;
+function bindZoom(el, t) {
+  let initial, base;
+  const distance = (touches) =>
+    Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+  const pinch = (e) => {
+    if (e.touches.length !== 2 || t !== terminal) {
+      initial = 0;
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (!initial) {
+      initial = distance(e.touches);
+      base = t.options.fontSize * 3 / 4;
+      return;
+    }
+    const size = Math.round(Math.max(4, Math.min(32, (base * distance(e.touches)) / initial)));
+    if (terminalPixels(size) === t.options.fontSize) return;
+    localStorage.size = size;
+    t.options.fontSize = terminalPixels(size);
+    fit.fit();
+  };
+  for (const type of ["touchstart", "touchmove"])
+    el.addEventListener(type, pinch, { passive: false, capture: true });
+  for (const type of ["touchend", "touchcancel"]) el.addEventListener(type, () => (initial = 0));
+}
+let controlPage = "agent";
+function quickPad(p) {
+  const keys = [
+    ["Esc", "esc"],
+    ["Tab", "tab"],
+    ["退格", "backspace"],
+    ["←", "left"],
+    ["↑", "up"],
+    ["→", "right"],
+    ["⇧Tab", "shift+tab"],
+    ["↓", "down"],
+    ["Enter", "enter"],
+  ];
+  return (
+    '<div class="chat-controls">' +
+    keys
+      .map(([title, k]) =>
+        btn(
+          keyGlyphs[title] ? icon(keyGlyphs[title]) : title,
+          () => (mode === "chat" ? agentKey(p, k) : input(shortKeys[title === "退格" ? "⌫" : title])),
+          "",
+          title,
+        ),
+      )
+      .join("") +
+    "</div>"
+  );
+}
+function selectControlPage(page) {
+  const pages = $(".key-pages");
+  if (!pages || page === controlPage) return;
+  controlPage = page;
+  ctrl = alt = shift = false;
+  const agent = page === "agent";
+  pages.classList.toggle("show-terminal", !agent);
+  $(".padInfo").querySelectorAll("button, i").forEach((el, i) => {
+    const active = i < 2 ? agent : !agent;
+    el.classList.toggle("active", active);
+    if (el.matches("button")) el.setAttribute("aria-pressed", active);
+  });
+  // Shift changes both the printed legend and the bytes sent by a key.
+  // Refresh only the keycaps; leave the composer and paging view in place.
+  if (agent) {
+    const pad = $(".key-pages .terminal-pad");
+    mount(pad, keyboardRows(current));
+    setModifierState(pad);
+  }
+  setActiveKeys(pages);
+}
+function setActiveKeys(pages) {
+  for (const pane of pages.children) {
+    const active = pane.matches(controlPage === "agent" ? ".chat-controls" : ".terminal-pad");
+    pane.setAttribute("aria-hidden", !active);
+    pane.toggleAttribute("inert", !active);
+    // Fallback for WebView versions without inert.
+    for (const key of pane.querySelectorAll("button")) key.disabled = !active;
+  }
+}
+function controlContent(p) {
+  if (mode === "chat") return '<div class="padInfo">控制键会直接发送给 Agent</div>' + quickPad(p);
+  if (directMode) return fullKeyboard(p);
+  const on = controlPage === "agent";
+  return (
+    '<div class="padInfo">' +
+    btn("Agent", () => selectControlPage("agent"), on ? "active" : "", "Agent 控制键") +
+    '<i class="' +
+    (on ? "active" : "") +
+    '"></i><i class="' +
+    (!on ? "active" : "") +
+    '"></i>' +
+    btn("终端", () => selectControlPage("terminal"), !on ? "active" : "", "终端全键盘") +
+    "</div>" +
+    '<div class="key-pages' + (on ? "" : " show-terminal") + '">' +
+    quickPad(p) + fullKeyboard(p) + "</div>"
+  );
+}
+function paintDock(p) {
+  const dock = $("#keyDock");
+  if (!dock) return;
+  dock.hidden = !more;
+  main.classList.toggle("with-dock", more);
+  if (!more) return mount(dock, "");
+  const tabs = [
+    ["keys", "grid-3x3", "控制键"],
+    ...(p.agent ? [["skills", "sparkles", "Skills"]] : []),
+    ["snips", "message-square-quote", "常用片段"],
+    ...(mode === "terminal" ? [["look", "palette", "终端外观"]] : []),
+  ];
+  const select = (tab) => {
+    if (tab === "look") return appearance();
+    keyboardTab = tab;
+    ctrl = alt = shift = false;
+    paintDock(p);
+  };
+  const pad = keyboardTab === "keys" ? controlContent(p) : '<div class="toolList">正在读取…</div>';
+  mount(
+    dock,
+    pad +
+      '<div class="kbd-tabs">' +
+      tabs
+        .map(([id, glyph, label]) => btn(id === "look" ? icon(glyph) : terminalIcon(id), () => select(id), id === keyboardTab ? "selected" : "", label))
+        .join("") +
+      "</div>",
+  );
+  for (const button of dock.querySelectorAll(".kbd-tabs button")) {
+    if (button.classList.contains("selected")) button.setAttribute("aria-current", "true");
+  }
+  const pager = dock.querySelector(".key-pages");
+  if (pager) {
+    setActiveKeys(pager);
+    for (const b of dock.querySelectorAll(".padInfo button")) b.setAttribute("aria-pressed", b.classList.contains("active"));
+  }
+  setModifierState(dock);
+  if (keyboardTab !== "keys")
+    fillToolList(p, $(".toolList"), keyboardTab).catch((e) => {
+      if (p === current) showError(e);
+    });
+}
+async function fillToolList(p, el, tab) {
+  const skills = tab === "skills";
+  const items = skills
+    ? (await skillList(p)).map((s) => (p.kind === "codex" ? "$" : "/") + s + " ")
+    : JSON.parse(localStorage.snips || "[]");
+  if (current !== p || !el.isConnected) return;
+  if (!skills && !items.length) {
+    return mount(el, '<div class="emptyPhrases"><b>暂无快捷短语</b><p>保存你经常发送给 Agent 的短语，轻点一下即可插入。</p>' +
+      btn(icon("plus") + "新建快捷短语", () => {
+        sheet("新建快捷短语", '<label class="field">短语<textarea rows="4" id="phraseText"></textarea></label>' +
+          btn("保存", () => {
+            const text = $("#phraseText").value.trim();
+            if (!text) return toast("请输入短语");
+            const list = JSON.parse(localStorage.snips || "[]");
+            localStorage.snips = JSON.stringify([...list,text]);
+            dismiss();
+            if (current === p && more) paintDock(p);
+          }, "primary"));
+        $("#phraseText").focus();
+      }, "createPhrase") + "</div>");
+  }
+  const insert = (text) => {
+    if (p !== current || !el.isConnected) return;
+    if (mode === "terminal" && !p.agent) return composeTerminal(p, text);
+    if (!p.agent) return;
+    if (directMode) {
+      // Only insert literal single-line text. Line breaks can submit commands
+      // on a PTY without bracketed paste, so keep the review step for those.
+      if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(text)) return composeTerminal(p, text, true);
+      setTools(p, false);
+      input(text);
+      focusInput();
+      return;
+    }
+    setTools(p, false);
+    append(text);
+  };
+  mount(
+    el,
+    '<div class="toolTitle">' +
+      (skills ? "Skills" : "快捷短语") +
+      (skills
+        ? ""
+        : btn(
+            "管理",
+            () => {
+              setTools(p, false);
+              snippets(false);
+            },
+            "blue",
+          )) +
+      "</div>" +
+      (items.length
+        ? items.map((s) => btn(esc(s), () => insert(s), "toolItem")).join("")
+        : "<small>未找到 SKILL.md</small>"),
+  );
+}
+// One contact owns the press. Scrolling, swiping or losing the window must
+// suppress the click synthesized by WebView after pointerup.
+let heldKey = null;
+const suppressClicks = new WeakSet();
+const keySelector = ".keyline button,.shortcuts button,.chat-controls button";
+function cancelKey(hold) {
+  clearTimeout(hold.timer);
+  hold.cancelled = true;
+  if (hold.button) {
+    hold.button.classList.remove("key-down");
+    suppressClicks.add(hold.button);
+  }
+}
+function clearRepeat(event) {
+  if (!heldKey) return;
+  const hold = heldKey;
+  if (event?.pointerId != null && event.pointerId !== hold.pointer) return;
+  heldKey = null;
+  clearTimeout(hold.timer);
+  hold.button?.classList.remove("key-down");
+  const release = event?.type === "pointerup" && !overlay.childElementCount;
+  if (hold.pager && hold.dragging) {
+    const { pager } = hold;
+    pager.classList.remove("dragging");
+    pager.style.removeProperty("--drag");
+    if (release && pager.isConnected) {
+      const dx = event.clientX - hold.x;
+      if (Math.abs(dx) > Math.abs(event.clientY - hold.y) && Math.abs(dx) >= Math.min(60, pager.clientWidth * 0.2))
+        selectControlPage(dx < 0 ? "terminal" : "agent");
+    }
+  }
+  if (!release || hold.cancelled || hold.repeated) return cancelKey(hold);
+  // Chromium can omit the compatibility click just after a page swipe.
+  // Commit touch keys on release and ignore any generated touch click.
+  const b = hold.button;
+  if (event.pointerType === "touch" && b?.isConnected && !b.disabled) {
+    suppressClicks.add(b);
+    haptic();
+    b.click();
+  }
+}
+function haptic() {
+  window.Android?.call(0, "keyTap", "{}");
+}
+document.addEventListener("pointerdown", (e) => {
+  clearRepeat();
+  const b = e.target.closest(keySelector);
+  const pager = e.target.closest(".key-pages");
+  if ((!b && !pager) || !e.isPrimary || e.button !== 0 || b?.disabled || overlay.childElementCount) return;
+  const hold = (heldKey = {
+    button: b, pager, pointer: e.pointerId, x: e.clientX, y: e.clientY,
+    bounds: b?.getBoundingClientRect(),
+  });
+  if (!b) return;
+  suppressClicks.delete(b);
+  b.classList.add("key-down");
+  if (!b.matches('[aria-label="⌫"],.chat-controls [aria-label="退格"]')) return;
+  hold.backspace = true;
+  function repeat() {
+    if (heldKey !== hold || hold.cancelled) return;
+    if (!b.isConnected || b.disabled || overlay.childElementCount || document.hidden) return clearRepeat();
+    hold.repeated = true;
+    if (e.pointerType === "touch") haptic();
+    // Use the same action as a tap. Chat controls must verify their Agent target,
+    // never fall through to a different session's raw PTY.
+    b.click();
+    if (heldKey === hold) hold.timer = setTimeout(repeat, 75);
+  }
+  hold.timer = setTimeout(repeat, 300);
+});
+function moveKey(e) {
+  const hold = heldKey;
+  if (!hold || hold.pointer !== e.pointerId) return;
+  const { pager, bounds: r, backspace } = hold;
+  const dx = e.clientX - hold.x, dy = e.clientY - hold.y;
+  if (pager && (hold.dragging || (Math.hypot(dx, dy) >= 16 && Math.abs(dx) > Math.abs(dy)))) {
+    if (!hold.dragging) {
+      cancelKey(hold);
+      hold.dragging = true;
+      pager.classList.add("dragging");
+    }
+    const width = pager.clientWidth;
+    const offset = controlPage === "agent" ? Math.max(-width, Math.min(0, dx)) : Math.min(width, Math.max(0, dx));
+    pager.style.setProperty("--drag", offset + "px");
+  }
+  if (hold.cancelled || !r) return;
+  const tolerance = backspace ? 8 : 0;
+  if (
+    (backspace && (Math.abs(dx) >= 16 || Math.abs(dy) >= 16)) ||
+    e.clientX < r.left - tolerance || e.clientX >= r.right + tolerance ||
+    e.clientY < r.top - tolerance || e.clientY >= r.bottom + tolerance
+  ) cancelKey(hold);
+}
+window.addEventListener("pointermove", moveKey);
+window.addEventListener("pointerup", moveKey);
+for (const type of ["pointerup", "pointercancel", "blur", "pagehide"])
+  window.addEventListener(type, clearRepeat);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearRepeat();
+});
+document.addEventListener(
+  "click",
+  (e) => {
+    if (!e.detail) return; // keyboard or accessibility activation
+    const b = e.target.closest(keySelector);
+    if (!b) return;
+    if (suppressClicks.delete(b) || e.pointerType === "touch" || e.sourceCapabilities?.firesTouchEvents || b.disabled || overlay.childElementCount) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  },
+  true,
+);
+const terminalDrafts = new Map();
+const returnDisabled = new Set();
+const characterSegments =
+  typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+function characterCount(value) {
+  if (!characterSegments || !/[^\x00-\x7f]/.test(value)) return Array.from(value).length;
+  let count = 0;
+  for (const _ of characterSegments.segment(value)) count++;
+  return count;
+}
+function echoDraft(text, enter) {
+  terminal.write(text.replace(/\n/g, "\r\n") + (enter ? "\r\n\x1b[32m❯\x1b[0m " : ""));
+}
+
+async function reviewClipboard(p) {
+  const session = tid,
+    instance = terminal;
+  let text;
+  if (window.Android) text = await call("clipboard");
+  else if (navigator.clipboard) text = await navigator.clipboard.readText();
+  if (!text) return toast("剪贴板没有文本");
+  if (p !== current || tid !== session || instance !== terminal) return;
+  composeTerminal(p, text, true);
+}
+function composeTerminal(p, insert = "", paste = false) {
+  if (p !== current || !terminal) return;
+  if (more) setTools(p, false);
+  terminal.blur();
+  const key = targetID(p),
+    session = tid,
+    instance = terminal;
+  const cache = p.agent ? drafts : terminalDrafts;
+  if (dispatchingDraft.has(key)) return toast("消息正在发送，请稍候");
+  // Clipboard review is a separate operation. Do not replace a pending message.
+  const prior = cache.get(key) || "";
+  let composing = false;
+  function close() {
+    dismiss();
+    if (p.agent) syncInline(p);
+  }
+  const submit = async () => {
+    if (!editor.isConnected || composing || dispatchingDraft.has(key) || !editor.value.trim()) return;
+    const text = editor.value;
+    if (/[\x00-\x08\x0b-\x1f\x7f]/.test(text)) throw Error("请移除控制字符");
+    if (current !== p || terminal !== instance || (!demo && (!tid || tid !== session)))
+      throw Error("终端已断开，请检查连接");
+    if (!demo && p.backend !== "ssh" && !liveRow(p, attachedIdentity)) throw Error(staleAgent);
+    const enter = $("#append-return").checked;
+    if (pendingDirect.has(key) && enter && !$("#merge-draft")?.checked) return;
+    dispatchingDraft.add(key);
+    editor.readOnly = true;
+    update();
+    try {
+      if (demo) echoDraft(text, enter);
+      else {
+        const latest = p.agent ? await verifyPane(p) : p;
+        if (!editor.isConnected || session !== tid || current !== p || instance !== terminal) return;
+        if (p.agent && enter && !paste) await promptAgent(latest, text);
+        else {
+          const data = text.replace(/\n/g, "\r");
+          const framed = instance.modes.bracketedPasteMode ? "\x1b[200~" + data + "\x1b[201~" : data;
+          await call("input", { tid: session, text: framed + (enter ? "\r" : "") });
+        }
+      }
+      if (enter) pendingDirect.delete(key);
+      else if (p.agent) pendingDirect.add(key);
+      if (!paste && cache.get(key) === text) {
+        cache.delete(key);
+        returnDisabled.delete(key);
+      }
+      if (editor.isConnected) close();
+    } finally {
+      dispatchingDraft.delete(key);
+      if (editor.isConnected) {
+        editor.readOnly = false;
+        update();
+      }
+      if (p.agent) syncInline(p);
+    }
+  };
+  mount(
+    overlay,
+    '<section class="sheet editSheet" role="dialog" aria-modal="true" aria-labelledby="editTitle"><div class="editNav">' +
+      btn("取消", close, "cancelEdit", "关闭") +
+      '<b id="editTitle">' +
+      (paste ? "确认粘贴内容" : p.agent ? "向 Agent 发消息" : "编辑文本") +
+      "</b>" +
+      btn(paste ? "粘贴" : "发送", submit, "confirmEdit primary", "发送到终端") +
+      "</div>" +
+      '<div class="editMeta"><span class="clip">' +
+      esc(p.name) +
+      '</span><span id="charCount"></span></div>' +
+      '<textarea id="termText" rows="5" placeholder="' +
+      (p.agent ? "向 Agent 发消息" : "输入文本") +
+      '" spellcheck="false" autocapitalize="off"></textarea>' +
+      '<label class="return-option"><span class="grow">发送后按回车</span><input role="switch" type="checkbox" id="append-return" ' +
+      (paste || (prior && returnDisabled.has(key)) ? "" : "checked") +
+      "></label>" +
+      (pendingDirect.has(key)
+        ? '<label id="merge-warning"><input type="checkbox" id="merge-draft"> 确认连同终端中未提交的内容一起发送</label>'
+        : "") +
+      '<small id="paste-hint"></small>' +
+      (paste
+        ? ""
+        : btn(
+            icon("keyboard") + "直接输入",
+            () => {
+              close();
+              setDirect(p, true);
+            },
+            "editDirect",
+            "保留草稿，直接输入",
+          )) +
+      "</section>",
+  );
+  const editor = $("#termText"),
+    button = $(".confirmEdit"),
+    enter = $("#append-return");
+  function update() {
+    if (!editor.isConnected) return;
+    const value = editor.value;
+    if (!paste) {
+      if (value) cache.set(key, value);
+      else cache.delete(key);
+      if (value && !enter.checked) returnDisabled.add(key);
+      else returnDisabled.delete(key);
+      if (p.agent && $("#draft")) {
+        $("#draft").value = value;
+        $("#draft").oninput();
+      }
+    }
+    button.disabled = composing || dispatchingDraft.has(key) || !value.trim();
+    const confirm = $("#merge-draft");
+    if (confirm) {
+      $("#merge-warning").hidden = !enter.checked;
+      if (enter.checked && !confirm.checked) button.disabled = true;
+    }
+    enter.disabled = dispatchingDraft.has(key);
+    $("#charCount").textContent =
+      (value ? value.split("\n").length : 0) + " 行，" + characterCount(value) + " 个字符";
+    const unsafe =
+      (!p.agent || !enter.checked || paste) && value.includes("\n") && !instance.modes.bracketedPasteMode;
+    $("#paste-hint").textContent = unsafe ? "终端未开启括号粘贴，换行可能立即执行命令。" : "";
+  }
+  editor.value = paste ? insert : prior + insert;
+  if ($("#merge-draft")) $("#merge-draft").onchange = update;
+  enter.onchange = editor.oninput = update;
+  editor.addEventListener("compositionstart", () => {
+    composing = true;
+    update();
+  });
+  editor.addEventListener("compositionend", () => {
+    composing = false;
+    update();
+  });
+  editor.onkeydown = (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !composing && e.keyCode !== 229) {
+      e.preventDefault();
+      button.click();
+    }
+  };
+  update();
+  if (!paste) {
+    editor.focus();
+    editor.setSelectionRange(editor.value.length, editor.value.length);
+  }
+}
+
+// Match Ghostty's legacy control sequences for the app's virtual keys.
+// Physical keys already encoded by xterm arrive with no armed modifiers.
+function modifiedSequence(s) {
+  if (shift && s === "\r") s = "\n"; // Shift-Enter is the Ctrl-J multiline action.
+  if (shift && s === "\t") s = "\x1b[Z";
+  const modifier = 1 + Number(shift) + 2 * Number(alt) + 4 * Number(ctrl);
+  if (modifier > 1) {
+    const nav = /^\x1b(?:\[([ABCDHF])|O([PQRS]))$/.exec(s);
+    if (nav) return "\x1b[1;" + modifier + (nav[1] || nav[2]);
+    if (/^\x1b\[\d+~$/.test(s)) return s.slice(0, -1) + ";" + modifier + "~";
+  }
+  if (ctrl && /^[a-zA-Z@\[\]\\^_ ]$/.test(s)) s = String.fromCharCode(s.toUpperCase().charCodeAt(0) & 31);
+  return alt ? "\x1b" + s : s;
+}
+let attachedIdentity = "";
+function input(s) {
+  if (!terminal) return;
+  if (!demo && current?.backend !== "ssh" && !liveRow(current, attachedIdentity))
+    return toast(staleAgent);
+  s = modifiedSequence(s);
+  if (ctrl || shift || alt) {
+    ctrl = shift = alt = false;
+    paintDock(current);
+  }
+  if (demo) {
+    noteDirect(current, s);
+    if (s === "\r") terminal.write("\r\n\x1b[32m❯\x1b[0m ");
+    else if (s === "\x7f") terminal.write("\b \b");
+    else if (s.charCodeAt(0) >= 32) terminal.write(s);
+    return;
+  }
+  if (tid) {
+    noteDirect(current, s);
+    call("input", { tid, text: s }).catch(showError);
+  }
+  else toast("终端未连接，请重新加载");
+}
+let filterOutput;
+function stream(id, b64) {
+  if (id === tid) terminal.write(filterOutput(decode64(b64)));
+}
+function ended(id, reason) {
+  if (id === tid) {
+    if (current?.backend === "tmux") forgetTmux(id);
+    tid = "";
+    terminal.writeln("\r\n[" + reason + "]");
+  }
+}
+async function openTerminal(p, takeover) {
+  attachedIdentity = targetID(p);
+  let el = $("#screen");
+  terminal = new Terminal({
+    fontFamily: face() + ", monospace",
+    lineHeight: 1.1,
+    fontSize: terminalPixels(+localStorage.size || 8),
+    theme: theme(),
+    scrollback: 7000,
+    cursorBlink: true,
+    allowProposedApi: false,
+  });
+  fit = new FitAddon.FitAddon();
+  terminal.loadAddon(fit);
+  terminal.open(el);
+  setFace(terminal);
+  const term = terminal;
+  bindZoom(el, term);
+  bindTerminalTaps(el, term, p);
+  if (main.classList.contains("agent-term")) {
+    const next = $("#termFloat button:last-child");
+    const sync = () => {
+      if (term !== terminal) return;
+      const b = term.buffer.active;
+      next.hidden = b.viewportY >= b.baseY;
+      const side = $("#termFloat");
+      side.style.height = el.clientHeight + "px";
+      side.hidden = el.clientHeight < (next.hidden ? 173 : 221);
+    };
+    term.onScroll(sync);
+    term.onResize(sync);
+    sync();
+  }
+  fit.fit();
+  terminal.onData((s) => {
+    if (terminal === term && directMode && !more && !overlay.childElementCount) input(s);
+  });
+  terminal.onResize(({ cols, rows }) => {
+    if (term === terminal && tid) call("resize", { tid, cols, rows }).catch(showError);
+  });
+  watch = new ResizeObserver(() => {
+    if (el.isConnected) fit.fit();
+  });
+  watch.observe(el);
+  if (demo) {
+    const lines = ["\x1b[38;5;111m" + p.name + "  ·  " + p.cwd + "\x1b[0m\r\n"];
+    for (let line of [
+      "❯ npm test",
+      "",
+      "  PASS  src/retry.test.js",
+      "  PASS  src/webhooks.test.js",
+      "",
+      "  12 tests passed · 0 failed",
+      "",
+      "❯ git diff",
+      "diff --git a/src/retry.js b/src/retry.js",
+      "@@ -41,4 +41,7 @@",
+      "  const item = events[i];",
+      "- await apply(item);",
+      "+ if (!seen.has(item.id)) {",
+      "+   seen.add(item.id);",
+      "+   await apply(item);",
+      "+ }",
+      "",
+      "  Done in 0.82s",
+      "",
+      "演示终端 · 输入仅在本机回显",
+    ])
+      lines.push(
+        (line.startsWith("+")
+          ? "\x1b[42;30m"
+          : line.startsWith("-")
+            ? "\x1b[41;37m"
+            : line.includes("PASS")
+              ? "\x1b[32m"
+              : "") +
+          line +
+          "\x1b[0m",
+      );
+    lines.push("", "\x1b[32m❯\x1b[0m ");
+    terminal.write(lines.join("\r\n"));
+    return;
+  }
+  filterOutput = p.backend === "herdr" ? probeFilter() : (bytes) => bytes;
+  let id = (tid = uid());
+  if (p.backend === "tmux") filterOutput = tmuxOutput(id);
+  try {
+    await call("open", {
+      tid,
+      id: p.host.id,
+      cmd: attachCommand(p, takeover, id),
+      cols: terminal.cols,
+      rows: terminal.rows,
+    });
+  } catch (e) {
+    ended(id, e.message);
+  }
+}
+
+function parseNumstat(raw) {
+  const result = new Map();
+  for (const row of raw.split("\0")) {
+    const m = /^([0-9]+|-)\t([0-9]+|-)\t([\s\S]+)$/.exec(row);
+    if (m) result.set(m[3], m[1] === "-" ? null : [+m[1], +m[2]]);
+  }
+  return result;
+}
+async function changes(p, history = false, scroll = 0) {
+  const revision = modalRevision;
+  // Git porcelain v1 paths are always relative to the repository root.
+  // Remove exactly the protocol newline, not spaces in legitimate paths.
+  const path = demo ? p.cwd : (await git(p, "rev-parse --show-toplevel")).replace(/\n$/, "");
+  if (!demo && !path.startsWith("/")) throw Error("仓库根目录无效");
+  const repo = { ...p, cwd: path };
+  const now = Math.floor(Date.now() / 1000);
+  const [raw, branch, log, ...stats] = await Promise.all([
+    demo
+      ? "M  src/config.js\0A  src/retry.js\0A  test/retry.test.js\0 M README.md\0 M src/webhooks.js\0 M test/webhooks.test.js\0?? src/dead-letter.js\0?? test/config.test.js\0?? test/dead-letter.test.js\0"
+      : git(repo, "status --porcelain=v1 -z --no-renames -uall"),
+    demo ? "main" : git(repo, "branch --show-current"),
+    demo
+      ? "abc812f\t" + (now - 43200) + "\tfix: retry delivery\n7a301e1\t" + (now - 86400) + "\tchore: update tests"
+      : git(repo, "log -" + (history ? 40 : 1) + " --format='%h%x09%ct%x09%s'").catch((e) => {
+          if (history && !/does not have any commits|bad default revision/i.test(e.message)) throw e;
+          return "";
+        }),
+    ...[0, 1].map(async (i) =>
+      parseNumstat(
+        demo
+          ? i
+            ? "41\t0\tREADME.md\0" + "22\t0\tsrc/webhooks.js\0" + "52\t1\ttest/webhooks.test.js\0"
+            : "1\t0\tsrc/config.js\0" + "13\t0\tsrc/retry.js\0" + "34\t0\ttest/retry.test.js\0"
+          : await git(
+              repo,
+              "diff --no-ext-diff --no-textconv --no-renames --numstat -z " +
+                (i === 0 ? "--cached " : "") +
+                "--",
+            ).catch(() => ""),
+      ),
+    ),
+  ]);
+  if (revision !== modalRevision) return;
+  const rows = raw.split("\0").filter(Boolean);
+  const commits = log.split("\n").flatMap((line) => {
+    const m = /^([0-9a-f]+)\t(\d+)\t(.*)$/i.exec(line);
+    if (!m) return [];
+    const seconds = now - Number(m[2]);
+    const age = seconds < 60 ? "刚刚" : seconds < 3600 ? Math.floor(seconds / 60) + " 分钟前"
+      : seconds < 86400 ? Math.floor(seconds / 3600) + " 小时前" : Math.floor(seconds / 86400) + " 天前";
+    return [{ sha: m[1], subject: m[3] || m[1], age }];
+  });
+  const latest = commits[0];
+  const backList = () => {
+    const position = $(".gitPage").scrollTop;
+    return () => changes(repo, history, position);
+  };
+  const showCommit = async ({ sha }) => {
+    const back = backList(), source = $(".gitPage");
+    const text = demo ? demoDiff : await git(repo, "show --no-ext-diff --no-textconv " + quote(sha));
+    if (source.isConnected) diffSheet(sha, text, back);
+  };
+  const counts = (pair) => {
+    if (pair === null) return '<span class="sub">二进制</span>';
+    if (!pair || !pair.some(Boolean)) return "";
+    return '<span class="gitCounts">' +
+      (pair[0] ? '<span class="green">+' + pair[0].toLocaleString() + '</span>' : "") +
+      (pair[1] ? '<span class="red">−' + pair[1].toLocaleString() + '</span>' : "") + "</span>";
+  };
+  const totals = [0, 0];
+  let incomplete = false;
+  const label = (title, n) => '<div class="gitLabel" role="heading" aria-level="2">' +
+    title + "<span>" + n + "</span></div>";
+  let body = "";
+  ["已暂存", "更改", "未跟踪"].forEach((title, i) => {
+    const group = rows.filter((r) => (i === 2 ? r[0] === "?" : r[i] !== " " && r[i] !== "?"));
+    if (!group.length) return;
+    const items = group.map((r) => {
+      const file = r.slice(3), status = r[i === 2 ? 0 : i], pair = stats[i]?.get(file);
+      if (pair) {
+        totals[0] += pair[0];
+        totals[1] += pair[1];
+      } else if (i !== 2 && pair === undefined) incomplete = true;
+      if (history) return "";
+      const parts = file.split("/"), name = parts.pop();
+      const partial = i !== 2 && r[0] !== " " && r[1] !== " " && !r.slice(0, 2).includes("U");
+      return btn(
+        '<span class="gitPath grow"><span class="clip">' + esc(name) + "</span>" +
+          (partial ? '<span class="muted" aria-label="部分已暂存">◐</span>' : "") +
+          (parts.length ? '<span class="sub clip">' + esc(parts.join("/")) + "</span>" : "") +
+          "</span>" + counts(pair) + '<span class="gitKind">' + esc(status) + "</span>",
+        async () => {
+          const back = backList(), source = $(".gitPage");
+          if (i === 2 && !demo) return previewFile(p.host, path + "/" + file, back);
+          const result = demo
+            ? demoDiff
+            : await git(
+                repo,
+                "--literal-pathspecs diff --no-ext-diff --no-textconv " +
+                  (i === 0 ? "--cached " : "") + "-- " + quote(file),
+              );
+          if (source.isConnected) diffSheet(file, result, back, status, title);
+        },
+        "cell gitFile gitKind" + (/[A-Z]/.test(status) ? status : "New"),
+        file,
+      );
+    });
+    if (!history) body += label(title, group.length) + card(items.join(""));
+  });
+  if (history) {
+    body = commits.length
+      ? label("提交", commits.length) + card(commits.map((c) =>
+          btn('<span class="grow clip">' + esc(c.subject) + '<small>' + c.sha + " · " + c.age + "</small></span>" +
+            arrow, () => showCommit(c), "cell", c.subject + " " + c.sha)).join(""))
+      : empty("circle-dot", "暂无提交", "");
+  } else if (!rows.length) {
+    body = empty("circle-check", "工作区干净", "", btn("显示历史", () => changes(repo, true), "blue"));
+  }
+  const name = path.split("/").pop() || path;
+  const summary = '<div class="card gitSummary">' +
+    btn('<b>' + esc(name) + '</b>' + (incomplete && totals.some(Boolean) ? '<span class="sub">至少</span>' : "") +
+      counts(totals), () => files(p.host, path), "gitName", name) +
+    '<div class="gitBranch">' + icon("git-branch") + '<b class="clip">' +
+      esc(branch.trim() || latest?.sha || "HEAD") + "</b></div>" +
+    (latest ? btn(icon("circle-dot") + '<span class="clip">' + esc(latest.subject) +
+      '</span><span class="muted">· ' + latest.age + "</span>" + arrow,
+      () => showCommit(latest), "gitLatest", latest.subject)
+      : '<div class="gitLatest muted">' + icon("circle-dot") + "暂无提交信息</div>") + "</div>";
+  mount(overlay, '<section class="sheet gitPage" aria-label="Git"><div class="bar">' +
+    ib("chevron-left", dismiss, "关闭", "round") +
+    segment(["更改", "历史"], history ? 1 : 0, (i) => changes(repo, !!i)) +
+    '</div><div class="gitList">' + summary + body + "</div></section>");
+  $(".gitPage").scrollTop = scroll;
+}
+const demoDiff =
+  "@@ -41,1 +41,4 @@\n- await apply(item);\n+ if (!seen.has(item.id)) {\n+   seen.add(item.id);\n+   await apply(item);\n+ }";
+function diffSheet(file, text, backList, status = "", group = "") {
+  const parts = file.split("/"), name = parts.pop();
+  let oldLine = 0, newLine = 0, added = 0, removed = 0, inHunk = false;
+  // Only interpret +/- inside a unified hunk. Headers and binary patches
+  // are metadata, while e.g. "+++value" inside a hunk is source code.
+  const rows = [];
+  for (const line of text.replace(/\n$/, "").split("\n")) {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      inHunk = true;
+      rows.push({ type: "hunk", line });
+    } else if (inHunk && /^[ +\-]/.test(line)) {
+      const sign = line[0];
+      const type = sign === "+" ? "added" : sign === "-" ? "removed" : "context";
+      if (sign === "+") added++;
+      if (sign === "-") removed++;
+      rows.push({ type, line, left: sign === "+" ? "" : oldLine++, right: sign === "-" ? "" : newLine++ });
+    } else {
+      if (line[0] !== "\\") inHunk = false;
+      if (!status || !/^(diff --git |index |--- |\+\+\+ )/.test(line)) rows.push({ type: "meta", line });
+    }
+  }
+  const renderLine = (row, side) => {
+    if (!row) return '<span class="gitFiller"></span>';
+    return '<span class="gitLine ' + row.type + '">' +
+      '<span class="gitGutter" aria-hidden="true">' + (side ? row[side] :
+        '<span>' + row.left + "</span><span>" + row.right + "</span>") +
+      '</span><span class="gitCode"><span>' + esc(row.line[0]) + "</span>" + esc(row.line.slice(1)) + "</span></span>";
+  };
+  const render = (split) => {
+    const html = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.left == null) {
+        html.push('<span class="gitMeta ' + row.type + '">' + esc(row.line) + '</span>');
+      } else if (!split) {
+        html.push(renderLine(row));
+      } else {
+        const left = [], right = [];
+        if (row.type === "context") {
+          left.push(row);
+          right.push(row);
+        } else {
+          let next = i;
+          while (rows[next]?.type === "removed") left.push(rows[next++]);
+          while (rows[next]?.type === "added") right.push(rows[next++]);
+          i = next - 1;
+        }
+        for (let j = 0; j < Math.max(left.length, right.length); j++)
+          html.push('<span class="gitPair">' + renderLine(left[j], "left") + renderLine(right[j], "right") + "</span>");
+      }
+    }
+    return html.join("");
+  };
+  const wide = matchMedia("(min-width: 760px)");
+  const canSplit = rows.some((row) => row.left != null);
+  let preferSplit = true, split = canSplit && wide.matches;
+  const updateLayout = () => {
+    const next = wide.matches && preferSplit;
+    if (split === next) return;
+    split = next;
+    $(".gitDiff pre").innerHTML = render(split);
+    document.querySelectorAll(".gitDiff .segment button").forEach((button, j) =>
+      button.classList.toggle("on", j === (split ? 0 : 1)));
+  };
+  const layout = canSplit ? segment(["并排", "统一"], split ? 0 : 1, (i) => {
+    preferSplit = i === 0;
+    updateLayout();
+  }) : "";
+  const kinds = { A: "新增", M: "修改", D: "删除", T: "类型变更", U: "有冲突", "?": "未跟踪" };
+  const info = status ? '<span class="gitKind">' + esc(status) + '</span>' +
+    esc(kinds[status] || status) + " · " + esc(group === "更改" ? "未暂存" : group) : "提交";
+  const title = '<div class="gitTitle"><b class="clip">' + esc(name) + '</b>' +
+    (parts.length ? '<small class="clip">' + esc(parts.join("/")) + '</small>' : "") + '</div>';
+  mount(overlay, '<section class="sheet gitPage gitDiff" aria-label="' + esc(file) + '"><div class="bar">' +
+    ib("chevron-left", backList, "返回列表", "round") + title + layout + ib("x", dismiss, "关闭", "round") +
+    '</div><div class="gitInfo gitKind' + (/[A-Z]/.test(status) ? status : "New") + '">' +
+    info + '<span class="gitCounts">' + (added ? '<span class="green">+' + added + "</span>" : "") +
+    (removed ? '<span class="red">−' + removed + "</span>" : "") + "</span></div>" +
+    (text ? "<pre>" + render(split) + "</pre>" : empty("circle-check", "没有可显示的差异", "")) +
+    "</section>");
+  if (canSplit) {
+    const target = $(".gitDiff");
+    const observer = new ResizeObserver(() => {
+      if (!target.isConnected) observer.disconnect();
+      else updateLayout();
+    });
+    observer.observe(target);
+  }
+}
+async function files(h, path, parent) {
+  let raw = demo
+    ? parent
+      ? "fretry.js\0fconfig.js\0"
+      : "dsrc\0dtest\0fREADME.md\0"
+    : await exec(
+        h,
+        "cd " +
+          quote(path) +
+          ' && for f in * .[!.]* ..?*; do if [ -d "$f" ]; then printf "d%s\\0" "$f"; elif [ -f "$f" ]; then printf "f%s\\0" "$f"; fi; done',
+      );
+  let list = raw.split("\0").filter(Boolean).sort();
+  sheet(
+    "文件",
+    '<p class="selectable">' +
+      esc(path) +
+      "</p>" +
+      card(
+        (parent ? cell("chevron-left", "上一级", parent) : "") +
+          list
+            .map((r) => {
+              let name = r.slice(1),
+                dir = r[0] === "d",
+                next = path + "/" + name;
+              return cell(dir ? "folder" : "file-code", name, () =>
+                dir
+                  ? files(h, next, () => files(h, path, parent))
+                  : previewFile(h, next, () => files(h, path, parent)),
+              );
+            })
+            .join(""),
+      ) +
+      (list.length ? "" : "空目录"),
+  );
+}
+async function previewFile(h, path, backList) {
+  let text = demo
+    ? "# Heeler\n\n" + example
+    : await exec(h, "test -f " + quote(path) + " && head -c 262144 < " + quote(path));
+  sheet(
+    path.split("/").pop(),
+    (backList ? btn("返回列表", backList, "blue") : "") +
+      "<small>只读 · 最多 256 KiB</small><pre>" +
+      esc(text) +
+      "</pre>",
+  );
+}
+boot().catch(showError);

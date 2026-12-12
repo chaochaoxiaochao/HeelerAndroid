@@ -1,0 +1,623 @@
+package dev.heeler;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+import android.app.*;
+import android.content.*;
+import android.graphics.*;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.security.keystore.*;
+import android.speech.RecognizerIntent;
+import android.view.*;
+import android.webkit.*;
+import com.google.zxing.*;
+import com.google.zxing.common.HybridBinarizer;
+import java.io.*;
+import java.security.KeyStore;
+import java.security.SecureRandom;
+import java.util.*;
+import java.util.concurrent.*;
+import javax.crypto.*;
+import javax.crypto.spec.GCMParameterSpec;
+import org.json.*;
+
+public class Main extends Activity {
+
+  WebView web;
+  SharedPreferences prefs;
+  SecretKey key;
+  Remote.Device device;
+  final ExecutorService pool = Executors.newFixedThreadPool(8),
+    keys = Executors.newSingleThreadExecutor();
+  final Map<String, Remote> connections = new ConcurrentHashMap<>();
+  final Map<String, Remote.Terminal> terminals = new ConcurrentHashMap<>();
+  // Allocate a ticket in bridge call order, before work can be reordered by the pool.
+  final Map<String, Integer> hostTickets = new HashMap<>();
+  volatile boolean closed;
+  private final TerminalWindow terminalWindow = new TerminalWindow(this);
+  int picker;
+  JSONObject pending;
+  static final String ROOT = "https://heeler.invalid/";
+
+  @Override
+  public void onActionModeStarted(ActionMode mode) {
+    super.onActionModeStarted(mode);
+    terminalWindow.started(mode);
+  }
+
+  @Override
+  public void onActionModeFinished(ActionMode mode) {
+    terminalWindow.finished(mode);
+    super.onActionModeFinished(mode);
+  }
+
+  @Override
+  public void onCreate(Bundle bundle) {
+    super.onCreate(bundle);
+    web = new WebView(this);
+    terminalWindow.attach(web);
+    android.content.pm.PackageInfo provider = WebView.getCurrentWebViewPackage();
+    if (provider == null || !provider.versionName.matches("([9][2-9]|[1-9][0-9]{2,})[.].*")) {
+      new AlertDialog.Builder(this)
+        .setMessage("请更新 Android System WebView 或 Chrome 至 92 以上再启动。")
+        .setPositiveButton("确定", (d, n) -> finish())
+        .show();
+      return;
+    }
+    WebSettings s = web.getSettings();
+    s.setJavaScriptEnabled(true);
+    s.setDomStorageEnabled(true);
+    s.setAllowFileAccess(false);
+    s.setAllowContentAccess(false);
+    s.setSaveFormData(false);
+    web.setWebViewClient(
+      new WebViewClient() {
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+          if (view != web) return true;
+          releaseSession();
+          if (!isFinishing() && !isDestroyed()) {
+            new AlertDialog.Builder(Main.this)
+              .setTitle("页面渲染已停止")
+              .setMessage("Android System WebView 意外退出，连接已关闭。请检查 WebView 更新后重试。未发送的草稿无法恢复。")
+              .setPositiveButton("重新打开", (dialog, n) -> recreate())
+              .setNegativeButton("退出", (dialog, n) -> finish())
+              .setOnCancelListener(dialog -> finish())
+              .show();
+          }
+          return true;
+        }
+
+        public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+          return true;
+        }
+
+        public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+          String url = r.getUrl().toString();
+          if (url.startsWith(ROOT)) {
+            String file = url.substring(ROOT.length());
+            if (file.matches("[a-zA-Z0-9_-]+\\.(js|html|png|css|svg|ttf)")) try {
+              String ext = file.substring(file.lastIndexOf('.') + 1);
+              String mime = ext.equals("ttf") ? "font/ttf" : ext.equals("svg")
+                ? "image/svg+xml"
+                : ext.equals("js")
+                  ? "application/javascript"
+                  : ext.equals("png")
+                    ? "image/png"
+                    : "text/" + ext;
+              return new WebResourceResponse(mime, "UTF-8", getAssets().open(file));
+            } catch (IOException ignored) {}
+          }
+          return new WebResourceResponse("text/plain", "UTF-8", null);
+        }
+      }
+    );
+    prefs = getSharedPreferences("hosts", MODE_PRIVATE);
+    try {
+      KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+      store.load(null);
+      key = (SecretKey) store.getKey("heeler", null);
+      if (key == null) {
+        KeyGenerator g = KeyGenerator.getInstance("AES", "AndroidKeyStore");
+        g.init(
+          new KeyGenParameterSpec.Builder(
+            "heeler",
+            KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+          )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build()
+        );
+        key = g.generateKey();
+      }
+      if (!prefs.contains("seed")) {
+        byte[] seed = new byte[32];
+        new SecureRandom().nextBytes(seed);
+        save("seed", seed);
+      }
+      device = new Remote.Device(read("seed"));
+    } catch (Exception e) {
+      new AlertDialog.Builder(this)
+        .setMessage("Android Keystore: " + e.getMessage())
+        .setPositiveButton("OK", (d, n) -> finish())
+        .show();
+      return;
+    }
+    getSystemService(NotificationManager.class).createNotificationChannel(
+      new NotificationChannel("agents", "Agents", NotificationManager.IMPORTANCE_DEFAULT)
+    );
+    web.addJavascriptInterface(new Bridge(), "Android");
+    web.loadUrl(ROOT + "index.html");
+  }
+
+  void save(String id, byte[] data) throws Exception {
+    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+    c.init(Cipher.ENCRYPT_MODE, key);
+    Base64.Encoder b = Base64.getEncoder();
+    if (
+      !prefs
+        .edit()
+        .putString(id, b.encodeToString(c.getIV()) + "." + b.encodeToString(c.doFinal(data)))
+        .commit()
+    ) throw new IOException("Storage error");
+  }
+
+  byte[] read(String id) throws Exception {
+    String[] v = prefs.getString(id, "").split("\\.");
+    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+    c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, Base64.getDecoder().decode(v[0])));
+    return c.doFinal(Base64.getDecoder().decode(v[1]));
+  }
+
+  JSONObject host(String id) throws Exception {
+    return new JSONObject(new String(read("h" + id), UTF_8));
+  }
+
+  JSONObject summary(JSONObject h) throws JSONException {
+    h.put("hasPassword", !h.optString("password").isEmpty());
+    h.remove("password");
+    h.remove("seed");
+    h.remove("exp");
+    return h;
+  }
+
+  void emit(String fn, Object... args) {
+    JSONArray a = new JSONArray();
+    for (Object x : args) a.put(x);
+    String js = "window." + fn + ".apply(null," + a + ")";
+    runOnUiThread(() -> {
+      if (!closed) web.evaluateJavascript(js, null);
+    });
+  }
+
+  void fail(int n, Exception e) {
+    emit("reply", n, null, e.getMessage() == null ? e.toString() : e.getMessage());
+  }
+
+  void disconnect(String id) {
+    Remote r = connections.remove(id);
+    if (r != null) r.session.disconnect();
+  }
+
+  Remote remote(String id) throws IOException {
+    Remote r = connections.get(id);
+    if (r == null || !r.session.isConnected()) throw new IOException("SSH disconnected");
+    return r;
+  }
+
+  void requireCurrent(String id, int ticket) throws IOException {
+    if (closed || !Objects.equals(hostTickets.get(id), ticket)) throw new IOException("连接已取消");
+  }
+
+  Object connect(JSONObject p, int ticket) throws Exception {
+    String id = p.getString("id");
+    JSONObject h;
+    boolean editing = p.has("addr");
+    synchronized (hostTickets) {
+      requireCurrent(id, ticket);
+      h = editing ? p : host(id);
+      if (editing && h.optBoolean("keepPassword")) {
+        JSONObject saved = host(id);
+        for (String field : new String[] { "addr", "port", "user", "fp", "jump" }) {
+          if (!saved.optString(field).equals(h.optString(field))) throw new IOException(
+            "连接信息已变动，请重新输入密码"
+          );
+        }
+        h.put("password", saved.getString("password"));
+      }
+      h.remove("keepPassword");
+    }
+    String jump = h.optString("jump");
+    if (jump.equals(id)) throw new IOException("Invalid jump host");
+    if (h.has("seed")) {
+      if (
+        h.getLong("exp") <= System.currentTimeMillis() / 1000 || h.optString("fp").isEmpty()
+      ) throw new IOException("Invalid or expired QR");
+      h.put("hasPassword", !h.optString("password").isEmpty());
+      h.remove("password");
+      Remote boot = new Remote(h, new Remote.Device(Base64.getUrlDecoder().decode(h.getString("seed"))));
+      if (!jump.isEmpty()) boot.session.setProxy(new Jump(remote(jump).session));
+      try {
+        if (!boot.connect()) throw new IOException("Missing fingerprint");
+        synchronized (hostTickets) {
+          requireCurrent(id, ticket);
+        }
+        boot.enroll(device);
+      } finally {
+        boot.session.disconnect();
+      }
+      h.remove("seed");
+      h.remove("exp");
+    }
+    Remote r = new Remote(h, device);
+    try {
+      if (!jump.isEmpty()) r.session.setProxy(new Jump(remote(jump).session));
+      if (!r.connect()) return new JSONObject().put("verify", r.pin.found);
+      r.init(h.optString("sock"));
+      Remote previous;
+      synchronized (hostTickets) {
+        requireCurrent(id, ticket);
+        if (editing) save("h" + id, h.toString().getBytes(UTF_8));
+        previous = connections.put(id, r);
+      }
+      if (previous != null) previous.session.disconnect();
+      return summary(h).put("home", r.home).put("socket", r.socket);
+    } finally {
+      if (connections.get(id) != r) r.session.disconnect();
+    }
+  }
+
+  Object action(String op, JSONObject p, int ticket) throws Exception {
+    String id = p.optString("id"),
+      t = p.optString("tid");
+    switch (op) {
+      case "licenses":
+        try (
+          BufferedReader r = new BufferedReader(new InputStreamReader(getAssets().open("NOTICE.txt"), UTF_8))
+        ) {
+          StringBuilder sb = new StringBuilder();
+          String line;
+          while ((line = r.readLine()) != null) sb.append(line).append((char) 10);
+          return sb.toString();
+        }
+      case "list":
+        JSONArray a = new JSONArray();
+        for (String k : prefs.getAll().keySet()) if (k.startsWith("h")) a.put(summary(host(k.substring(1))));
+        return new JSONObject().put("hosts", a).put("pub", device.line());
+      case "connect":
+        return connect(p, ticket);
+      case "delete":
+      case "disconnect":
+        Remote previous;
+        synchronized (hostTickets) {
+          requireCurrent(id, ticket);
+          if (
+            "delete".equals(op) &&
+            !prefs
+              .edit()
+              .remove("h" + id)
+              .commit()
+          ) throw new IOException("删除失败");
+          previous = connections.remove(id);
+        }
+        if (previous != null) previous.session.disconnect();
+        if ("delete".equals(op)) UsageWidget.clear(this);
+        return true;
+      case "pinUsageWidget":
+        return UsageWidget.pin(this);
+      case "clearUsageWidget":
+        UsageWidget.clear(this);
+        return true;
+      case "usageWidget":
+        if (!connections.containsKey(id)) return false;
+        return UsageWidget.publish(this, p);
+      case "coreRpc":
+        return remote(id).requestRpc(
+          p.getString("socket"),
+          p.getString("method"),
+          p.getJSONObject("params"),
+          true
+        );
+      case "rpc":
+        return remote(id).rpc(p.getString("method"), p.getJSONObject("params"));
+      case "exec":
+        return remote(id).exec(p.getString("cmd"));
+      case "open":
+        Remote.Terminal term = new Remote.Terminal(
+          remote(id),
+          p.getString("cmd"),
+          p.getInt("cols"),
+          p.getInt("rows")
+        );
+        if (closed) {
+          term.ch.disconnect();
+          throw new IOException("Closed");
+        }
+        terminals.put(t, term);
+        pool.execute(() -> {
+          String reason = "Disconnected";
+          try {
+            Semaphore slots = new Semaphore(8);
+            term.run(NativePty::encode, data -> {
+              if (closed || terminals.get(t) != term) return;
+              try {
+                if (!slots.tryAcquire(30, TimeUnit.SECONDS)) throw new IllegalStateException("终端输出超时");
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CancellationException();
+              }
+              runOnUiThread(() -> {
+                if (closed || terminals.get(t) != term) {
+                  slots.release();
+                  return;
+                }
+                web.evaluateJavascript(
+                  "window.stream(" + JSONObject.quote(t) + "," + JSONObject.quote(data) + ")",
+                  ignored -> slots.release()
+                );
+              });
+            });
+            slots.tryAcquire(8, 10, TimeUnit.SECONDS);
+          } catch (Exception e) {
+            reason = e.toString();
+          } finally {
+            terminals.remove(t);
+            emit("ended", t, reason);
+          }
+        });
+        return true;
+      case "close":
+        Remote.Terminal old = terminals.remove(t);
+        if (old != null) old.ch.disconnect();
+        return true;
+      case "input":
+      case "resize":
+        Remote.Terminal active = terminals.get(t);
+        if (active == null) throw new IOException("终端已关闭");
+        {
+          if (op.equals("input")) active.send(p.getString("text"));
+          else active.ch.setPtySize(p.getInt("cols"), p.getInt("rows"), 0, 0);
+        }
+        return true;
+      case "clipboard":
+        ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return "";
+        CharSequence plain = clip.getItemAt(0).getText();
+        if (plain == null) return "";
+        if (plain.length() > 65536) throw new IOException("剪贴板文本过长");
+        return plain.toString();
+      case "copy":
+        getSystemService(ClipboardManager.class).setPrimaryClip(
+          ClipData.newPlainText("Heeler", p.getString("text"))
+        );
+        return true;
+      case "link":
+        Uri link = Uri.parse(p.getString("url"));
+        if ("https".equals(link.getScheme()) && "github.com".equals(link.getHost())) startActivity(
+          new Intent(Intent.ACTION_VIEW, link)
+        );
+        return true;
+      case "language":
+        startActivity(new Intent(android.provider.Settings.ACTION_LOCALE_SETTINGS));
+        return true;
+      case "permission":
+        if (android.os.Build.VERSION.SDK_INT >= 33) runOnUiThread(() ->
+          requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 5)
+        );
+        return true;
+      case "agentStatus":
+        synchronized (hostTickets) {
+          if (!closed) AgentStatus.update(this, p);
+        }
+        return true;
+      case "notify":
+        getSystemService(NotificationManager.class).notify(
+          id.hashCode(),
+          new Notification.Builder(this, "agents")
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("Heeler")
+            .setContentText(p.getString("text"))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(
+              PendingIntent.getActivity(
+                this,
+                0,
+                new Intent(this, Main.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE
+              )
+            )
+            .build()
+        );
+        return true;
+      case "exit":
+        runOnUiThread(() -> finish());
+        return true;
+      default:
+        throw new IOException("Unknown action");
+    }
+  }
+
+  Scanner scanner;
+  int cameraRequest;
+
+  void startScan(int n) {
+    if (checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+      cameraRequest = n;
+      requestPermissions(new String[] { android.Manifest.permission.CAMERA }, 6);
+    } else {
+      scanner = new Scanner(this, pool, code -> emit("reply", n, code, null));
+      scanner.show();
+    }
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+    super.onRequestPermissionsResult(code, names, results);
+    if (code == 6) {
+      if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) startScan(cameraRequest);
+      else emit("reply", cameraRequest, null, "未开启相机权限，请从相册导入");
+    }
+  }
+
+  public final class Bridge {
+
+    @JavascriptInterface
+    public void call(int n, String op, String json) {
+      if (closed) return;
+      if (op.equals("keyTap")) {
+        runOnUiThread(() -> {
+          if (!closed && web != null) web.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+        });
+        return;
+      }
+      if (op.equals("scan")) {
+        runOnUiThread(() -> startScan(n));
+        return;
+      }
+      if (op.equals("upload") || op.equals("qr") || op.equals("speech")) {
+        runOnUiThread(() -> {
+          try {
+            if (picker != 0) throw new IOException("Busy");
+            pending = new JSONObject(json);
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+              .addCategory(Intent.CATEGORY_OPENABLE)
+              .setType(op.equals("qr") ? "image/*" : "*/*");
+            if (op.equals("speech")) i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(
+              RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+              RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            );
+            startActivityForResult(i, op.equals("speech") ? 3 : op.equals("qr") ? 2 : 1);
+            picker = n;
+          } catch (Exception e) {
+            fail(n, e);
+          }
+        });
+        return;
+      }
+      JSONObject request;
+      try {
+        request = new JSONObject(json);
+        if (Arrays.asList("connect", "delete", "disconnect").contains(op)) {
+          synchronized (hostTickets) {
+            if (closed) return;
+            hostTickets.put(request.getString("id"), n);
+          }
+        }
+      } catch (Exception e) {
+        fail(n, e);
+        return;
+      }
+      ExecutorService service = Arrays.asList("input", "resize", "close", "open", "agentStatus").contains(op) ? keys : pool;
+      try {
+        service.execute(() -> {
+          try {
+            emit("reply", n, action(op, request, n), null);
+          } catch (Exception e) {
+            fail(n, e);
+          }
+        });
+      } catch (RejectedExecutionException e) {
+        if (!closed) fail(n, e);
+      }
+    }
+  }
+
+  @Override
+  protected void onActivityResult(int code, int result, Intent data) {
+    super.onActivityResult(code, result, data);
+    int n = picker;
+    picker = 0;
+    JSONObject p = pending;
+    pending = null;
+    if (n == 0 || p == null || closed) return;
+    if (result != RESULT_OK || data == null) {
+      emit("reply", n, "", null);
+      return;
+    }
+    pool.execute(() -> {
+      try {
+        if (code == 3) {
+          emit("reply", n, data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).get(0), null);
+          return;
+        }
+        Uri uri = data.getData();
+        if (!"content".equals(uri.getScheme())) throw new IOException("Invalid URI");
+        ContentResolver resolver = getContentResolver();
+        if (code == 2) {
+          ImageDecoder.Source src = ImageDecoder.createSource(resolver, uri);
+          Bitmap b = ImageDecoder.decodeBitmap(src, (d, info, s) -> {
+            d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            d.setTargetSampleSize(1 + Math.max(info.getSize().getWidth(), info.getSize().getHeight()) / 2400);
+          });
+          int w = b.getWidth(),
+            h = b.getHeight();
+          int[] pixels = new int[w * h];
+          b.getPixels(pixels, 0, w, 0, 0, w, h);
+          BinaryBitmap img = new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(w, h, pixels)));
+          emit(
+            "reply",
+            n,
+            new com.google.zxing.qrcode.QRCodeReader()
+              .decode(img, Collections.singletonMap(DecodeHintType.TRY_HARDER, true))
+              .getText(),
+            null
+          );
+        } else {
+          String file = "attachment";
+          try (
+            android.database.Cursor c = resolver.query(
+              uri,
+              new String[] { OpenableColumns.DISPLAY_NAME },
+              null,
+              null,
+              null
+            )
+          ) {
+            if (c != null && c.moveToFirst()) file = c.getString(0);
+          }
+          try (InputStream in = resolver.openInputStream(uri)) {
+            emit("reply", n, remote(p.getString("id")).upload(in, file), null);
+          }
+        }
+      } catch (Exception e) {
+        fail(n, e);
+      }
+    });
+  }
+
+  @Override
+  public void onBackPressed() {
+    emit("back");
+  }
+
+  @Override
+  protected void onPause() {
+    if (scanner != null && scanner.isShowing()) scanner.finish("");
+    super.onPause();
+  }
+
+  @Override
+  protected void onDestroy() {
+    releaseSession();
+    super.onDestroy();
+  }
+
+  private void releaseSession() {
+    synchronized (hostTickets) {
+      if (closed) return;
+      closed = true;
+      hostTickets.clear();
+    }
+    AgentStatus.update(this, null);
+    if (scanner != null) scanner.finish("");
+    pool.execute(() -> connections.keySet().forEach(this::disconnect));
+    pool.shutdown();
+    keys.shutdown();
+    if (web.getParent() instanceof ViewGroup) ((ViewGroup) web.getParent()).removeView(web);
+    web.destroy();
+    web = null;
+  }
+}

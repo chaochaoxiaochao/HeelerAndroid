@@ -1,0 +1,622 @@
+package dev.heeler;
+
+import android.app.*;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.os.*;
+import android.view.PixelCopy;
+import android.view.View;
+import android.webkit.WebView;
+import java.io.*;
+import java.util.concurrent.*;
+import org.json.JSONObject;
+
+/** Android instrumentation running inside the real debug app process.
+ * Use on a fresh test device. The runner refuses to touch an existing profile. */
+public final class DeviceChecks extends Instrumentation {
+
+  private Main main;
+  Main mainForTest() { return main; }
+  private Bundle args;
+  private final StringBuilder log = new StringBuilder();
+  private final Bundle result = new Bundle();
+  private final long budget = 240_000;
+
+  @Override
+  public void onCreate(Bundle args) {
+    this.args = args;
+    super.onCreate(args);
+    start();
+  }
+
+  String eval(String js) throws Exception {
+    CompletableFuture<String> r = new CompletableFuture<>();
+    runOnMainSync(() -> {
+      if (main.web == null) r.completeExceptionally(new IllegalStateException("WebView renderer stopped"));
+      else main.web.evaluateJavascript(js, r::complete);
+    });
+    long end = SystemClock.elapsedRealtime() + budget;
+    while (SystemClock.elapsedRealtime() < end) {
+      try {
+        return r.get(1, TimeUnit.SECONDS);
+      } catch (TimeoutException expired) {
+        if (main.closed) throw new IllegalStateException("WebView renderer stopped", expired);
+      }
+    }
+    throw new TimeoutException("WebView did not return a result for " + js.substring(0, Math.min(120, js.length())));
+  }
+
+  void waitFor(String expression) throws Exception {
+    long end = SystemClock.elapsedRealtime() + (main != null && args != null &&
+      "1".equals(args.getString("direct")) && !expression.contains("welcome") ? 40_000 : budget);
+    while (SystemClock.elapsedRealtime() < end) {
+      if ("true".equals(eval("Boolean(" + expression + ")"))) return;
+      SystemClock.sleep(400);
+    }
+    throw new AssertionError("Timeout: " + expression + " | " + eval("document.body.innerText.slice(0,300)"));
+  }
+
+  void click(String selector) throws Exception {
+    String element = "document.querySelector(" + JSONObject.quote(selector) + ")";
+    waitFor(element + " && !" + element + ".disabled");
+    eval(element + ".click()");
+  }
+
+  void named(String label) throws Exception {
+    click("button[aria-label=\"" + label + "\"]");
+  }
+
+  void pass(String name) {
+    log.append("PASS ").append(name).append("\n");
+    Bundle progress = new Bundle();
+    progress.putString("stream", "PASS " + name + "\n");
+    sendStatus(1, progress);
+  }
+
+  // Capture the real activity surface as well as the entire emulator display. The
+  // latter can contain Android input methods or system dialogs over the activity.
+  void captureWindow(String name) throws Exception {
+    CompletableFuture<Void> drawn = new CompletableFuture<>();
+    runOnMainSync(() -> {
+      if (main.web == null) {
+        drawn.completeExceptionally(new IllegalStateException("Renderer stopped"));
+        return;
+      }
+      main.web.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+        public void onComplete(long request) { drawn.complete(null); }
+      });
+    });
+    drawn.get(60, TimeUnit.SECONDS);
+    SystemClock.sleep(650);
+    CompletableFuture<Bitmap> result = new CompletableFuture<>();
+    runOnMainSync(() -> {
+      View decor = main.getWindow().getDecorView();
+      Bitmap shot = Bitmap.createBitmap(decor.getWidth(), decor.getHeight(), Bitmap.Config.ARGB_8888);
+      PixelCopy.request(main.getWindow(), shot, status -> {
+        if (status == PixelCopy.SUCCESS) result.complete(shot);
+        else {
+          shot.recycle();
+          result.completeExceptionally(new IOException("PixelCopy " + status));
+        }
+      }, new Handler(Looper.getMainLooper()));
+    });
+    Bitmap shot = result.get(30, TimeUnit.SECONDS);
+    try (FileOutputStream out = main.openFileOutput(name + "-window.png", 0)) {
+      if (!shot.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new IOException("Window PNG encode failed");
+    } finally { shot.recycle(); }
+  }
+
+  void capture(String name) throws Exception {
+    SystemClock.sleep(1300);
+    if (!"failure".equals(name)) {
+      try { captureWindow(name); }
+      catch (Exception issue) { log.append("Window capture unavailable: ").append(issue.toString()).append("\n"); }
+    }
+    Bitmap b = getUiAutomation().takeScreenshot();
+    if (b == null) {
+      SystemClock.sleep(3500);
+      b = getUiAutomation().takeScreenshot();
+    }
+    if (b == null) throw new AssertionError("Missing screenshot: " + name);
+    try (FileOutputStream out = main.openFileOutput(name + ".png", 0)) {
+      if (!b.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new IOException("PNG encode failed");
+    } finally {
+      b.recycle();
+    }
+    if (!"failure".equals(name)) pass(name);
+  }
+
+  // Real long-press release, including any compatibility click issued by WebView.
+  private void holdFirstRow() throws Exception {
+    String point=eval("(()=>{let r=document.querySelector('#rows .row').getBoundingClientRect();return [(r.x+r.width/2)/innerWidth,(r.y+r.height/2)/innerHeight]})()");
+    org.json.JSONArray xy=new org.json.JSONArray(point);
+    float x=(float)xy.getDouble(0), y=(float)xy.getDouble(1);
+    long start=SystemClock.uptimeMillis();
+    for (int action : new int[]{android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP}) {
+      runOnMainSync(()->{
+        android.view.MotionEvent e=android.view.MotionEvent.obtain(start,SystemClock.uptimeMillis(),action,
+          x*main.web.getWidth(),y*main.web.getHeight(),0);
+        e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        main.web.dispatchTouchEvent(e);
+        e.recycle();
+      });
+      SystemClock.sleep(1300);
+    }
+    if (!"true".equals(eval("!!document.querySelector('.rowMenu') && !current"))) {
+      log.append("FAIL row long-press did not keep the context menu open\n");
+      if ("true".equals(eval("!!current"))) eval("leave()");
+      eval("dismiss()");
+      return;
+    }
+    capture("03f-hold");
+    named("置顶");
+    waitFor("document.querySelector('#rows .pinMark') && !current");
+    pass("Real long press, release and pin without opening detail");
+  }
+
+  private void touch(String selector) throws Exception {
+    SystemClock.sleep(550);
+    String point = eval("(()=>{let e=document.querySelector(" + JSONObject.quote(selector) +
+      "); let r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;" +
+      "return e.contains(document.elementFromPoint(x,y))?[x/innerWidth,y/innerHeight]:null})()");
+    if ("null".equals(point)) throw new IOException("Covered or missing target " + selector);
+    org.json.JSONArray xy = new org.json.JSONArray(point);
+    float x = (float) xy.getDouble(0);
+    float y = (float) xy.getDouble(1);
+    boolean[] touched = {false};
+    runOnMainSync(() -> {
+      if (main.web == null || !main.web.hasWindowFocus()) return;
+      long now = SystemClock.uptimeMillis();
+      for (int action : new int[]{android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP}) {
+        android.view.MotionEvent event = android.view.MotionEvent.obtain(
+          now, SystemClock.uptimeMillis(), action, x * main.web.getWidth(), y * main.web.getHeight(), 0);
+        event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        touched[0] = main.web.dispatchTouchEvent(event);
+        event.recycle();
+      }
+    });
+    if (!touched[0]) throw new IOException("No touch for " + selector);
+  }
+
+  private void waitKeyboard() throws Exception {
+    if (Build.VERSION.SDK_INT < 30) throw new IOException("IME insets require Android 11+");
+    boolean[] visible = {false};
+    long until = SystemClock.elapsedRealtime() + 45000;
+    while (!visible[0] && SystemClock.elapsedRealtime() < until) {
+      SystemClock.sleep(500);
+      runOnMainSync(() -> {
+        if (main.web != null && main.web.getRootWindowInsets() != null)
+          visible[0] = main.web.getRootWindowInsets().isVisible(android.view.WindowInsets.Type.ime());
+      });
+    }
+    if (!visible[0]) throw new IOException("Android keyboard did not show");
+  }
+  private void softKeyboardTest() throws Exception {
+    touch("#draft");
+    waitKeyboard();
+    waitFor("softOpen && document.activeElement.id==='draft'");
+    SystemClock.sleep(1400);
+    capture("04b-system-ime");
+    runOnMainSync(() -> {
+      if (main.web != null) main.web.getWindowInsetsController().hide(android.view.WindowInsets.Type.ime());
+    });
+    waitFor("!softOpen && document.activeElement.id!=='draft'");
+    pass("Android IME shown after touch and hidden via insets, toolbar reset");
+  }
+
+  private void openSearch() throws Exception {
+    waitFor("document.querySelectorAll('#rows .row').length>=10");
+    eval("(()=>{const b=[...document.querySelectorAll('#rows .agentHead b')]" +
+      ".find(e=>e.textContent.trim()==='Search').closest('button'); b.id='searchAgent';" +
+      "b.scrollIntoView({block:'center'})})()");
+    touch("#searchAgent");
+    waitFor("current?.name==='Search'");
+  }
+  private void directChecks() throws Exception {
+    eval("localStorage.agentInput='composer'");
+    named("试用演示");
+    openSearch();
+    waitFor("mode==='terminal' && directMode && !softOpen && !!document.querySelector('.shortcuts') && !document.querySelector('#draft')");
+    eval("window.firstTerm=terminal;true");
+    waitFor("document.querySelector('.xterm-rows').textContent.includes('本机回显')");
+    capture("01-default");
+    touch("#inputButtons [aria-label=显示键盘]");
+    String direct = "softOpen && directMode && terminal===window.firstTerm && document.activeElement.matches('.xterm-helper-textarea')";
+    waitFor(direct);
+    waitKeyboard();
+    SystemClock.sleep(1250);
+    sendStringSync("direct026");
+    String output = "document.querySelector('.xterm-rows').textContent";
+    waitFor(output+".includes('direct026')");
+    capture("02-direct-ime");
+    pass("Keyboard button sends keys directly to the terminal");
+    touch("#inputButtons [aria-label=显示输入框]");
+    String inline = "softOpen && !directMode && mode==='terminal' && terminal===window.firstTerm && document.activeElement.id==='draft'";
+    waitFor(inline);
+    waitKeyboard();
+    capture("03-composer-ime");
+    sendStringSync("draft026");
+    waitFor("document.querySelector('#draft').value==='draft026' && !" + output + ".includes('draft026')");
+    touch("#inputButtons [aria-label=直接输入]");
+    waitFor(direct+" && !document.querySelector('#draft')");
+    waitKeyboard();
+    touch("#inputButtons [aria-label=显示输入框]");
+    waitFor(inline+" && document.querySelector('#draft').value==='draft026' && !"+output+".includes('draft026')");
+    waitKeyboard();
+    capture("04-draft");
+    pass("Pen keeps draft local and restores it after switching input mode");
+    touch(".composer .send");
+    waitFor("document.querySelector('#overlay .primary') && !"+output+".includes('draft026')");
+    capture("04b-confirm");
+    touch("#overlay [aria-label=取消]");
+    waitFor("!overlay.childElementCount && document.querySelector('#draft').value==='draft026' && !"+output+".includes('draft026')");
+    pass("Unsubmitted direct input triggers warning, cancel keeps both unchanged");
+    touch(".composer .send");
+    waitFor("document.querySelector('#overlay [aria-label=仍然发送]')");
+    touch("#overlay [aria-label=仍然发送]");
+    waitFor("!document.querySelector('#draft').value && "+output+".split('draft026').length===2");
+    pass("Send arrow echoes draft once in the same demo terminal");
+    if ("true".equals(eval("softOpen"))) touch("#inputButtons [aria-label=收起键盘]");
+    waitFor("!softOpen && !directMode");
+    capture("05-draft-down");
+    touch(".caption [aria-label=对话]");
+    waitFor("mode==='chat' && !!document.querySelector('#draft')");
+    touch(".caption [aria-label=实时终端]");
+    waitFor("mode==='terminal' && !directMode && !softOpen");
+    touch("#inputButtons [aria-label=直接输入]");
+    waitKeyboard();
+    touch("#inputButtons [aria-label=收起键盘]");
+    waitFor("!softOpen && directMode");
+    named("返回");
+    openSearch();
+    waitFor("mode==='terminal' && directMode && !softOpen");
+    pass("Chat switch and terminal input choice are independent");
+    named("返回");
+    named("演示 · 退出");
+    waitFor("document.querySelector('.welcome')");
+    pass("Direct input checks complete");
+  }
+
+  void launch() throws Exception {
+    main = (Main) startActivitySync(
+      new Intent(getTargetContext(), Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    );
+    waitFor("document.querySelector('.welcome')");
+  }
+
+  // Reuse the already verified ephemeral SSH connection. No host, password or
+  // account is persisted. The local sshd forces a fixed echo program.
+  void webEcho(Remote ssh) throws Exception {
+    waitFor("document.querySelector('.welcome')");
+    main.connections.put("echo-fixture", ssh);
+    try {
+      eval("shell({id:'echo-fixture',name:'OpenSSH',home:'/',online:true},'/')");
+      waitFor("terminal && tid && document.querySelector('.xterm')");
+      pass("Android SSH xterm opened");
+      // Assert the DOM rendered by our bundled xterm. Avoid walking the internal
+      // scrollback buffer while the software emulator is painting the first frame.
+      String screen = "(document.querySelector('.xterm-rows')?.textContent || '')";
+      waitFor(screen + ".includes('READY')");
+      pass("Android SSH xterm displays READY");
+      named("直接输入");
+      waitFor("document.activeElement.classList.contains('xterm-helper-textarea') && directMode");
+      eval("terminal.input('direct'+String.fromCharCode(13),true)");
+      waitFor(screen + ".includes('ECHO=direct')");
+      pass("Android WebView xterm direct -> JS bridge -> SSH -> xterm");
+      named("更多按键");
+      named("先编辑再发送");
+      eval("(()=>{const e=document.querySelector('#termText');e.value='第一行'+String.fromCharCode(10)+'第二行';e.dispatchEvent(new Event('input'))})()");
+      named("关闭");
+      named("更多按键");
+      named("先编辑再发送");
+      waitFor("document.querySelector('#termText').value.includes('第二行')");
+      if (!"false".equals(eval(screen + ".includes('ECHO=第一行')"))) throw new AssertionError("Draft leaked");
+      named("发送到终端");
+      waitFor(screen + ".includes('ECHO=第一行') && " + screen + ".includes('ECHO=第二行')");
+      waitFor("!document.querySelector('#termText')");
+      capture("11-ssh-echo");
+      pass("Android WebView restored multiline draft -> JS bridge -> SSH -> xterm");
+      eval("stopDetail()");
+    } finally {
+      main.connections.remove("echo-fixture", ssh);
+    }
+  }
+
+  // Optional, isolated second pass. No account is stored on the device.
+  void sshTest() throws Exception {
+    if (!"ranchu".equals(Build.HARDWARE) && !"goldfish".equals(Build.HARDWARE)) throw new AssertionError(
+      "Test AVD only"
+    );
+    main = (Main) startActivitySync(
+      new Intent(getTargetContext(), Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    );
+    if (main.device == null) throw new AssertionError("Android Keystore device initialization");
+    int port = Integer.parseInt(args.getString("port"));
+    String fp = args.getString("fingerprint");
+    String user = args.getString("user");
+    JSONObject h = new JSONObject().put("addr", "127.0.0.1").put("port", port).put("user", user);
+    try (FileOutputStream out = main.openFileOutput("test.pub", 0)) {
+      out.write((main.device.line() + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    pass("Temporary public key ready");
+    long until = SystemClock.elapsedRealtime() + 120000;
+    while (!main.getFileStreamPath("host-ready").exists() && SystemClock.elapsedRealtime() < until)
+      SystemClock.sleep(500);
+    if (!main.getFileStreamPath("host-ready").exists()) throw new AssertionError(
+      "Test SSH listener not ready"
+    );
+    Remote first = new Remote(h, main.device);
+    try {
+      if (first.connect() || !fp.equals(first.pin.found)) throw new AssertionError("TOFU");
+    } finally {
+      first.session.disconnect();
+    }
+    pass("Host fingerprint checked before authentication");
+    Remote ssh = new Remote(h.put("fp", fp), main.device);
+    try {
+      if (!ssh.connect()) throw new AssertionError("Authentication failed");
+      pass("Keystore-wrapped Ed25519 -> local OpenSSH");
+      Remote.Terminal pty = new Remote.Terminal(ssh, "echo-test", 80, 24);
+      pty.send("Device-中文-test\n");
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      ScheduledFuture<?> deadline = Remote.deadlines.schedule(pty.ch::disconnect, 40, TimeUnit.SECONDS);
+      try {
+        pty.run(chunk -> {
+          byte[] data = java.util.Base64.getDecoder().decode(chunk);
+          out.write(data, 0, data.length);
+        });
+      } finally {
+        deadline.cancel(false);
+      }
+      if (!out.toString("UTF-8").contains("ECHO=Device-中文-test")) throw new AssertionError("PTY echo");
+      pass("Android SSH PTY immediate UTF-8 send and receive");
+      if ("1".equals(args.getString("webEcho"))) webEcho(ssh);
+    } finally {
+      ssh.session.disconnect();
+      main.deleteFile("test.pub");
+      main.deleteFile("host-ready");
+    }
+  }
+
+  void pageChecks() throws Exception {
+    named("试用演示");
+    waitFor("document.querySelectorAll('#rows .row').length >= 10");
+    named("终端");
+    waitFor("tab===1 && document.querySelector('#content .group')");
+    capture("06-sessions");
+    click("nav [aria-label=Agent]");
+    click("#rows .row");
+    named("对话");
+    waitFor("document.querySelector('#screen .chat-file')");
+    capture("04-chat");
+    eval("(()=>{const d=document.querySelector('#draft'); d.focus(); d.value='/better'; d.oninput()})()");
+    waitFor("document.querySelectorAll('#commandMenu .commandRow').length===4");
+    capture("04e-skills");
+    named("/better-accessibility");
+    waitFor("document.querySelector('#draft').value==='/better-accessibility ' && current.messages.length===2");
+    pass("Command inserted, not sent");
+    eval("(()=>{const d=document.querySelector('#draft'); d.value=''; d.oninput(); d.blur()})()");
+    named("更多");
+    named("更改与历史");
+    waitFor("document.querySelector('.gitPage .gitFile')");
+    capture("04f-changes");
+    named("src/retry.js");
+    waitFor("document.querySelector('.gitDiff pre')");
+    capture("04g-diff");
+    named("返回列表");
+    named("历史");
+    waitFor("document.querySelector('.gitList')?.innerText.includes('abc812f')");
+    capture("04h-history");
+    named("关闭");
+    named("返回");
+    click("nav [aria-label=用量]");
+    waitFor("tab===3 && document.querySelector('.usage-summary .metric')");
+    capture("08-usage");
+    named("Tokens");
+    waitFor("document.querySelector('.metric').innerText.includes('tokens')");
+    pass("Usage metric changed");
+    named("演示 · 退出");
+    waitFor("document.querySelector('.welcome')");
+    pass("Page checks complete");
+  }
+
+  @Override
+  public void onStart() {
+    int status = Activity.RESULT_CANCELED;
+    try {
+      if (
+        getTargetContext()
+          .getSharedPreferences("hosts", 0)
+          .getAll()
+          .keySet()
+          .stream()
+          .anyMatch(k -> k.startsWith("h"))
+      ) throw new IllegalStateException("Use a clean test profile without saved hosts");
+      if (args != null && args.containsKey("port")) {
+        sshTest();
+        status = Activity.RESULT_OK;
+        return;
+      }
+      launch();
+      pass("WebView ready");
+      eval("localStorage.removeItem('demo.agent.surface');localStorage.removeItem('demo.agent.inputMode')");
+      if (args != null && "1".equals(args.getString("direct"))) {
+        directChecks();
+        status = Activity.RESULT_OK;
+        return;
+      }
+      if (args != null && "1".equals(args.getString("pages"))) {
+        pageChecks();
+        WidgetChecks.run(this);
+        status = Activity.RESULT_OK;
+        return;
+      }
+      pass(NativePtyBench.run());
+      capture("01-welcome");
+      String pub = eval("pub");
+      if (!pub.startsWith("\"ssh-ed25519 ")) throw new AssertionError("No device key");
+      pass("Keystore + JS bridge");
+      named("手动添加主机");
+      waitFor("document.getElementById('addr')");
+      capture("02-add-host");
+      named("关闭");
+      named("导入配对码");
+      waitFor("document.getElementById('code')");
+      eval("document.getElementById('code').value='invalid'");
+      named("继续");
+      waitFor("document.getElementById('toast').innerText.includes('HERDR-PAIR')");
+      pass("Invalid pairing rejected");
+      named("关闭");
+      named("试用演示");
+      waitFor("document.querySelectorAll('#rows .row').length>=10");
+      capture("03-agents");
+      holdFirstRow();
+      named("新建");
+      capture("03c-start");
+      named("恢复对话");
+      waitFor("document.querySelector('#historyList button.cell')");
+      capture("03d-history");
+      click("#historyList button.cell");
+      waitFor("document.querySelector('#resumeAction button')");
+      capture("03e-preview");
+      named("关闭");
+      waitFor("document.querySelectorAll('#rows .row').length===12 && !current");
+      pass("Closing a history preview did not start an agent");
+      named("新建");
+      named("新建 Agent");
+      named("浏览目录");
+      waitFor("document.querySelector('#dirResults .cell')");
+      capture("03b-directories");
+      named("workspace");
+      named("checkout-retry");
+      named("选择目录");
+      waitFor("document.querySelector('#cwd').value.endsWith('/workspace/checkout-retry')");
+      named("关闭");
+      pass("Select remote directory in demo without launching");
+      eval("query='Auth'; agents()");
+      waitFor("document.querySelectorAll('#rows .row').length===1");
+      eval("query=''; agents()");
+      click("#rows .row");
+      named("对话");
+      waitFor("document.querySelector('#draft')");
+      capture("04-chat");
+      if (args != null && "1".equals(args.getString("ime"))) {
+        try { softKeyboardTest(); }
+        catch (Exception e) { log.append("FAIL Android IME: ").append(e.toString()).append("\n"); }
+      }
+      click("#screen .chat-file");
+      waitFor("document.querySelector('.chat-file-preview pre')?.innerText.includes('12 项')");
+      named("文件操作");
+      capture("04c-file");
+      named("将路径添加到消息");
+      waitFor("document.querySelector('#draft').value==='out/report' && current.messages.length===2");
+      pass("Chat file preview inserted relative path without sending");
+      eval("(()=>{const d=document.querySelector('#draft');d.focus();d.value='/re';d.oninput()})()");
+      named("/resume");
+      waitFor("document.querySelector('#draft').value==='/resume' && current.messages.length===2");
+      pass("Slash completion selected without sending");
+      named("发送");
+      waitFor("document.querySelector('#historyList button[disabled]') && current.messages.length===2");
+      capture("04d-switch");
+      named("关闭");
+      pass("Slash resume opened the switcher without sending a prompt");
+      eval("append('Android中文测试')");
+      named("发送");
+      waitFor("document.querySelector('#screen').innerText.includes('Android中文测试')");
+      pass("Draft and demo send");
+      named("实时终端");
+      waitFor("document.querySelector('.xterm')");
+      capture("05-terminal");
+      eval("window.priorTerm=terminal;true");
+      click(".chip.active");
+      if (!"true".equals(eval("terminal===window.priorTerm"))) throw new AssertionError("Active tap replaced terminal");
+      pass("Tapping current chip preserves the terminal instance");
+      if ("true".equals(eval("Boolean(document.querySelector('#draft'))"))) named("直接输入");
+      named("更多按键");
+      named("先编辑再发送");
+      waitFor("document.querySelector('#termText')");
+      eval(
+        "(()=>{let d=document.querySelector('#termText');d.value='第一行'+String.fromCharCode(10)+'第二行';d.dispatchEvent(new Event('input'));d.dispatchEvent(new Event('compositionstart'))})()"
+      );
+      waitFor("document.querySelector('button[aria-label=发送到终端]').disabled");
+      eval("document.querySelector('#termText').dispatchEvent(new Event('compositionend'))");
+      capture("05b-compose");
+      named("关闭");
+      named("更多按键");
+      named("先编辑再发送");
+      waitFor("document.querySelector('#termText').value.includes('第二行')");
+      named("发送到终端");
+      waitFor("!document.querySelector('#termText')");
+      pass("IME guard, multiline draft restore and send");
+      if (!"true".equals(eval("softOpen"))) named("显示键盘");
+      waitFor("document.activeElement.classList.contains('xterm-helper-textarea')");
+      pass("Direct keyboard focus");
+      // Exercise the always-available shortcut menu even on hardware-keyboard AVDs.
+      named("更多按键");
+      click("#overlay button[aria-label=终端键盘]");
+      waitFor("document.querySelectorAll('.keyline').length===6");
+      capture("05c-keys");
+      named("Fn");
+      waitFor("document.querySelector('button[aria-label=F12]')");
+      named("Fn");
+      named("收起键盘");
+      named("显示输入框");
+      waitFor("document.querySelector('#draft')");
+      named("更多");
+      click("#overlay button[aria-label=终端键盘]");
+      waitFor("document.querySelector('.chat-controls')");
+      capture("05d-control");
+      pass("Terminal Fn layer and Agent controls");
+      named("返回");
+      named("终端");
+      waitFor("tab===1 && document.querySelector('#content .group')");
+      capture("06-sessions");
+      named("用量");
+      waitFor("tab===3 && document.querySelector('#content').children.length");
+      capture("08-usage");
+      named("主机");
+      waitFor("tab===4 && document.querySelector('#content .cell')");
+      capture("09-hosts");
+      click("#content .cell");
+      waitFor("main.classList.contains('hostDetail024')");
+      capture("09b-machine");
+      named("返回");
+      named("设置");
+      waitFor("document.querySelector('.sRoot')");
+      capture("10-settings");
+      named("外观");
+      waitFor("main.classList.contains('sPage')");
+      capture("10b-appearance");
+      named("返回");
+      named("Agent 列表字段");
+      capture("10c-fields");
+      named("返回");
+      click(".sRoot [aria-label=GitHub]");
+      named("返回");
+      named("GitHub");
+      waitFor("tab===2 && document.querySelector('#content').children.length");
+      capture("07-github");
+      named("主机");
+      named("设置");
+      click(".sRoot [aria-label=GitHub]");
+      waitFor("tab===5 && !overlay.childElementCount");
+      pass("GitHub tab enabled, opened, then restored to disabled");
+      named("演示 · 退出");
+      waitFor("document.querySelector('.welcome')");
+      runOnMainSync(() -> main.finish());
+      waitForIdleSync();
+      launch();
+      if (!pub.equals(eval("pub"))) throw new AssertionError("Device identity changed");
+      pass("Cold activity restart retains device identity");
+      if (log.indexOf("FAIL ") < 0) status = Activity.RESULT_OK;
+    } catch (Throwable t) {
+      log.append("FAIL ").append(android.util.Log.getStackTraceString(t));
+      try {
+        if (main != null) capture("failure");
+      } catch (Throwable e) { log.append("Capture failed ").append(e.toString()); }
+    } finally {
+      result.putString("stream", "\n" + log);
+      finish(status, result);
+    }
+  }
+}

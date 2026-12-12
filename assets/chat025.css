@@ -1,0 +1,193 @@
+/* The timeline scrolls under the header. Its top inset is also the landing
+   position used by the previous/next prompt controls. */
+.detail.chat-view {
+  --chat-cap: 44px;
+  --chat-top: 10px;
+  --chat-gap: 12px;
+  --chat-edge: 16px;
+}
+.chat-view .caption {
+  position: absolute;
+  inset: var(--chat-top) 12px auto;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 81px minmax(0,1fr) 81px;
+  gap: 8px;
+  pointer-events: none;
+}
+.chat-view .caption:before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--chat-top)) 0 -6px;
+  background: linear-gradient(to bottom,var(--surface),transparent);
+  z-index: -1;
+}
+.chat-view .caption > :is(.bubble,.grow,.round), .chatJump > div {
+  height: var(--chat-cap);
+  background: linear-gradient(165deg,#494949db,#323233d6);
+  border: 1px solid #ffffff24;
+  box-shadow: inset 0 1px 1px #ffffff14, 0 1px 4px #0004;
+  backdrop-filter: blur(13px) saturate(1.15);
+  color: white;
+  pointer-events: auto;
+}
+.chat-view .caption > .round { width: var(--chat-cap); min-width: 0 }
+.chat-view .caption > .grow { width: 100%; justify-self: center }
+.chat-view .caption .clip { max-width: 100% }
+.chat-view .caption .bubble { padding: 0 3px }
+.chat-view .caption .bubble button { width: 50%; min-width: 0; height: 100% }
+.chat-view .caption svg { width: 20px; height: 20px; stroke-width: 2 }
+.chat-view .caption .round svg { width: 24px; height: 24px; stroke-width: 2.3 }
+.chat-view .caption .ring, .chat-view .caption .mark {
+  display: inline-grid;
+  vertical-align: middle;
+  background: none;
+  padding: 0;
+  border: 0;
+  width: 18px;
+  height: 15px;
+}
+.chat-view .caption .mark i { background: currentColor; width: 18px; height: 18px; margin-top: -2px }
+.chat-view .caption .mark svg { width: 15px; height: 15px }
+.chat-view.detail #screen.chat {
+  max-width: 960px;
+  padding: calc(var(--chat-top) + var(--chat-cap) + var(--chat-gap)) var(--chat-edge) 56px;
+  scroll-padding-top: calc(var(--chat-top) + var(--chat-cap) + var(--chat-gap));
+  line-height: 1.32;
+  overscroll-behavior: contain;
+  border-radius: 0;
+  scrollbar-width: none;
+}
+.chat-view #screen.chat .me {
+  max-width: calc(100% - 48px);
+  font-size: 1em;
+  line-height: inherit;
+  padding: 10px 14px;
+  border-radius: 18px;
+  margin: 18px 0 18px auto;
+  background: #78788040;
+}
+.chat-view #screen.chat .me:first-child { margin-top: 0 }
+.chat-view #screen.chat .chat-answer { margin-right: 18px }
+.chat-view #screen.chat .chat-answer > * + * { margin-top: 14px }
+.chat-view #screen.chat .chat-answer hr {
+  margin: 9px 0;
+  border: 0;
+  border-top: 1px solid #80808045;
+}
+.chat-view #screen.chat .chat-answer pre {
+  font-size: .8em;
+  line-height: 1.32;
+  background: #80808022;
+  background: color-mix(in srgb,var(--terminal-ink) 6%,var(--surface));
+  overflow-wrap: anywhere;
+}
+.chat-view #screen.chat :not(pre) > code {
+  font-size: 1em;
+  background: #80808939;
+  line-height: 1;
+}
+#screen.chat .chatItem { display: flex; gap: 6px }
+#screen.chat .chatItem > span { color: var(--muted); text-align: center; min-width: 10px }
+#screen.chat .chatItem > div { min-width: 0; white-space: pre-wrap }
+.chat-view #screen.chat .chat-answer .chatItem + .chatItem { margin-top: 2px }
+.chatJump {
+  position: relative;
+  align-self: center;
+  width: 100%;
+  max-width: 960px;
+  flex: none;
+  pointer-events: none;
+}
+.chatJump > div {
+  position: absolute;
+  bottom: 4px;
+  right: calc(var(--chat-edge) - 4px);
+  display: grid;
+  height: auto;
+  background: #303031e6;
+  border-radius: 24px;
+  border-color: #ffffff12;
+  margin: 4px;
+}
+.chatJump button { width: 34px; height: 34px; position: relative; touch-action: none }
+.chatJump button:before { content: ""; position: absolute; inset: -4px }
+.chatJump button:not([hidden]) + button:after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 16px;
+  border-top: 1px solid #ffffff25;
+}
+.chatJump svg { width: 21px; height: 21px; stroke-width: 2.4 }
+.chat-view #blocked:not(:empty) { padding: 0 12px 4px }
+.chat-view #blocked .answer { max-width: 930px; border-radius: 20px; padding-inline: 14px }
+.chat-view #inputCard.inline {
+  max-width: 936px;
+  border-radius: 27px;
+  background: #151516;
+  margin: 4px 12px max(min(42px,5.2vh),env(safe-area-inset-bottom));
+  box-shadow: inset 0 1px 1px #ffffff0e, 0 3px 16px #0002;
+  color: white;
+}
+.chat-view #inputCard.inline.raised { margin-bottom: 8px }
+.chat-view #inputCard.inline .status {
+  padding: 13px 15px 0;
+  gap: 6px;
+  line-height: 18px;
+  font-weight: 500;
+  font-size: 11.5px;
+  background: none;
+  border-radius: 0;
+  white-space: nowrap;
+}
+.chatState, .chatChanges { display: flex; gap: 5px; align-items: center }
+.chatState .dot { background-color: currentColor }
+.chatMode { color: #b68aff; max-width: 32% }
+.chatChanges { flex: 1; min-width: 0; text-align: left; color: #cda1ff }
+.chatChanges .grow svg { width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px }
+.chatChanges .green { color: #5ce06e }
+.chatChanges .red { color: #ff918a }
+.chatMode, .chatLatency, .chatChanges { border-left: 1px solid #ffffff22; padding-left: 6px }
+.chatLatency { color: #a2a2a8; font-variant-numeric: tabular-nums }
+.chat-view #inputCard .composer { padding: 16px 17px 12px; gap: 14px }
+.chat-view #inputCard .composer .send { margin-left: 6px }
+.chat-view #inputCard .composer .round { border: none; box-shadow: none; color: #ccc }
+.chat-view #inputCard .composer .send:enabled { color: #fff }
+.chat-view #inputCard .composer .round svg { width: 20px; height: 20px; stroke-width: 2.3 }
+.chat-view #inputCard .composer textarea { resize: none }
+.chat-view .strip .chip { padding: 0 10px; height: 28px; color: #a2a2a8 }
+.chat-view .strip .chip.active { background: #343435; color: white }
+.chat-view .strip .switcher { gap: 6px; padding-block: 6px }
+.chat-view #inputButtons { padding-right: 10px }
+@media (max-width: 370px) {
+  .chat-view .caption { grid-template-columns: 50px minmax(0,1fr) 76px; gap: 4px }
+  .chat-view #inputCard .composer { padding-inline: 10px; gap: 8px }
+  .chat-view #inputCard .composer .send { margin: 0 }
+  .chat-view #inputCard.inline .status { padding-inline: 10px; gap: 4px; font-size: 11px }
+  .chatMode { max-width: 20% }
+  .chat-view #screen.chat .chat-answer { margin-right: 0 }
+}
+@media (min-height: 511px) {
+  .chat-view #inputCard.inline.raised .composer {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) 32px 32px;
+    gap: 18px 20px;
+    justify-items: start;
+    padding-top: 13px;
+  }
+  .chat-view #inputCard.inline.raised textarea { grid-column: 1 / -1; grid-row: 1; max-height: 14vh }
+  .chat-view #inputCard.inline.raised .send { margin: 0 }
+  .chat-view #inputCard.inline.raised .strip { height: 40px }
+}
+@media (max-height: 510px) {
+  .detail.chat-view { --chat-cap: 34px; --chat-top: 3px; --chat-gap: 6px }
+  .chat-view #inputCard.inline, .chat-view #inputCard.inline.raised { margin-block: 2px; border-radius: 20px }
+  .chat-view #inputCard .composer { padding-block: 4px }
+  .chat-view #inputCard.inline .status { padding-top: 2px }
+  .chat-view #blocked .answer { padding-block: 4px }
+  .chat-view.with-dock .chatJump { display: none }
+}
+@media (max-height: 320px) {
+  .chat-view #inputCard.inline .status, .chat-view .chatJump { display: none }
+}

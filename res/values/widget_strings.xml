@@ -1,0 +1,5 @@
+<resources>
+    <string name="usage_label">Heeler 用量</string>
+    <string name="usage_empty">打开用量页获取最新报告</string>
+    <string name="usage_chart_label">最近七天的预估 API 费用</string>
+</resources>

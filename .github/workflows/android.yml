@@ -1,0 +1,107 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      emulator:
+        description: Run the Android keyboard smoke test on a fresh emulator
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Test and package APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install SDK and host test tools
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends acl clang-18 lld-18 openssh-server tmux fonts-noto-cjk
+          sudo install -d -m 0755 /run/sshd
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx --no-install playwright install --with-deps --no-shell chromium
+          bash ci/deps.sh
+
+      - name: Rebuild JNI, assemble app and instrumentation APKs, run Android lint
+        run: |
+          echo "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
+          PATH="/usr/lib/llvm-18/bin:$PATH" bash cpp/build.sh
+          ./gradlew --no-daemon --max-workers=2 assembleDebug assembleDebugAndroidTest lintDebug
+
+      - name: Check native encoding and Java fallback
+        run: |
+          mkdir -p build/ci/logs
+          KOTLIN_LIB="$(echo "${GRADLE_USER_HOME:-$HOME/.gradle}"/wrapper/dists/gradle-8.9-bin/*/gradle-8.9/lib)"
+          KOTLIN_LIB="$KOTLIN_LIB" bash cpp/test-host.sh 2>&1 | tee build/ci/logs/jni.txt
+
+      - name: Test protocol, plugin, SSH, input modes and UI
+        run: bash ci/test.sh
+
+      - name: Run Android input tests on an emulator
+        if: github.event_name == 'workflow_dispatch' && inputs.emulator
+        timeout-minutes: 15
+        run: bash ci/emulator.sh
+
+      - name: Verify signatures, alignment, native libraries and tested UI assets
+        id: package
+        run: python3 ci/package.py
+
+      - name: Save test evidence, including failed checks
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Heeler-test-reports
+          path: |
+            build/ci/
+            build/plugin-checks/
+            build/reports/lint-results-debug.*
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload directly installable Android APK
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: ${{ steps.package.outputs.apk }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Link APK in run summary
+        env:
+          APK_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          {
+            echo "### [Download Android debug APK]($APK_URL)"
+            echo
+            echo 'SHA-256'
+            echo
+            sed 's/^/    /' build/ci/SHA256SUMS
+          } >> "$GITHUB_STEP_SUMMARY"

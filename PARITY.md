@@ -1,0 +1,89 @@
+# Heeler Android 0.2.8 复核清单
+
+基准为 [Heeler f9e3833](https://github.com/ZingerLittleBee/Heeler/tree/f9e383386fcfe94de1288caad96f97a770f0655e) 的 `README-zh.md` 第 59–125 行和同版本 Swift 实现。Android 取 0.2.8 工作区源码。结论为**仍有功能和视觉差距**。本次保留 19 个页面和功能主题，另列 4 项输入验收。每项可能包含多个未完成场景。
+
+表内 Swift 路径默认从上游 `Sources/Heeler/` 起算，省略 `.swift`。Kit 指 `Packages/HeelerKit/Sources/`。JS 从 `HeelerAndroid/assets/` 起算，Kotlin、Java 从 `HeelerAndroid/src/dev/heeler/` 起算。**部分**表示找到相关实现，**缺项**表示未找到等价入口或调用链，**待测**表示已有实现仍需实机确认。初审在两个场景中复现问题，下面同步标注修复后重测结果。优先级代表建议修复顺序，所有差异均需关闭才能声明完整对齐。
+
+## 0.2.8 功能与操作复核
+
+实测路径从列表点入 Search 开始。首次打开的直输模式是根据用户试用要求设置的。官方 [详情页设置](https://github.com/ZingerLittleBee/Heeler/blob/f9e383386fcfe94de1288caad96f97a770f0655e/Packages/HeelerKit/Sources/HeelerCore/Settings/AgentDetailSurfaceSettings.swift) 和 [输入设置](https://github.com/ZingerLittleBee/Heeler/blob/f9e383386fcfe94de1288caad96f97a770f0655e/Packages/HeelerKit/Sources/HeelerCore/Settings/AgentInputModeSettings.swift) 是独立偏好。iPhone 的两张操作图对应同一终端内的两个输入模式。iOS 参考依据来自上游源码、文档和用户截图，未运行 iOS 应用。
+
+| 审查 | 本次处理 | 仍需验证或完成 |
+| --- | --- | --- |
+| 官网说明和上游 Swift | 入口与输入方式独立，纸笔切换保持 PTY 与草稿 | 新装默认起草的差异，停止按钮和早期消息加载 |
+| 键盘与发送 | 长按、已有选区、滑动不弹键盘。点草稿收起工具键盘。单行短语按模式插入 | 真机中文拼音选词后立刻回车，外接键盘，断线重连 |
+| 终端 UI | 常规宽度下保留 44 的按钮宽度，修复窄屏侧键、横屏抓手、长草稿末行 | 系统字体、键盘、动效与触感 |
+| 导航 | 旧窗格重用时拦截，已运行的历史会话可跳转，重复归属时拒绝跳转 | 缺少会话元数据时的恢复去重、按通知直达目标 |
+| 传输和插件 | tmux 发送前逐块核对完整会话值，包含官方插件 JSON | 远端已有待提交内容的探测与确认，普通 SSH 关闭后的草稿与重连 |
+| 列表、用量和设置 | 修复 Pi 类型可见性开关，图表选日联动摘要，允许清除日期 | 字段左右槽位和预览、插件同步、跨主机用量汇总、账户管理 |
+
+## 中文选词后立即按回车
+
+在 0.2.7，选词结束后 xterm.js 要等计时器更新文本范围。回车抢先发生时，终端可能只收到回车。使用 Chromium 合成输入法，选词后直接按回车 30 次漏字 12 次，间隔 30 毫秒时 30 次均正常。0.2.8 在处理紧随其后的按键时读取已提交内容，跳过已发送字符。两组各 30 次均通过。见 `tests/pages/fast-commit.cjs` 和 `xterm-ime-patch.cjs`。Android 模拟器使用英文系统键盘，不能证明所有中文输入法的表现。
+
+## 当前版本的截图差异
+
+14 组用户提供的 iPhone 样本与 Android 页面分开测量。按 394 × 853 逻辑尺寸，顶部 42 留给 iPhone 状态栏。修正终端工作区行高后，96 个手工标注控件的左、上、宽、高误差都在 3 个逻辑像素以内，最大 2.7。另以 440 × 956 对照上游对话、命令、更改和用量四组公开图，31 个控件的最大偏差为 2。Git 演示的未跟踪文件调整为 3 条，真实项目由 Git 返回数量。两组都在 Chromium 中测量，核对签名 APK 内置资源的哈希。这里只检查部分控件，系统输入法、手势触感、GPU 合成、字形、终端输出和动画不计。Android 13 模拟器另做独立验证。
+
+- 终端头部改为悬浮，直接输入时为状态、快捷键、切换条和自定义按键面板。内嵌起草包含短横条、可变高文本区和切换条。iPhone 中文九宫格由系统提供，Android 继续使用用户的输入法。侧边上翻针对本地滚动缓冲区。
+- Agent、终端、主机和设置使用分组及独立返回路径。GitHub 默认隐藏。主机服务开关保存在本机，具名 Herdr TUI 和 Core 各支持一个。账户页展示 SSH 身份和现有 Agent。语言入口打开系统设置，应用文案仍为简体中文。
+- Android 仍使用 WebView 和 xterm.js。窗口交互与终端输出编码分流已迁至 Kotlin。大型 PTY 输出块调用 JNI，需 ARM64 实机再测。详见 cpp/README.md。
+
+## 0.2.5 点击复测
+
+[三组同步录屏](../QA-0.2.5/clicks.html)对应新建与恢复、对话切换、文件路径。iOS 侧使用上游演示和 Swift 源码，Android 侧使用 Chromium 触摸录屏与单独的 Android 13 仪器测试。两端的语言、录屏范围与 DPI 不同。没有在本地运行 Xcode，仍缺真机逐帧的按压、触感和转场核对。见 [20 类 iOS 依据](../QA-0.2.5/ios-reference.md)。
+
+复测已覆盖行长按、松手不误点、侧滑和取消、弹层关闭保护、取消恢复、同会话重复点击、主机和状态筛选、状态栏、软键盘、切换条及左右切页。首轮 24 项从 14 项通过到全部通过，另有 21 项补充测试。见 [独立复核](../QA-0.2.5/review/README.md)。补充检查保留一项早点击边界，快速左滑后立即触摸删除，Chromium 可能不合成 click。需等确认页稳定并显式点击，不根据抬手强制删除。
+
+## 建议验收顺序
+
+1. 先在可用的硬件加速模拟器和一台 ARM64 手机上验证冷启动、输入法、设备授权和会话重连。在独立的 Android 13 软件模拟器副本修正 PHADDD 运算后，WebView 可以启动。硬件加速设备和中文输入法实机验收仍需完成。
+2. 连接隔离的 macOS/Linux 主机，核对真实会话、主机端 Plugin、Helper 和多会话的消息落点。自动测试中的编码 Agent 使用本地回显程序。
+3. 使用相同语言、字号和样本数据逐页验收界面。补全后端和系统级差异后再进行全量回归。[14 组对照图](../QA-0.2.5/compare.html)和[前端截图库](../QA-0.2.5/pages/index.html)可辅助检查。
+
+## 键盘、输入框和文字
+
+| 优先级 | 已改动和证据 | 仍需验收 |
+|---|---|---|
+| P0 · 两种输入 | 对照 Console/AgentComposerView、AgentDirectInputChrome。Android 首次进入实时终端默认直输，纸笔展开内嵌起草。分别记住页面和输入方式。官方源码默认起草。额外保留「先编辑再发送」弹窗。Android 13 的 xterm 直输、中文多行草稿取消恢复及发送已通过临时 OpenSSH 回显测试，见 device/ssh.log 和 device/11-ssh-echo.png。input.log、chat.log 及 本版的 keyfeed.log 验证跨视图草稿、中文多行、等待输入法选字、只投递一次及回车开关。 | [ ] 真机用中文拼音和外接键盘各验证一次选字、换行、切后台、断线和切换会话。核查键盘收起后焦点、返回键、错误重试不重复提交。 |
+| P0 · 弹窗和系统输入法 | 支持顶端下拉收起、长按重复、可见光标触摸区域和同一会话重复点按。多行编辑、取消保留草稿、行数与字符数、剪贴板独立确认。复测窗口焦点变化、长按退格、跨主机草稿、组合输入事件、回车开关和复合 Emoji。Android 13 已通过触摸弹出系统键盘、收起和工具栏恢复。见 device/run.log、ime.log 及 review/README.md。上游常规起草是内嵌输入框，额外编辑弹窗属于 Android 扩展。 | [ ] 设备上对照真实候选栏、浮动键盘、安全区和横竖屏旋转。检查选区、撤销、组合字符和粘贴提示。 |
+| P1 · 应用内键盘 | 对照 Terminal/TerminalFullKeyboard、Console/AgentControlKeyboard、ShellTerminalView。按下缩放、拖动取消、九宫格与终端滑动切换、六排键、Fn、符号、九宫格、切换栏、Shell「文本／按键」、快捷键条和长按退格。见 device/05c-keys.png、device/05d-control.png 和 pages/390x844 下 keyboard、functions、symbols、controls、shell-keys。 | [ ] 与原版逐键比对组合键字节、连按、硬件映射、触感和长按释放。窄屏需横滑快捷键条，390 宽时退格键可见。核对平板分栏与布局。 |
+| P1 · 字体 | 对照 Settings/TerminalFontSettings、ChatTextSettings。默认深色 Dracula、浅色 Vesper，JetBrains Mono 8 pt、IBM Plex Mono、4–32 级缩放。对话默认 16，支持四种字族和 −3 至 +3 偏移。input.log 复测字体加载和持久化。 | [ ] iOS 点数和 Android 的 CSS 像素不能直接视为相同视觉大小。对照中文回退、Emoji、粗体、光标基线、系统文字放大和长行换行。终端渲染引擎仍有差异。 |
+
+## P0 · 先保证能用、目标正确、结果可验证
+
+| 页面与依据 | Android 现状 | 待办与验收 |
+|---|---|---|
+| 启动、体验演示、真实主机 · Hosts/HostOnboardingView、HostMachineDetailView | 两个 APK 已安装到 Android 13，启动、Keystore 桥、手动添加页、无效配对、演示列表、目录选择、系统键盘、终端工具栏、设置和重启保留身份均已在模拟器通过。完整范围见 device 目录。 | 在硬件加速的设备上分别走首次启动→演示→退出、手动添加隔离测试主机→指纹核对→列表→详情→重启。核验身份保持、指纹变化时中止。 |
+| 终端分组与新建 · Console/TerminalListView、WorkspaceTerminalOverview | 终端行新增长按与左滑关闭确认。已修复前端分组。相同主机下两个名为 dev 的 Core 和 tmux 工作区曾共用一个新建按钮。现按主机、后端、实例和工作区标识分组，交换顺序后两组的服务和目录均正确，见 input.log。 | 在多实例真实主机验证同名组的新建落点和目录。再检查按主机汇总后的手动选择和错误恢复。主机切换和断线时仍需验证并发创建。 |
+| 会话绑定、掉线 · Kit/HeelerTransport/Tmux/TmuxPaneAttach、TmuxControlClient，Kit/HeelerCore/Transport/HostSessionStateMachine | 重按当前会话不重连，保留当前终端、文本位置和草稿。已切到 tmux -C 控制协议，按服务、会话、窗口和面板身份寻址，防止焦点切换或退出造成误投。9 项真实 tmux 测试通过，见 target.md。 | 继续验证旧版 tmux、窗口尺寸策略、历史重绘、网络切换、前后台、远端进程重建。目标失效应阻止误投，恢复后不能重复发送。 |
+| 配对、Plugin、Helper · Hosts/HeelerPluginViews、HostHelperSheet、HostUpdatesView | 部分。app.js pairSheet、Scanner.java、plugins.js inspectPlugin/pluginSheet 支持扫码、检查和插件操作。Helper 检测与读取用量已有，安装、移除和 Linux linger 管理仍缺。Heeler-Host-Kit 单独交付。 | 在干净测试主机依次检查缺 Node、安装、启用、更新、扫码 v1–v3、拒绝无效码、重连、报告可读。Core/tmux 单独验证 Helper 生命周期。多服务下读取用量已支持同机回退。10 组插件检查见 host-plugin.log，18 张页面截图见 hosts/plugin，主机与服务专项测试见 hosts/test.log，待在真实主机逐项确认用户授权流程。 |
+| Chat 会话真实性 · Chat/Timeline/ChatCandidatePickerView、ChatRowView | 部分。remote.js transcript/transcriptMessages 按已知引用读取 Claude Code、Codex 文件尾部 786432 字节。detail.js loadChat 可退到终端。 | 同目录并发两个会话，切换、轮转日志、缺少引用时验证不串话。显示会话选择或明确降级原因。Blocked 选项变化、进程替换后须拒绝旧按钮。分别断言聊天消息与终端回显。 |
+
+## P1 · 补齐日常路径与原版页面
+
+| 页面与依据 | Android 差异 | 验收 |
+|---|---|---|
+| Agent 列表 · Console/AgentKindMark、AgentCardView、Kit/HeelerDomain/Console/ConsoleListPresentationStore | 已修复图标错误。app.js mark 现按 20 个程序标识加载对应资源，未知程序使用通用图标，见 input.log。支持多主机和多状态筛选、行与切换条置顶、长按菜单和双向滑动。滑动置顶在松手后更新，未照搬原版约一秒延迟。已支持按主机选择字段，尚缺拖动排序及完整卡片展示。remote.js 中 tmux 未识别状态回落 idle。 | 逐个核对标志颜色、对比度与状态环。多主机混合 blocked/error/done，按上游核对排序、筛选、置顶，重启后验证保存。 |
+| 新建与管理 · Console/StartAgentView、AgentArgumentsField、RemoteDirectoryBrowserView、MovePaneSheet、CopyPaneIDButton，Accounts/LaunchPresetViews | 新增三项新建菜单、列表长按、复制 ID 及只读远端目录选择，含路径回填、过滤、隐藏和符号链接。已拒绝路径换行，并保护尾部空格。仍为五种程序，缺参数配置、预设和面板迁移等操作。 | 测试未安装程序、带空格路径、自定义参数、账号选择、重命名、复制 ID、跨工作区移动。逐项比对远端状态。 |
+| Chat 内容及文字 · Chat/Timeline/ChatMarkdownView、ChatFileDiffView、ChatImageThumbnail、ChatTerminalBlock，Settings/ChatTextSettings | 新增部分 Markdown、选区复制消息和代码、点按受支持的文件路径进行只读预览及插入草稿，见 chat/README.md。尚缺完整高亮、媒体和工具卡片。按 README 的 macOS/Linux 清单，还需核实并补齐 Pi、Oh My Pi、Grok Build、OpenCode、Antigravity CLI、Droid、Amp、Devin CLI。 | 每种提供脱敏轨迹，覆盖 Markdown、代码、工具、图片、Diff 和历史上翻。按原版系统 Large 下默认正文 15 pt、字号偏移 −3 至 +3（默认 −2）、系统/圆体/衬线/等宽选项对照字重、行高和换行。代码保持等宽。 |
+| 恢复与交接 · Resume/ResumeConversationView、HandOff/HandOffSheet | 部分。已支持输入命令前缀筛选和插入技能、＋恢复对话、/resume 建议、按主机和目录选择、预览、用户确认后启动独立 tmux 会话。仅限 Claude Code 和 Codex 默认记录，详见 history.md。原地恢复、完整后端支持和跨 Agent 交接仍缺。 | 恢复旧会话，选择目标 Agent，预览后取消或提交。检查来源、目标、失败重试和重复投递。 |
+| 机器设置 · Hosts/LocalMachinePickerView、HostRoutesSection、HostSystemMetricsLine，Settings/SSHIdentitySettingsView、SSHCertificateRenewalUI | 新增全屏主机详情、服务过滤、连接线路、长按编辑、滑动移除前确认、阻止迟到的指纹对话框覆盖新表单。app.js addHost/saveHost、Jump.java 支持地址、密码/设备密钥及跳板。缺局域网发现、单机器多路由竞争、SSH 证书配置与续签。 | 比较机器详情、指标和编辑页。测试直连失败后走跳板、路由切换后保持一台机器、过期证书续签及失败状态。 |
+| Git · Changes/ChangesReferenceMenus、CommitDetailView、FileDiffSideBySideRow，Console/WorktreeDetailView | 部分。detail.js changes/diffSheet 已有分组、路径、总数、提交历史、带行号的统一与并排差异，尚缺逐词高亮和完整参照切换，workspaces.js 主要列出和基于 HEAD 创建工作树。 | 用临时仓库覆盖暂存、未暂存、未跟踪目录、重命名、二进制、提交详情、参照切换、并排对比和工作树安全移除确认。 |
+| 只读文件与端口 · HostFiles/HostFilesView、HostFileViewers，PortPreview/PortsListView、PortPreviewView | 部分。detail.js previewFile 截取前 256 KiB，workspaces.js previewForm 用 curl 取本机地址静态内容。 | 比较排序、回主目录、图片与大文件预览、离线缓存。验证端口发现、相对资源、页面导航和断开。远端页面应与 Android 特权桥隔离。 |
+| GitHub · GitHub/GitHubFilterBar、GitHubItemScreen、GitHubSendSheet、GitHubWriteSheet | GitHub 和用量现可独立隐藏。隐藏任一时设置进入独立标签。reports.js github 通过 gh 读取开放条目和正文，缺评论、检查、筛选及写操作等。 | 使用隔离测试仓库或模拟 gh 对照 PR/Issue、空态、权限错误、评论、合并确认、发送到 Agent。 |
+| 用量与账号 · Usage/AgentUsageTab、AgentUsageLimitsView、AgentUsageBackgroundRefresh，Accounts/HostAccountsView | 部分。reports.js usageHost/usage 每次选择一台在线主机，已有费用、趋势、日历和额度。 | 补跨主机汇总、账号切换、离线状态与刷新。用固定时区数据核对今天、7 天、30 天、额度重置和无数据状态。 |
+| 语音与附件 · Settings/VoiceInputSettingsView、VoiceInputOnDeviceSection，Console/ComposerImageStrip | 部分。Main.java 使用系统语音识别和文档选择上传，缺原版语音配置及图片条完整交互。 | 对照权限拒绝、录音取消、识别失败、图片预览移除、上传中断，测试恰好 64 MiB 与超限文件。 |
+
+## P2 · 平台覆盖和系统集成
+
+- [ ] **后端**。对照 README 第 76–82 行、Kit/HeelerCore/Transport/Rex、Console/HerdrCoreWindowsExtensions。remote.js 仍依赖 POSIX 探测，core.js 的 CLI 附加与上游传输有差异，见旧 QA/core.md。补 Rex 与原生 Windows，分别验证 TUI、Core、tmux、Rex 的支持系统及未运行服务。演示中的 Rex 标签不能作为证据。
+- [ ] **网络与深链**。Settings/OverlayNetworksSettingsView 涵盖 Tailscale、ZeroTier、EasyTier、tailcat。当前 AndroidManifest.xml 仅有普通启动入口。分别验证内建网络上下线、跳板组合、heeler://agent 的精确定位及主机缺失或歧义时安全回退。
+- [ ] **通知与小组件**。对照 Notifications/PushRegistrationDelegate、上游 Sources/HeelerNotificationService 和 Sources/HeelerWidgets。remote.js 当前检测刷新时的 blocked/done 变化并发本地通知。已加可选的私密前台摘要和单主机用量小组件，应用停止刷新时不会继续采集。尚缺加密后台推送、系统锁屏小组件、跨主机用量汇总和点击后精确定位会话。待测厂商桌面和锁屏、离线补发与去重。
+- [ ] **全局样式与平板**。对照 Settings/AppearanceSettingsView、TerminalFontSettings、DiagnosticsSettingsView、ChatCacheSettingsSection、Console/ConsoleSplitPresentation 及上游 docs/ipad-screenshots.md。逐一核对 30 个主题、终端字体和字形、语言、缓存管理、诊断、分栏、多窗口与拖放。Android 采用系统等效交互的项目单列差异。
+
+## 验收证据怎么留
+
+1. 修复前的局部复现用 Node 读取 app.js 的原函数，替换渲染回调。给 mark 依次传入三种 kind，逐一检查输出中的 claude.svg。给 terminals 传入同主机同组名、后端依次为 tmux/core 的两行，设置 byHost=false，记录到 1 个组，按钮默认 tmux。此处未连接 SSH，未证明远端发生误操作。修复后的复测见 tests/pages/input.cjs。
+2. 回归入口为 HeelerAndroid/tests 下的 pages/capture.cjs、pages/reports.cjs、chat/test.cjs、host-controls.cjs、protocol.cjs、core/e2e.sh、device/run.sh、device/ssh.sh。旧 QA/pages 与 QA/device 仅作历史参照。本版分开保存前端、协议、远端和 Android 设备结果。
+3. 每个页面至少保存同数据、同语言和相近逻辑宽度的 iOS/Android 对照图。分别记录浅深色、窄屏、大字体、空态、错误态、长文与弹窗，核对标题基线、行距、图标、圆角、安全区和遮挡。缺少原版图时标为待比对。涉及远端动作另附脱敏后的目标 ID、动作前后状态和断言结果。

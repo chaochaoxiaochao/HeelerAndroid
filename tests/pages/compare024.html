@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Heeler 0.2.8 · 界面对照</title>
+<style>
+*{box-sizing:border-box} [hidden]{display:none!important}
+:root{color-scheme:dark;--muted:#a3aab5;--line:#313840;--panel:#191e24;--blue:#80c9ff;--orange:#ffb17d}
+body{margin:0;background:#101419;color:#eef2f7;font:14px/1.5 system-ui,sans-serif}
+main,header,footer{max-width:1272px;margin:auto;padding:0 24px}
+header,.tools,.modes,.pages,.scale,.legend{display:flex;align-items:center;gap:8px}
+header{justify-content:space-between;padding-block:20px 17px}
+h1,h2,p{margin:0} h1{font-size:20px;line-height:1.25;letter-spacing:-.5px} h1 span{color:var(--muted);font-size:14px;font-weight:450;margin-left:6px}
+header p{font-size:12px;color:var(--muted)}
+select,button,input{font:inherit;min-width:0;cursor:pointer;accent-color:var(--blue)}
+button,select{border:1px solid var(--line);color:inherit;background:var(--panel);padding:8px 12px;border-radius:10px;min-height:42px}
+button:hover{background:#2b353e}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.tools{border-block:1px solid var(--line);padding:12px 0;flex-wrap:wrap;justify-content:space-between}
+.pages{max-width:100%;flex:1}.pages button{font-size:18px;padding:4px;width:42px;flex:none}
+select{width:100%;max-width:320px;font-weight:600;background:#242b33}
+.modes{gap:0;border:1px solid var(--line);border-radius:11px;padding:3px}
+.modes button{border:0;border-radius:7px;min-height:36px;color:#c2cad5;background:transparent;padding:5px 14px}
+.modes button[aria-pressed=true]{background:#34495d;color:#c4e6ff}
+.scale{width:250px;max-width:100%} .scale input{flex:1;width:70px;height:28px}.scale output{width:42px;text-align:right;color:var(--blue)}
+.content{display:grid;gap:26px;align-items:start;grid-template-columns:minmax(0,1fr) minmax(328px,360px);margin:14px auto 24px}
+#stage{display:grid;grid-template-columns:1fr 1fr;gap:18px;max-width:806px;width:100%;margin-inline:auto}
+#stage:not(.pair){grid-template-columns:1fr;max-width:394px;gap:0}
+#stage:not(.pair) figure{grid-area:1/1}
+.ios #actual,.android #reference,.blend #actual figcaption{visibility:hidden}
+figure{min-width:0;margin:0;position:relative}
+figcaption,.legend{height:35px;color:var(--muted);font-size:13px;justify-content:center;text-align:center}
+figcaption strong{color:var(--orange);font-weight:600}
+#actual figcaption strong{color:var(--blue)}
+.frame{aspect-ratio:394/853;width:100%;position:relative;overflow:hidden;outline:1px solid #3c444d;border-radius:12px;background:#000}
+img,.os,.marker{display:block;position:absolute;left:0;width:100%}
+img{height:100%;top:0}.os{height:4.924%;top:0;background:repeating-linear-gradient(135deg,#20262e,#20262e 6px,#252c35 6px,#252c35 12px);display:grid;place-content:center;text-align:center;color:#bac3ce;font-size:clamp(10px,1.7vw,12px);line-height:1.7}
+#ime{top:auto;bottom:0}.marker{position:absolute;pointer-events:none;z-index:2;outline:2px dashed var(--orange);outline-offset:-2px}.marker.got{outline:2px solid var(--blue);outline-offset:0}
+.blend #actual .marker{display:none}
+aside{min-width:0;padding-top:4px}h2{font-size:16px;line-height:1.8}
+aside p,footer{font-size:13px;line-height:1.65;color:var(--muted)}
+#info{margin:5px 0 16px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{text-align:right;border-bottom:1px solid var(--line);padding:10px 5px;font-size:13px;font-weight:450}
+th{color:var(--muted);font-size:12px}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+td:first-child{padding-block:0} td button{font-size:13px;border:none;background:transparent;border-radius:5px;width:100%;text-align:left;padding:7px 0}
+td button:hover,td button[aria-pressed=true]{color:var(--blue)}
+td.big{color:var(--orange)}tr:has(button[aria-pressed=true]){background:#1c2935}
+#readout{margin-top:11px;min-height:49px;white-space:pre-line;font-variant-numeric:tabular-nums}
+.legend{justify-content:flex-start;gap:16px}.legend span:before{content:"";display:inline-block;width:11px;height:8px;margin-right:6px;border:1px dashed var(--orange)}.legend span+span:before{border:1px solid var(--blue)}
+details{border-block:1px solid var(--line);margin-top:12px;padding-block:12px}summary{cursor:pointer;font-weight:550}details p{margin-top:8px}
+footer{border-top:1px solid var(--line);padding-block:14px 27px}
+@media(max-width:1000px){.content{grid-template-columns:1fr;gap:18px}aside{max-width:806px;width:100%;margin:auto}.pages{flex-basis:100%}.scale{flex:1;max-width:290px}select{max-width:none}}
+@media(max-width:570px){
+ main,header,footer{padding-inline:14px}header{padding-block:15px 11px}h1{font-size:17px} h1 span{font-size:12px;margin-left:3px}header p{font-size:11px}
+ .modes,.scale{width:100%;max-width:none}.modes button{flex:1;padding-inline:4px;white-space:nowrap}.content{margin-top:7px}
+ #stage{gap:8px}figcaption{font-size:11px;height:28px}.frame{border-radius:7px}
+ td,th,td button{font-size:12px}th,td{padding-inline:2px}
+}
+@media(max-width:370px){h1 span{display:none}select{font-size:13px;padding-inline:5px}}
+</style>
+<header><h1>Heeler <span>0.2.8</span>　界面对照</h1><p>离线报告 · 含原图</p></header>
+<noscript>请在允许本地脚本的浏览器里打开本文件。</noscript>
+<main>
+<section class="tools" aria-label="对比工具">
+<div class="pages"><button id="prev" aria-label="上一张">←</button><select id="page" aria-label="选择页面"></select><button id="next" aria-label="下一张">→</button></div>
+<div class="modes" aria-label="显示方式">
+<button data-mode="pair">并排</button><button data-mode="blend">叠加</button><button data-mode="ios">iOS</button><button data-mode="android">Android</button>
+</div>
+<label class="scale" hidden>Android<input type="range" min="0" max="100" value="50" id="alpha" aria-label="Android 图层不透明度"><output id="value" for="alpha">50%</output></label>
+</section>
+<div class="content">
+<div id="stage" class="pair">
+<figure id="reference"><figcaption><strong>iOS</strong>　参考原图</figcaption><div class="frame"><img alt="iOS 参考图"><i class="marker ref" hidden></i><i class="marker got" hidden></i></div></figure>
+<figure id="actual"><figcaption><strong>Android</strong>　Chromium 渲染</figcaption><div class="frame"><div class="os">系统状态栏 · 未采集</div><img alt="Android 页面资源渲染"><div id="ime" class="os">系统输入法<br>仅预留高度，未采集</div><i class="marker got" hidden></i></div></figure>
+</div>
+<aside>
+<h2>控件边界差值</h2>
+<p id="info"></p>
+<table><thead><tr><th>控件</th><th>Δ 左</th><th>Δ 上</th><th>Δ 宽</th><th>Δ 高</th></tr></thead><tbody></tbody></table>
+<p id="readout" aria-live="polite"></p>
+<div class="legend"><span>iOS 参考</span><span>Android 实测</span></div>
+<details open><summary>测量方法</summary>
+<p>原图 591 × 1280，手工标注可见控件边界后按 1.5 倍换算。Android 侧取浏览器布局边界，纵坐标加 42。小数来自换算和浏览器布局，标注本身有误差。</p>
+<p>表格显示 Android 减 iOS，单位为逻辑像素。正数表示更靠右、靠下、更宽或更高。绝对值超过 3 的数值以橙色提醒。这里只检查选定控件的几何位置，无法据此判断整页像素一致。</p>
+<p id="source"></p></details>
+</aside>
+</div>
+</main>
+<footer>本文件嵌有原始参考图，可能包含个人或主机信息，请妥善保存。所有图像和测量结果均在本地，不需要网络。</footer>
+<script>
+"use strict";
+const data=/*REPORT*/null;
+const q=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
+const page=q("#page"),stage=q("#stage"),alpha=q("#alpha"),actual=q("#actual");
+let row,marked=-1;
+function mix(){
+  actual.style.opacity=stage.className==="blend"?alpha.value/100:1;
+  q("#value").textContent=alpha.value+"%";
+}
+function display(mode){
+  stage.className=mode;
+  all("[data-mode]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.mode===mode));
+  q(".scale").hidden=mode!=="blend";
+  q("#reference figcaption").innerHTML=mode==="blend"?"<strong>iOS</strong>　+　<span style='color:var(--blue)'>Android</span>　叠加":"<strong>iOS</strong>　参考原图";
+  mix(); mark(marked);
+}
+function mark(index){
+  marked=index;
+  const r=row.rects[index];
+  all("tbody button").forEach((b,i)=>b.setAttribute("aria-pressed",i===index));
+  all(".marker").forEach(m=>{
+    const overlay=m.matches("#reference .got");
+    m.hidden=!r||(overlay&&stage.className!=="blend");
+    if(!m.hidden){
+      const [x,y,w,h]=m.matches(".ref")?r.expected:r.got;
+      Object.assign(m.style,{left:x/3.94+"%",top:y/8.53+"%",width:w/3.94+"%",height:h/8.53+"%"});
+    }
+  });
+  q("#readout").textContent=r?
+    "iOS　"+r.expected.join("　")+"\nAndroid　"+r.got.join("　")+"\n顺序为左、上、宽、高。再次点按可取消。":
+    "点按上方控件名，在图中标出位置。键盘左右方向键可以切换页面。";
+}
+function show(n){
+  row=data.rows[n-1];page.value=n;
+  const {ref,got}=data.images[n-1],h=row.state.height;
+  q("#reference img").src=ref;
+  const img=q("#actual img");img.src=got;img.style.top=data.top/8.53+"%";img.style.height=h/8.53+"%";
+  const ime=data.height-data.top-h;
+  q("#ime").hidden=!ime;q("#ime").style.height=ime/8.53+"%";
+  q("#info").textContent="页面视口 394 × "+h+"。顶部 42 像素为状态栏预留。"+(ime?"已确认输入焦点，底部另预留 "+ime+" 像素模拟输入法。":"")+"系统区域不参与测量。";
+  q("tbody").replaceChildren();
+  row.rects.forEach((r,i)=>{
+    const tr=q("tbody").insertRow(),b=document.createElement("button");
+    b.textContent=r.label;
+    b.onclick=()=>{
+      mark(i===marked?-1:i);
+      if(marked>=0){
+        const frame=q("#reference .frame").getBoundingClientRect();
+        const cy=frame.top+frame.height*(r.got[1]+r.got[3]/2)/853;
+        if(cy<0||cy>innerHeight)scrollBy(0,cy-innerHeight/2);
+      }
+    };
+    tr.insertCell().append(b);
+    r.delta.forEach(x=>{
+      const td=tr.insertCell();
+      td.textContent=(x>0?"+":"")+x.toFixed(1);
+      if(Math.abs(x)>3)td.className="big";
+    });
+  });
+  mark(-1);
+}
+function step(by){show((row.n-1+by+data.rows.length)%data.rows.length+1)}
+for(const r of data.rows)page.add(new Option(String(r.n).padStart(2,"0")+"　"+r.title,r.n));
+q("#source").textContent="Chromium "+data.browser+"，触屏模式，设备像素比 1.5。使用 Android 工程中的页面资源。主机、会话、状态和终端日志为离线示例，未连接真实设备或服务器。字体和系统界面会随设备变化。";
+page.onchange=()=>show(Number(page.value)); q("#prev").onclick=()=>step(-1);q("#next").onclick=()=>step(1);
+alpha.oninput=mix; all("[data-mode]").forEach(b=>b.onclick=()=>display(b.dataset.mode));
+addEventListener("keydown",e=>{if(!e.target.matches("select,input")&&!e.altKey&&!e.metaKey&&!e.ctrlKey){
+  if(e.key==="ArrowRight")step(1); if(e.key==="ArrowLeft")step(-1);
+}});
+show(1);display(innerWidth<620?"android":"pair");
+</script>
+</html>

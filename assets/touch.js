@@ -1,0 +1,378 @@
+"use strict";
+// A list row can outlive an inventory refresh. Keep its original identity, not
+// just its position or a pane number that a new session could have reused.
+const paneButtons = new WeakMap();
+const statusFilter = new Set();
+const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const normalStatus = s => s === "working" ? "running" : (s || "unknown");
+let pins = [], swipe = null, gesture = null;
+function resetTouches() {
+  closeSwipe();
+  statusFilter.clear();
+  pins = [];
+  if (!demo) {
+    try {
+      const saved = JSON.parse(localStorage.heelerPins || "[]");
+      if (Array.isArray(saved)) pins = saved.filter(k => typeof k === "string").slice(0,500);
+    } catch {}
+  }
+}
+const pinKey = p => JSON.stringify([p.host.id,p.backend,p.core?.session,p.key]);
+const isPinned = p => p.agent && pins.includes(pinKey(p));
+function pinOrder(a,b) {
+  const pos = p => isPinned(p) ? pins.indexOf(pinKey(p)) : pins.length;
+  return pos(a) - pos(b);
+}
+function setPin(p,on) {
+  pins = pins.filter(k => k !== pinKey(p));
+  if (on) pins.unshift(pinKey(p));
+  pins.length = Math.min(pins.length,500);
+  if (!demo) try { localStorage.heelerPins = JSON.stringify(pins); } catch { toast("置顶只在本次运行中生效"); }
+}
+const pinMark = p => isPinned(p) ? '<span class="pinMark">' + icon("pin") + '</span>' : "";
+function liveRow(p,identity) {
+  return hosts.includes(p.host) && p.host.online && targetID(p) === identity &&
+    p.host.items?.find(other => targetID(other) === identity);
+}
+function switcherItems(p) {
+  const items = all().filter(x => x.agent === p.agent && (hostVisible(x.host) || targetID(x) === targetID(p)));
+  if (p.agent && !items.some(x => targetID(x) === targetID(p))) items.unshift(p);
+  return items.sort(pinOrder);
+}
+function switcherHTML(items,p,view) {
+  return items.map(x => {
+    const selected = targetID(x) === targetID(p), id = targetID(x);
+    return btn(pinMark(x) + dot(x) + esc(x.name), () => {
+      if (selected) return;
+      const next = liveRow(x,id);
+      if (!next) return toast(staleAgent);
+      switchTarget(next,view);
+    }, "chip" + (selected ? " active" : ""), x.name);
+  }).join("");
+}
+function bindChips(items) {
+  document.querySelectorAll(".switcher .chip").forEach((b,i) => {
+    const p = items[i];
+    if (b.classList.contains("active")) b.setAttribute("aria-current","true");
+    if (p.agent) paneButtons.set(b,{p,id:targetID(p),chip:true});
+  });
+}
+function togglePin({p,id}) {
+  if (!liveRow(p,id)) return toast(staleAgent);
+  setPin(p,!isPinned(p));
+  if (!current) return refresh();
+  const items = switcherItems(current);
+  mount($(".switcher"),switcherHTML(items,current,mode));
+  bindChips(items);
+  $(".chip.active")?.scrollIntoView({block:"nearest",inline:"center"});
+}
+function chooseFilter() {
+  const selected = new Set(filter instanceof Set ? filter : filter ? [filter] : []);
+  const states = new Set(statusFilter);
+  const group = (items,set,all) => card([["",all],...items].map(([id,name]) =>
+    cell("",name,() => {
+      if (!id) set.clear();
+      else if (set.has(id)) set.delete(id);
+      else set.add(id);
+      paint();
+    }, (id ? set.has(id) : !set.size) ? icon("check") : "")
+  ).join(""));
+  function paint() {
+    const y = $(".sheet")?.scrollTop || 0;
+    sheet("筛选主机",group(hosts.map(h => [h.id,h.name]),selected,"全部主机") +
+      (tab === 0 ? '<h3>Agent 状态</h3>' + group([["blocked","等待回应"],["running","运行中"],["done","已完成"],["idle","空闲"],["error","错误"],["unknown","未知"]],states,"全部状态") : "") +
+      btn("完成",() => {
+        filter = selected.size ? selected : "";
+        statusFilter.clear();
+        states.forEach(v => statusFilter.add(v));
+        dismiss();
+        render();
+      },"primary"));
+    $(".sheet").scrollTop = y;
+  }
+  paint();
+}
+function listButton(p,html) {
+  return '<div class="paneRow' + (p.agent ? ' agentRow' : '') + '">' + html + '</div>';
+}
+function bindRows(items) {
+  main.querySelectorAll(".paneRow > button").forEach((button,i) => {
+    const p = items[i];
+    if (p) paneButtons.set(button,{p,id:targetID(p)});
+  });
+}
+const listBusy = () => !!gesture?.entry || !!swipe;
+const canClose = p => demo || ["core","herdr","tmux"].includes(p.backend);
+function confirmHostDelete(h) {
+  if (demo || !hosts.includes(h) || h.removing) return;
+  question("删除主机？",h.name+" · "+h.addr+"\n删除本机保存的配置和登录凭据。","删除",async()=>{
+    if (demo || !hosts.includes(h) || h.removing) return;
+    h.removing=true;
+    refresh();
+    try {
+      await call("delete",{id:h.id});
+      if (hosts.includes(h)) {
+        h.online=false;
+        hosts=hosts.filter(v=>v!==h);
+        filter="";
+      }
+    } finally {
+      h.removing=false;
+      if (!current && !demo) refresh();
+    }
+  });
+}
+function rowMenu(entry) {
+  if (entry.host) {
+    const h=entry.host;
+    if (!hosts.includes(h)||h.removing||demo) return;
+    sheet(h.name,card(cell("square-pen","编辑主机",()=>{if(hosts.includes(h)&&!h.removing)addHost(h)},"")+
+      cell("trash-2","删除主机",()=>confirmHostDelete(h),"")));
+    $(".sheet").classList.add("rowMenu");
+    $(".rowMenu .cell:last-child").classList.add("danger");
+    return;
+  }
+  const {p,id,chip} = entry;
+  if (!liveRow(p,id)) return toast(staleAgent);
+  const pinned = isPinned(p);
+  const option = (symbol,label,fn) => cell(symbol,label,() => {
+    dismiss();
+    const latest = liveRow(p,id);
+    if (!latest) return toast(staleAgent);
+    return fn(latest);
+  },"");
+  let body = p.agent ? option(pinned ? "pin-off" : "pin",pinned ? "取消置顶" : "置顶",() => togglePin(entry)) : "";
+  if (!chip) {
+    if (canClose(p) && ((p.agent && p.backend !== "core") || p.backend === "tmux"))
+      body += option("square-pen",p.backend === "tmux" ? "重命名窗口" : "重命名",v => renamePane(v,id));
+    if (!p.agent || p.host.backends?.some(b => ["Herdr TUI","Herdr Core","Tmux"].includes(b)))
+      body += option("plus",p.agent ? "新建 Agent" : "在此目录新建终端",v => newPane(p.agent,v));
+    const copy = text => call("copy",{text}).then(() => toast("已复制"));
+    if (!p.agent && p.cwd) body += option("copy","复制目录路径",v => copy(v.cwd));
+    if (p.id != null) body += option("copy","复制窗格 ID",v => copy(String(v.id)));
+    if (canClose(p)) body += option("trash-2","关闭远端窗格",v => closePane(v,id));
+  }
+  sheet(p.name,'<small class="contextHost">'+esc(p.host.name)+'</small>'+card(body));
+  $(".sheet").classList.add("rowMenu");
+  $('.rowMenu [aria-label="关闭远端窗格"]')?.classList.add("danger");
+}
+function closeSwipe() {
+  const state = swipe;
+  if (!state) return false;
+  swipe = null;
+  state.button.style.removeProperty("transform");
+  state.wrap.classList.remove("revealed");
+  mount(state.tray,"");
+  state.tray.remove();
+  return true;
+}
+function swipeAction(state) {
+  const {p,id} = state.entry;
+  if (!closeSwipe()) return;
+  if (state.entry.host) return confirmHostDelete(state.entry.host);
+  if (!liveRow(p,id)) return toast(staleAgent);
+  if (state.right) togglePin(state.entry);
+  else closePane(p,id);
+}
+function reveal(g,dx) {
+  const right = dx > 0, {p} = g.entry;
+  if (!dx || (g.entry.host ? right : right ? !p.agent : !canClose(p))) return closeSwipe();
+  if (swipe && swipe.right !== right) closeSwipe();
+  if (!swipe) {
+    const wrap = g.button.parentElement, tray = document.createElement("div");
+    const state = swipe = {wrap,entry:g.entry,button:g.button,right,tray};
+    const text = right ? isPinned(p) ? "取消置顶" : "置顶" : g.entry.host ? "删除" : "关闭";
+    tray.className = "swipeTray " + (right ? "leading" : "trailing");
+    mount(tray,btn(icon(right ? isPinned(p) ? "pin-off" : "pin" : "trash-2") + esc(text),
+      () => swipeAction(state),"",text));
+    wrap.prepend(tray);
+    wrap.classList.add("revealed");
+  }
+  const width = swipe.wrap.clientWidth;
+  const shift = Math.min(Math.abs(dx),width);
+  swipe.tray.style.width = shift+"px";
+  swipe.button.style.transform = "translateX(" + (right ? shift : -shift) + "px)";
+  swipe.full = shift >= Math.max(120,width*.63);
+  swipe.tray.classList.toggle("full",swipe.full);
+}
+function bindTerminalTaps(el,term,p) {
+  const viewport = el.querySelector(".xterm-viewport");
+  let scrolled = -Infinity, tap = null;
+  viewport?.addEventListener("scroll",() => { scrolled = performance.now(); },{passive:true});
+  const allowed = y => {
+    const screen = el.querySelector(".xterm-screen");
+    if (!screen || !term.rows) return false;
+    const rect = screen.getBoundingClientRect(), b = term.buffer.active;
+    const alt = b.type === "alternate", line = rect.height / term.rows;
+    const row = b.baseY + b.cursorY - b.viewportY;
+    const local = y - rect.top;
+    if (alt && local >= rect.height*.75 && local <= rect.height) return true;
+    if (row < 0 || row >= term.rows) return false;
+    const height = Math.min(rect.height, Math.max(line,alt ? 132 : 44));
+    const start = Math.max(0,Math.min((row+.5)*line - height/2,rect.height-height));
+    return local >= start && local <= start + height;
+  };
+  el.addEventListener("pointerdown",e => {
+    const start = performance.now();
+    tap = e.isPrimary && e.button === 0 && start-scrolled >= 110 && !term.hasSelection()
+      ? {x:e.clientX,y:e.clientY,start} : null;
+  },true);
+  const moved = e => Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>10;
+  el.addEventListener("pointermove",e => { if (tap && moved(e)) tap=null; },true);
+  el.addEventListener("pointercancel",()=>{tap=null;});
+  const canFocus = e => current === p && tap && !term.hasSelection() &&
+    performance.now()-tap.start < 500 && !moved(e) && allowed(e.clientY);
+  // xterm focuses on synthetic mouse-down after a touch. Gate only the focus,
+  // leaving scrolling, selection and mouse reporting with the terminal.
+  el.addEventListener("mousedown",e => {
+    if (!directMode || more || !canFocus(e)) e.stopPropagation();
+  },true);
+  el.addEventListener("click",e => {
+    if (canFocus(e)) focusInput();
+    tap = null;
+  });
+}
+
+
+// Track one pointer and choose the gesture only after movement has a direction.
+// Native vertical scroll takes precedence via touch-action and pointercancel.
+let swallowed = null;
+function cancelGesture() {
+  if (!gesture) return;
+  const g = gesture;
+  gesture = null;
+  clearTimeout(g.timer);
+  g.button?.classList.remove("tracking");
+  g.surface?.style.removeProperty("transform");
+  if (g.kind === "row" && g.dragging) closeSwipe();
+}
+function blockClick(g) {
+  swallowed = {button:g.held || g.dragging ? null : g.button,until:performance.now()+650};
+}
+document.addEventListener("click", e => {
+  if (e.detail && swallowed && performance.now()<swallowed.until &&
+      (!swallowed.button || swallowed.button.contains(e.target))) {
+    swallowed = null;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return;
+  }
+  const button = e.target.closest(".paneRow > button,.switcher .chip");
+  const entry = paneButtons.get(button);
+  if (entry && (entry.host ? !hosts.includes(entry.host) || entry.host.removing : !liveRow(entry.p,entry.id))) {
+    e.stopImmediatePropagation();
+    toast(staleAgent);
+    refresh();
+  }
+},true);
+document.addEventListener("mousedown",e=>{
+  if (e.target.closest(".switcher .chip,#inputCard .composerGrip")) e.preventDefault();
+},true);
+function holdMenu(g) {
+  if (gesture!==g || g.held || !g.button.isConnected || overlay.childElementCount) return;
+  g.held = true;
+  blockClick(g);
+  haptic();
+  rowMenu(g.entry);
+}
+document.addEventListener("contextmenu",e=>{
+  const b = e.target.closest(".paneRow > button,.switcher .chip");
+  const entry = paneButtons.get(b);
+  if (!entry) return;
+  e.preventDefault();
+  if (gesture?.button===b) holdMenu(gesture);
+  else if (!overlay.childElementCount) rowMenu(entry);
+});
+document.addEventListener("pointerdown",e=>{
+  cancelGesture();
+  if (!e.isPrimary || e.button!==0) return;
+  swallowed = null;
+  const button=e.target.closest("button"), entry=paneButtons.get(button);
+  const g={x:e.clientX,y:e.clientY,pointer:e.pointerId,started:performance.now(),entry,button};
+  if (swipe && !e.target.closest(".swipeTray")) {
+    const tappedOpenRow = swipe.wrap.contains(e.target);
+    closeSwipe();
+    if (tappedOpenRow) return blockClick(g);
+  }
+  if (button?.disabled || e.target.closest(".keyline,.shortcuts,.chat-controls,.key-pages")) return;
+  const sheet=e.target.closest(".sheet");
+  const inTop = sheet && !button && !e.target.closest("input,select,textarea") &&
+    (e.clientY-sheet.getBoundingClientRect().top<28 || e.target.closest(".editNav,.bar"));
+  if (inTop && sheet.scrollTop<=1) {
+    g.kind="sheet"; g.surface=sheet;
+  } else if (!overlay.childElementCount && entry) {
+    g.kind=entry.chip ? "chip":"row";
+    g.timer=setTimeout(()=>holdMenu(g),480);
+  } else if (current && !overlay.childElementCount && e.target.closest(".composerGrip")) {
+    g.kind="grip"; g.surface=$("#inputCard");
+  } else if (current && !overlay.childElementCount && !button && e.clientX<=24 && e.target.closest("#screen")) {
+    g.kind="back"; g.surface=main; g.page=current;
+  } else if (!button) return;
+  gesture=g;
+  button?.classList.add("tracking");
+},true);
+document.addEventListener("pointermove", e=>{
+  const g=gesture;
+  if (!g || e.pointerId!==g.pointer || g.held) return;
+  const dx=e.clientX-g.x,dy=e.clientY-g.y;
+  if (!g.dragging) {
+    if (Math.hypot(dx,dy)<9) return;
+    clearTimeout(g.timer);
+    g.button?.classList.remove("tracking");
+    if (!g.kind || g.kind==="chip" ||
+        (["row","back"].includes(g.kind) ? Math.abs(dx)<Math.abs(dy)*1.15 : dy<Math.abs(dx))) {
+      if (g.button) blockClick(g);
+      cancelGesture();
+      return;
+    }
+    g.dragging=true;
+  }
+  if (g.kind==="row") {
+    if (!g.button.isConnected) return cancelGesture();
+    reveal(g,dx);
+  } else if (g.kind==="back") {
+    if (!reduceMotion()) main.style.transform="translateX("+ Math.max(0,dx)+"px)";
+  } else if (g.surface?.isConnected) {
+    const amount=Math.max(0,dy);
+    const offset = g.kind==="grip" ? 18*(1-1/(1+.55*amount/18)) : amount;
+    if (!reduceMotion()) g.surface.style.transform="translateY("+offset+"px)";
+  }
+},true);
+document.addEventListener("pointerup", e=>{
+  const g=gesture;
+  if (!g || e.pointerId!==g.pointer) return;
+  clearTimeout(g.timer);
+  gesture=null;
+  g.button?.classList.remove("tracking");
+  if (g.held) return blockClick(g);
+  if (!g.dragging) {
+    if (g.button && !g.button.contains(document.elementFromPoint(e.clientX,e.clientY))) blockClick(g);
+    return;
+  }
+  blockClick(g);
+  const dx=e.clientX-g.x,dy=e.clientY-g.y;
+  g.surface?.style.removeProperty("transform");
+  if (g.kind==="row" && swipe) {
+    if (swipe.full && Math.abs(dx)>=swipe.wrap.clientWidth*.63) swipeAction(swipe);
+    else if (Math.abs(dx)<36) closeSwipe();
+    else {
+      swipe.tray.style.width="82px";
+      swipe.button.style.transform="translateX("+(swipe.right ? 82 : -82)+"px)";
+    }
+  }
+  if (g.kind==="back" && current===g.page && dx>=72 && Math.abs(dy)<=dx*.75 && !overlay.childElementCount) leave();
+  if (g.kind==="grip" && g.surface.isConnected &&
+      (dy>=44 || (dy>=15 && dy*200/Math.max(1,performance.now()-g.started)>=120))) hideInput();
+  if (g.kind==="sheet" && g.surface.isConnected && dy>=Math.min(96,g.surface.clientHeight*.32) &&
+      !g.surface.matches("[data-edited],[data-busy]")) dismiss();
+},true);
+document.addEventListener("pointercancel", e=>{
+  if (gesture?.pointer===e.pointerId) cancelGesture();
+},true);
+window.addEventListener("blur",cancelGesture);
+document.addEventListener("visibilitychange",()=>{if(document.hidden) cancelGesture();});
+main.addEventListener("scroll",()=>{if(!gesture) closeSwipe();},{passive:true});
+overlay.addEventListener("input",e=>{
+  const sheet=e.target.closest(".sheet");
+  if (sheet?.querySelector("#addr")) sheet.dataset.edited="true";
+});

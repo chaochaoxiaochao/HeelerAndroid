@@ -1,0 +1,71 @@
+/* Usage uses the same inset as the system bar, with a second 4px text inset. */
+.home024.tab3 > .bar { margin-inline:4px }
+.home024.tab3 .bar .words { display:block; position:relative; font-size:17px; line-height:42px; padding-inline:14px 38px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.home024.tab3 > .bar .bubble .words svg { position:absolute; top:13px; right:14px; width:17px; height:17px; stroke-width:2.3; color:#77777b }
+.home024.tab3 > h1 { margin-left:4px }
+.tab3 .usage-switch { margin:15px 0 0 }
+.tab3 .usage-switch .segment { padding:2px; height:32px }
+.tab3 .usage-switch .segment:first-child { flex:0 1 148px }
+.tab3 .usage-switch .segment:last-child { flex:1 1 140px }
+.tab3 .usage-switch button { font-size:13px; height:28px; padding:0 2px; flex:1 1 0 }
+.usage-summary { position:relative; padding:18px 4px 0; min-height:117px }
+.usage-summary .clear-day { position:absolute; top:4px; right:0; width:44px; height:44px }
+.usage-summary .sub { font-size:15px; line-height:18px }
+.usage-summary .metric { font-size:40px; line-height:47px; letter-spacing:1.9px; color:white }
+.usage-summary .metric span { font-size:20px; font-weight:400; line-height:1 }
+.usage-summary small { margin-top:0; line-height:16px }
+.usage-limits { margin:22px 4px 8px; height:44px; font-weight:600 }
+.usage-limits .blue { height:44px; min-width:44px; justify-content:end }
+.usage-inactive { margin-left:4px; min-height:44px }
+.usage-chips { padding-inline:16px; margin-inline:-16px; gap:8px }
+.usage-chips::-webkit-scrollbar { display:none }
+.usage-chips .limit { padding:10px 14px 10px 10px; height:56px; gap:9px; min-width:120px; max-width:95%; justify-content:start; font-size:15px; line-height:18px }
+.usage-chips .limit > .clip { min-width:0 }
+.usage-chips .limit small { display:flex; align-items:center; gap:5px; font-size:12px; line-height:15px; font-weight:400 }
+.usage-chips .dot { width:7px; height:7px }
+.usage-chips .ring { position:relative; padding:0; background:none; width:36px; height:36px }
+.usage-chips .mark { background:none; font-variant-numeric:tabular-nums }
+.usage-chips .limit-ring { position:absolute; width:40px; height:40px; fill:none; stroke-width:3.5; stroke-linecap:round }
+.tab3 .plots { gap:16px }
+.tab3 .plots .card { padding:16px }
+.tab3 .chart .sub { font-size:13px; line-height:16px; gap:4px 14px; letter-spacing:.22px }
+.tab3 .chart .sub > span { display:flex; max-width:100%; align-items:center; gap:6px; min-width:0; overflow-wrap:anywhere }
+.tab3 .chart .dot { width:8px; height:8px }
+.tab3 .chart-value { display:block; margin:4px 0 12px; font-size:13px; line-height:15px; min-height:15px; opacity:1; text-align:left; max-width:100%; overflow-wrap:anywhere }
+.tab3 .chart-value:enabled { color:var(--blue) }
+.tab3 .chart-value:disabled { cursor:default }
+.tab3 .chart .usage-plot { width:calc(100% - var(--axis)); height:150px }
+.tab3 .usage-plot .usage-bands { height:132px; width:100% }
+.tab3 .usage-plot text { font-size:11px }
+.tab3 .calendar b { font-size:17px; line-height:21px }
+.tab3 .calendar .sub { font-size:13px }
+.tab3 .week span { font-weight:600; line-height:13px }
+.tab3 .week i { display:grid; place-items:center; font-style:normal; color:#555559 }
+.tab3 .heat0 { background:#2a2a2c }
+.tab3 .heat1 { background:#404042 }
+.tab3 .heat2 { background:#606062 }
+.tab3 .heat3 { background:#99999a }
+.tab3 .heat4 { background:#ddd }
+.tab3 .blank { background:repeating-linear-gradient(-45deg,#363639 0 1px,transparent 1px 2.86px) }
+.tab3 .legend i { width:10px; height:10px }
+.tab3 .legend .today { margin-left:auto }
+@media(max-width:375px){
+  .tab3 .usage-switch button { font-size:12px }
+  .tab3 .chart .sub { font-size:12px; column-gap:9px }
+  .tab3 .calendar b { font-size:15px }
+  .tab3 .calendar .sub { font-size:12px }
+  .tab3 .week button { font-size:11px }
+}
+@media(max-width:355px){
+  .usage-chips { padding-inline:13px; margin-inline:-13px }
+  .tab3 .plots .card { padding:12px }
+  .tab3 .chart .sub { font-size:11px; column-gap:7px }
+  .tab3 .chart .sub span { gap:4px }
+  .tab3 .usage-switch .segment:first-child { flex-basis:130px }
+  .tab3 .calendar b { font-size:14px }
+  .tab3 .calendar .sub { font-size:11px }
+}
+@media(max-width:305px){
+  .tab3 .usage-switch { flex-direction:column; align-items:stretch }
+  .tab3 .usage-switch .segment:first-child, .tab3 .usage-switch .segment:last-child { flex-basis:32px }
+}

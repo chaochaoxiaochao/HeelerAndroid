@@ -1,0 +1,69 @@
+/* Allow vertical scrolling to cancel the pressed state before activating a row. */
+button { touch-action: manipulation; }
+.paneRow { position:relative; overflow:hidden; isolation:isolate; border-radius:12px; }
+.paneRow > button { touch-action:pan-y; position:relative; z-index:1; }
+.paneRow.agentRow > button { background:var(--bg); }
+.paneRow:not(.agentRow) > button { background:var(--card); }
+.card .paneRow + .paneRow { border-top:1px solid #ffffff0e; }
+.paneRow.revealed > button { opacity:1; }
+.paneRow:has(> .tracking):not(.revealed) { background:#ffffff14; }
+.paneRow > button.tracking { background:#ffffff0c; opacity:1; }
+.swipeTray { position:absolute; top:0; bottom:0; overflow:hidden; color:white; }
+.swipeTray.leading { background:#ff9500; left:0; }
+.swipeTray.trailing { background:#ff3b30; right:0; }
+.swipeTray button { width:100%; height:100%; font-size:12px; font-weight:600; gap:2px; flex-direction:column; white-space:nowrap; }
+.swipeTray svg { width:20px; height:20px; }
+.swipeTray.full { filter:brightness(1.15); }
+.pinMark { color:#ff9f0a; display:inline-flex; margin-right:4px; vertical-align:middle; font-size:12px; }
+.pinMark svg { fill:currentColor; }
+.chip .pinMark { margin-right:-3px; font-size:10px; }
+.rowMenu .cell:last-child:has(svg) { justify-content:flex-start; }
+.rowMenu .contextHost { display:block; margin:0 0 13px; }
+.rowMenu .cell .grow { flex:1; }
+.rowMenu .danger, .rowMenu .danger .icon { color:var(--red); }
+button.tracking:not(:disabled) { opacity:.56; }
+.paneRow > button.tracking:not(:disabled) { opacity:1; }
+.detail .strip button.chip.tracking { opacity:.5; }
+#inputCard .composer .send.tracking { opacity:.72; }
+#inputCard .composer .round { position:relative; }
+#inputCard .composer .round:after { content:""; position:absolute; inset:-6px; border-radius:50%; }
+#inputCard {position:relative}
+.composerGrip { display:none; }
+#inputCard.inline.raised .composerGrip { position:absolute; top:0; display:block; width:min(200px,54%); height:20px; left:50%; transform:translateX(-50%); touch-action:none; z-index:1; }
+.detail #inputCard.inline.raised:before { width:80px; height:5px; }
+.sheet, .sheet > .bar, .sheet > .editNav { overscroll-behavior:contain; }
+.sheet:before, .sheet > .bar, .sheet > .editNav { touch-action:none; }
+.sheet { position:relative; }
+.sheet .sheetGrip { position:absolute; left:15%; width:70%; top:0; height:20px; touch-action:none; }
+#screen .backEdge { touch-action:pan-y; position:absolute; z-index:2; top:0; bottom:0; left:0; width:24px; }
+@media(prefers-reduced-motion:no-preference) {
+  nav button, .bubble button, .round, .chip, .cell, .primary, .secondary { transition:background-color .13s ease-out,opacity .1s ease-out,scale .12s ease-out; }
+  nav button.tracking, .bubble button.tracking, button.round.tracking:not(.send) { scale:.94; }
+  .sheet.rowMenu { animation:unfold .16s ease-out; transform-origin:50% 100%; }
+  @keyframes unfold { from { transform:scale(.94);opacity:.25 } }
+}
+@media(prefers-reduced-motion:reduce) {
+  *,*:after,*:before { animation-duration:.001ms!important; transition-duration:.001ms!important; scroll-behavior:auto!important; }
+}
+.detail #screen { touch-action:pan-y pinch-zoom; }
+#overlay > .sheet.startMenu {
+  position:absolute; right:max(14px,calc((100% - 770px)/2)); top:24px; margin:0;
+  border-radius:25px; width:min(256px,90%); padding:6px; --card:transparent;
+  background:#29292ddd; backdrop-filter:blur(24px) saturate(1.5); border:1px solid #ffffff21;
+  box-shadow:0 12px 38px #0009; transform-origin:85% 5%; animation:unfold .15s ease-out;
+}
+.startMenu:before,.startMenu .bar,.startMenu .sheetGrip {display:none}
+.startMenu .card {margin:0}
+.startMenu .cell {min-height:46px;padding:10px 12px;}
+.startMenu .icon {background:none;color:inherit}
+#overlay .historySheet {height:91%;display:flex;flex-direction:column;gap:8px;overflow:hidden}
+.historySheet .search {margin:2px 0}
+.historySheet > * {flex:none}
+#historyList,#historyPreview {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+#historyHost {align-self:center;color:var(--blue);max-width:90%;text-align:center;margin:-14px 0 6px;font-size:14px}
+#historyList .cell .grow {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#historyPreview p {margin:14px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#historyPreview .me {background:#2c2c2f;padding:10px 14px;border-radius:20px;max-width:93%;margin-left:auto}
+#resumeAction {text-align:center;overflow-wrap:anywhere}
+#resumeHint {display:flex;align-items:center;padding:6px 16px;background:#ffffff06}
+#resumeHint .grow {flex-direction:column;align-items:start;gap:0;text-align:left}

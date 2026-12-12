@@ -1,0 +1,36 @@
+57 pairing vectors passed
+Snapshot, tmux, quoting, transcript checks passed
+OK: TOFU, changed pin, device key, exec, streamlocal, jump, PTY
+Backend versions:
+tmux 3.5a
+herdr 0.9.5
+OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.7 9 Jun 2026
+f9e383386fcfe94de1288caad96f97a770f0655e
+PASS Heeler plugin bootstrap → Android decode → SSH forced command enroll & revoke
+PASS Newly enrolled device authenticates with pinned host and isolated home
+PASS SFTP binary round trip, private directory and path normalization
+PASS SFTP over 64 MiB rejected with partial-file cleanup
+PASS PTY window-change 80×24 → 90×28
+PASS PTY immediate input before reader starts and before first output
+PASS SSH nonzero exit propagates stderr
+PASS Real Herdr session.snapshot through SSH streamlocal
+PASS Herdr malformed method rejected by server, later requests still usable
+PASS Remote exec 8 MiB response limit and channel recovery
+PASS Codex exact transcript lookup and user/assistant filtering
+PASS Claude transcript using absolute session path, avoiding unrelated files
+PASS Herdr linked plugin.list + official usage-query.js on an empty isolated account
+PASS Git shortstat extraction in working directory with spaces
+PASS tmux create workspace + inventory + shell cwd with spaces
+PASS tmux PTY attach and input
+PASS tmux second terminal in existing workspace
+PASS tmux agent.start with isolated local echo fixture
+PASS tmux agent prompt/read including UTF-8 and apostrophe
+PASS tmux rejects stale process, control characters and stale foreground identity
+PASS tmux @heeler-status blocked transition
+PASS herdr create workspace + inventory + shell cwd with spaces
+PASS herdr PTY attach and input
+PASS herdr second terminal in existing workspace
+PASS herdr agent.start with isolated local echo fixture
+PASS herdr agent prompt/read including UTF-8 and apostrophe
+PASS Both backend inventories merge
+27 passed, 0 failed

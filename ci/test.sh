@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Run only against local fixtures. No personal hosts or upstream checkout.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out="$PWD/build/ci"
+mkdir -p "$out/logs"
+export JSON_JAR="$PWD/build/host/json-20250517.jar"
+if [[ -z "${CHROMIUM:-}" ]]; then
+  CHROMIUM="$(node -p "require('playwright').chromium.executablePath()")"
+  export CHROMIUM
+fi
+[[ -x "$CHROMIUM" ]] || { echo "Run npx playwright install chromium or set CHROMIUM" >&2; exit 1; }
+export OUTPUT="$out/ssh" TERMINAL_QA="$out/terminal" IME_QA="$out/ime"
+export RESUME_QA="$out/resume" CHAT_QA="$out/chat" GESTURE_QA="$out/gestures"
+export CHAT_ACTIONS_QA="$out/chat-actions" KEYS_QA="$out/keys" SKILLS_QA="$out/skills"
+
+run_case() {
+  local label=$1
+  shift
+  echo "::group::$label"
+  timeout 240 "$@" 2>&1 | tee "$out/logs/$label.txt"
+  echo "::endgroup::"
+}
+
+run_case protocol node tests/protocol.cjs
+run_case core node tests/core/test.cjs
+run_case widget node tests/pages/widget025.cjs
+run_case plugin node tests/host-plugin.cjs
+run_case plugin-ui node tests/host-plugin-ui.cjs
+run_case openssh bash tests/test.sh
+run_case keyfeed bash tests/keyfeed/run.sh
+for test in session target; do
+  run_case "$test" node "tests/functional/$test.cjs"
+done
+run_case chat node tests/chat/test.cjs
+for test in input fast-commit ime keys023 terminal024 pending gestures resume chat-actions chat025 skills025 reports; do
+  run_case "$test" node "tests/pages/$test.cjs"
+done
+run_case settings node tests/pages/settings024.cjs "$out/settings"
+run_case usage node tests/pages/usage025.cjs "$out/usage"
+run_case pages node tests/pages/capture.cjs "$out/pages"

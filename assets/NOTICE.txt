@@ -1,0 +1,20 @@
+Heeler for Android 0.2.2 — independent Android adaptation, not an official release.
+
+Based on Heeler, ZingerLittleBee and contributors, Apache License 2.0
+https://github.com/ZingerLittleBee/Heeler/tree/f9e383386fcfe94de1288caad96f97a770f0655e
+Includes docs/images/logo.png, AgentMark SVGs and the pairing and usage test vectors.
+The UI, protocol clients and Android integrations were rewritten for this project.
+Additional reference for Ed25519 framing, JSch configuration and SSH tests
+https://github.com/xadcv/Heeler/tree/182bf44/android (Apache License 2.0).
+
+Included dependencies
+JSch (mwiede) 2.27.5, BSD-style license, with jBCrypt and JZlib notices
+Bouncy Castle bcprov-jdk18on 1.82, Bouncy Castle license
+ZXing core 3.5.3, Apache License 2.0
+xterm.js 6.0.0 and addon-fit 0.11.0, MIT
+Lucide Static 1.91.0, ISC and MIT. SVG paths extracted for local use.
+Gradle Wrapper 8.9, Apache License 2.0 (source archive only).
+Product names and marks remain the property of their respective owners.
+Herdr Core Agent classification adapted from plugin/helper/core/agent-rule.js, tested with herdr-core-agent-rule-v1.json from the same Heeler revision. Terminal palette data uses iTerm2-Color-Schemes (MIT, see assets/detail.js).
+
+Terminal fonts: JetBrains Mono and IBM Plex Mono, SIL Open Font License 1.1, bundled with original notices in assets and licenses.

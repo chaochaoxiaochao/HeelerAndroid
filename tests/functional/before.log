@@ -1,0 +1,27 @@
+Backend versions:
+tmux 3.5a
+herdr 0.9.5
+OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.7 9 Jun 2026
+f9e383386fcfe94de1288caad96f97a770f0655e
+PASS Heeler plugin bootstrap → Android decode → SSH forced command enroll & revoke
+PASS Newly enrolled device authenticates with pinned host and isolated home
+PASS SFTP binary round trip, private directory and path normalization
+PASS SFTP over 64 MiB rejected with partial-file cleanup
+PASS PTY window-change 80×24 → 90×28
+PASS SSH nonzero exit propagates stderr
+PASS Real Herdr session.snapshot through SSH streamlocal
+PASS Herdr malformed method rejected by server, later requests still usable
+PASS tmux create workspace + inventory + shell cwd with spaces
+PASS tmux PTY attach and input
+PASS tmux second terminal in existing workspace
+PASS tmux agent.start with isolated local echo fixture
+PASS tmux agent prompt/read including UTF-8 and apostrophe
+PASS tmux @heeler-status blocked transition
+PASS herdr create workspace + inventory + shell cwd with spaces
+PASS herdr PTY attach and input
+PASS herdr second terminal in existing workspace
+PASS herdr agent.start with isolated local echo fixture
+[{"agent":"codex","pane_id":"w2:p1","revision":0,"workspace_id":"w2","cwd":"<temporary-home>/work space","tab_id":"w2:t1","launch_pending":true,"agent_status":"unknown","name":"echo-fixture","focused":false,"state_change_seq":0,"foreground_cwd":"<temporary-home>/work space","terminal_id":"term_6626e187999263"}]
+FAIL herdr agent prompt/read including UTF-8 and apostrophe java.io.IOException: agent w2:p1 is not an active named agent
+PASS Both backend inventories merge
+19 passed, 1 failed

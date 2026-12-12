@@ -1,0 +1,36 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/usage_widget" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:background="@drawable/usage_panel"
+    android:orientation="vertical" android:paddingHorizontal="14dp" android:paddingVertical="10dp"
+    android:gravity="center_vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="horizontal">
+        <TextView android:id="@+id/usage_period" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="wrap_content" android:maxLines="1"
+            android:textColor="#24252B" android:textStyle="bold" android:textSize="13sp"
+            android:text="@string/usage_label" />
+        <TextView android:id="@+id/usage_time" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:maxLines="1"
+            android:textSize="11sp" android:textColor="#65656C" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="3dp" android:gravity="center_vertical" android:orientation="horizontal">
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:orientation="vertical">
+            <TextView android:id="@+id/usage_cost" android:layout_width="match_parent"
+                android:layout_height="36dp" android:textSize="26sp" android:gravity="center_vertical"
+                android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp"
+                android:autoSizeMaxTextSize="28sp" android:autoSizeStepGranularity="1sp"
+                android:textColor="#121217" android:textStyle="bold" android:maxLines="1"/>
+            <TextView android:id="@+id/usage_tokens" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:textSize="12sp" android:maxLines="2"
+                android:textColor="#55555F" android:text="@string/usage_empty" />
+        </LinearLayout>
+        <ImageView android:id="@+id/usage_plot" android:layout_width="0dp"
+            android:layout_height="48dp" android:layout_weight=".86" android:scaleType="fitXY"
+            android:contentDescription="@string/usage_chart_label" android:visibility="gone" />
+    </LinearLayout>
+    <TextView android:id="@+id/usage_quota" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textSize="11sp"
+        android:maxLines="1" android:ellipsize="end" android:textColor="#56565F"/>
+</LinearLayout>

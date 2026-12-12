@@ -1,0 +1,60 @@
+/* Measurements are in logical pixels, inside the Android system insets. */
+main.home024 {padding:6px 16px 114px; scrollbar-width:none;}
+main.home024::-webkit-scrollbar {display:none}
+main.home024>.bar {height:44px;gap:6px}
+main.home024>.bar>.bubble {height:44px;gap:0;padding:0 1px; background:linear-gradient(155deg,#272729,#1d1d1f);
+  border:1px solid #ffffff1a;box-shadow:inset 0 1px 2px #ffffff0c,inset 0 -1px 2px #ffffff18}
+.home024>.bar>.bubble button:not(.words){width:64px;min-width:44px}
+.home024>.bar .bubble svg{height:26px;width:26px;stroke-width:2.7}
+.home024>.bar .bubble [aria-label="筛选主机"] svg{border-width:3px;padding:1px}
+.home024>.bar .sub {font-size:12px;color:#a1a1a7;min-height:44px}
+.home024>h1{font-size:34px;font-weight:800;line-height:42px;margin:13px 0 5px;letter-spacing:-1px}
+.home024 .machineHeader{height:54px;width:100%;display:flex;text-align:left;gap:9px;font-size:16px;margin-bottom:4px}
+.machineHeader>.machineIcon{position:relative;display:flex;margin-left:2px;color:#56565b}
+.machineHeader>.machineIcon svg{width:17px;height:17px;stroke-width:2.1}
+.machineHeader .machineIcon i{width:8px;height:8px;position:absolute;right:-4px;bottom:-4px;background:#248c45;border-radius:50%;box-shadow:0 0 0 2px #000}
+.machineHeader>svg,.home024.tab1 .group>svg {width:16px;height:16px;stroke-width:4;color:#79797e}
+.home024 #rows .row{gap:12px;min-height:65px;padding:8px 0}
+.home024 #rows .ring {width:34px;height:34px;padding:1px}
+.home024 #rows .mark {background:#191a1e;border-width:3px}
+.home024 #rows .mark i {width:18px;height:18px}
+.agentHead{display:flex;align-items:center;gap:6px}
+.agentHead b{font-size:18px;font-weight:700;flex:1;letter-spacing:-.35px}
+.agentHead .sub {font-size:13px;max-width:48%;font-weight:500}
+.home024 #rows small{font-size:14px;font-weight:500;margin-top:5px;line-height:18px}
+.home024 #rows .arrow {margin:0;color:#39393d}
+.home024 #rows .arrow svg{stroke-width:4;width:14px;height:14px}
+.home024.tab1 .machineHeader{margin-bottom:0}
+.home024.tab1 .group{color:#929298;margin:0;height:53px;padding-left:16px;font-size:16px}
+.home024.tab1 .card{margin:0 0 1px;border-radius:22px}
+.home024.tab1 .cell{font-size:17px;gap:12px;padding:12px 0;min-height:55px;font-weight:500}
+.home024.tab1 .cell.muted{gap:15px;padding-left:6px}
+.home024.tab1 .cell.muted svg{width:21px;height:21px;stroke-width:2.8}
+.home024.tab1 .cell>.grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.home024.tab1 .cell small{font-size:14px;text-overflow:ellipsis;overflow:hidden;margin-top:0}
+.home024.tab1 .paneRow+.cell {border-top:1px solid #ffffff0a}
+nav{width:calc(100% - 42px);bottom:22px;height:62px;border-radius:34px;padding:3px;
+  border:1px solid #ffffff25;box-shadow:inset 0 1px 2px #ffffff1a,inset 0 -1px 2px #ffffff16,0 4px 16px #0005;
+  background:linear-gradient(170deg,#333335a6,#262628cc);backdrop-filter:blur(24px) saturate(1.65)}
+nav button{font-weight:650;line-height:13px;font-size:10px;gap:2px}
+nav button svg{width:26px;height:26px;stroke-width:2.25}
+nav .selected{background:#000b;color:#009cff}
+@media(max-width:355px){nav{width:calc(100% - 28px)}.home024>.bar>.bubble button:not(.words){width:49px}
+main.home024{padding-inline:13px}.agentHead b{font-size:16px}.agentHead .sub{font-size:12px}}
+@media(max-height:490px){nav{bottom:7px;height:53px}.home024>h1{margin-top:4px}nav button svg{width:21px;height:21px}}
+@media(min-width:356px){
+ .home024.tab0>.bar>.bubble button:not(.words){width:59px}
+ .home024.tab1>.bar>.bubble button:not(.words){width:58px}
+ .home024.tab4>.bar>.bubble button:not(.words){width:54px}
+}
+.home024.tab0 .machineHeader {height:50px;margin-bottom:2px}
+.home024 #rows .row{min-height:64.5px}
+.home024 #rows .ring {margin-left:0.6px}
+.home024 #rows .agentHead b{font-size:18.5px;font-weight:750}
+.home024 #rows .ring[style*="#a8b7db"] {background:#37373b}
+.home024.tab1 #content .paneRow .cell{min-height:70px}
+.home024.tab1 .group b{font-size:17px}
+.home024>.bar .bubble button[aria-label="新建"] svg,
+.home024>.bar .bubble button[aria-label="新建终端"] svg,
+.home024>.bar .bubble button[aria-label="手动添加"] svg{stroke-width:3.4}
+.home024.tab5>h1{margin-bottom:8px}

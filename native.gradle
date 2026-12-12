@@ -1,0 +1,2 @@
+// Regenerate the bundled, dependency-free JNI libraries with cpp/build.sh.
+android.sourceSets.main.jniLibs.srcDirs = ['jniLibs']
