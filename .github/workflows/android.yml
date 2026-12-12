@@ -41,7 +41,16 @@ jobs:
 
       - name: Install SDK and host test tools
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          # The hosted image installs command-line tools outside PATH.
+          sdk_bin="$ANDROID_HOME/cmdline-tools/latest/bin"
+          if [[ ! -x "$sdk_bin/sdkmanager" ]]; then
+            manager="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+            sdk_bin="$(dirname "$manager")"
+          fi
+          echo "$sdk_bin" >> "$GITHUB_PATH"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$sdk_bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          fi
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends acl clang-18 lld-18 openssh-server tmux fonts-noto-cjk
           sudo install -d -m 0755 /run/sshd
