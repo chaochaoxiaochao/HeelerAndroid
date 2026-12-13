@@ -75,11 +75,28 @@
 .chat-view #screen.chat .me:first-child { margin-top: 0 }
 .chat-view #screen.chat .chat-answer { margin-right: 18px }
 .chat-view #screen.chat .chatSteps { border-bottom: 1px solid var(--line); }
-.chat-view #screen.chat .chatSteps summary {
+.chat-view #screen.chat :is(.chatSteps, .chatTools) > summary {
   font-size: .93em; min-height: 44px; padding: 12px 2px; cursor: pointer;
   color: var(--terminal-ink); opacity: .82;
 }
 .chat-view #screen.chat .chatSteps .chat-answer { margin-block: 12px 16px; }
+.chat-view #screen.chat :is(.chatSteps, .chatTool, .chatTools) + .chat-answer { margin-top: 14px }
+.chat-view #screen.chat .chatTool {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-right: 18px;
+  padding: 8px 2px;
+  font-size: .9em;
+  color: var(--terminal-ink);
+  opacity: .8;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.chat-view #screen.chat .chatTool svg { width: 15px; height: 15px; flex: none }
+.chat-view #screen.chat .chatTools .chatTool { padding-left: 16px; border-left: 1px solid var(--line) }
+.chat-view #screen.chat .chatTool.failed { color: #ff918a; opacity: 1 }
+.sLight .chat-view #screen.chat .chatTool.failed { color: #b72c28 }
 .chat-view #screen.chat .chat-answer > * + * { margin-top: 14px }
 .chat-view #screen.chat .chat-answer hr {
   margin: 9px 0;

@@ -293,14 +293,14 @@ async function pairOutcome(h, output, guard) {
   return requested;
 }
 
-// Import only the first two default rows, as the Swift console does. The
-// Android field editor has one set of toggles per host. Preserve Android-only
-// fields and explicitly name any unsupported snapshot features in the preview.
+// AgentRowLayout.Lenient bounds all rows before the console selects its first
+// two. AgentCardView draws status in the ring and only applies dim to text.
 const sidebarFields = new Map([
-  ["workspace", "group"],
-  ["agent", "kind"],
-  ["state_text", "status"],
+  ["workspace", "group"], ["agent", "kind"], ["tab", "tab"], ["pane", "pane"],
+  ["terminal_title", "terminal_title"], ["terminal_title_stripped", "terminal_title_stripped"],
+  ["backend", "backend"], ["directory", "cwd"], ["path", "path"], ["status", "status"],
 ]);
+const sidebarField = token => sidebarFields.get(token) ?? token;
 function pluginSidebar(raw) {
   let data;
   try {
@@ -310,33 +310,48 @@ function pluginSidebar(raw) {
   if (data.diagnostics != null && (!Array.isArray(data.diagnostics) || data.diagnostics.length))
     throw Error("插件未能读取 Herdr 配置。请先在电脑上检查 config.toml。");
   const agents = data.sidebar?.agents,
-    rows = agents?.rows,
-    byAgent = agents?.rows_by_agent ?? {};
-  const fields = new Set(),
-    skipped = new Set();
+    byAgent = agents?.rows_by_agent ?? {},
+    rowGap = agents?.row_gap ?? 0;
+  const skipped = new Set();
   const invalid = () => {
     throw Error("插件的侧栏字段格式无效");
   };
-  if (!Array.isArray(rows) || rows.length > 16 || typeof byAgent !== "object" || Array.isArray(byAgent))
-    invalid();
-  rows.forEach((row, i) => {
-    if (!Array.isArray(row) || row.length > 16) invalid();
-    for (const item of row) {
-      const token = item?.token;
-      if (
-        typeof token !== "string" ||
-        !/^(?:state_icon|state_text|machine|workspace|tab|pane|agent|terminal_title(?:_stripped)?|\$[A-Za-z0-9_-]{1,32})$/.test(
-          token,
-        )
-      )
-        invalid();
-      if (i >= 2) continue;
-      if (sidebarFields.has(token)) fields.add(sidebarFields.get(token));
-      else if (!["state_icon", "terminal_title", "terminal_title_stripped"].includes(token))
-        skipped.add(token);
-    }
-  });
-  return { fields: [...fields], skipped: [...skipped], overrides: Object.keys(byAgent).length };
+  if (!Number.isInteger(rowGap) || rowGap < 0 || rowGap > 65535 ||
+      !["spaces", "workspaces", "priority"].includes(data.agent_panel_sort ?? "spaces") ||
+      typeof byAgent !== "object" || Array.isArray(byAgent)) invalid();
+  function decodeRows(rows, importing) {
+    if (!Array.isArray(rows) || rows.length > 16) invalid();
+    const result = [[], []];
+    rows.forEach((row, i) => {
+      if (!Array.isArray(row) || row.length > 16) invalid();
+      for (const item of row) {
+        const token = item?.token;
+        if (typeof token !== "string" ||
+            (item.fg != null && typeof item.fg !== "string") ||
+            (item.dim != null && typeof item.dim !== "boolean") ||
+            (item.bold != null && typeof item.bold !== "boolean")) invalid();
+        if (!importing || i >= 2 || token === "state_icon" || token === "state_text") continue;
+        const label = token.startsWith("label:") && token.slice(6).trim() &&
+          !/[=\p{Cc}\p{Cf}]/u.test(token) && new TextEncoder().encode(token.slice(6)).length <= 64;
+        if (!sidebarFields.has(token) && !/^\$[A-Za-z0-9_-]{1,32}$/.test(token) && !label) {
+          skipped.add(token.slice(0, 64));
+          continue;
+        }
+        const field = { token };
+        if (/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(item.fg)) field.fg = item.fg;
+        if (item.bold != null) field.bold = item.bold;
+        if (item.dim != null) field.dim = item.dim;
+        result[i].push(field);
+      }
+    });
+    return result;
+  }
+  for (const rows of Object.values(byAgent)) decodeRows(rows, false);
+  if (agents?.trailing != null) decodeRows(agents.trailing, false);
+  // Missing rows must not clear the user's choices during a manual import.
+  const rows = decodeRows(agents?.rows, true);
+  const fields = [...new Set(rows.flat().map(item => sidebarField(item.token)))];
+  return { fields, rows, rowGap, skipped: [...skipped], overrides: Object.keys(byAgent).length };
 }
 async function readPluginFields(h) {
   const endpoint = pluginEndpoint(h);
@@ -361,43 +376,40 @@ async function readPluginFields(h) {
   return pluginSidebar(raw);
 }
 async function syncPluginFields(h, onDone) {
-  const endpoint = pluginEndpoint(h);
+  const endpoint = pluginEndpoint(h), key = fieldKey(h);
+  const before = localStorage.getItem(key), current = agentLayout(h);
+  const check = () => {
+    guardPluginHost(h, endpoint);
+    if (localStorage.getItem(key) !== before) throw Error("字段已改变，请重新同步");
+  };
   sheet("从插件同步", "<p>正在读取 " + esc(h.name) + " 的侧栏字段…</p>");
   const panel = $(".sheet");
   try {
-    const { fields, skipped, overrides } = await readPluginFields(h);
+    const { rows, rowGap, skipped, overrides } = await readPluginFields(h);
     if (!panel.isConnected) return;
-    const current = agentFields(h),
-      key = fieldKey(h);
-    const next = Object.keys(agentFieldLabels).filter((k) =>
-      [...sidebarFields.values()].includes(k) ? fields.includes(k) : current.includes(k),
-    );
-    const describe = (title, values) =>
-      '<div class="cell"><span class="grow">' +
-      title +
-      "<small>" +
-      esc(["名称", ...values.map((k) => agentFieldLabels[k])].join(" · ")) +
-      "</small></span></div>";
-    const before = JSON.stringify(current);
+    check();
+    const local = current.defaults ? ["host", "diff"] : current.local;
+    const next = { v: 1, local, rows, rowGap, hidden: [] };
+    const describe = (title, layout) =>
+      '<div class="cell"><span class="grow">' + title +
+      '<small class="sidebarDescription">' + esc(describeAgentRows(layout)) + "</small></span></div>";
+    const sample = h.items?.find(p => p.agent && p.backend === "herdr");
     sheet(
       "从插件同步",
-      "<h3>" +
-        esc(h.name) +
-        "</h3>" +
+      "<h3>" + esc(h.name) + "</h3>" +
         card(describe("当前字段", current) + describe("同步后", next)) +
-        "<p>从 Herdr 默认布局的前两行同步工作区、Agent 类型和状态。其他字段保留。仅更改本机显示。</p>" +
-        '<p class="muted">不导入样式、排序' +
+        (sample ? '<div class="sidebarSample card">' + mark(sample) + sidebarText(sample, next) + "</div>" : "") +
+        "<p>导入默认布局的前两行、弱化效果和条目间距。保留右侧和本机设置的补充字段。状态由图标外圈表示。</p>" +
+        '<p class="muted">不应用插件配色、粗体、排序' +
         (overrides ? "、各 Agent 的独立布局" : "") +
-        (skipped.length ? "、" + esc(skipped.join("、")) : "") +
-        "。</p>" +
-        (before === JSON.stringify(next)
+        (skipped.length ? "、" + esc(skipped.join("、")) : "") + "。</p>" +
+        (JSON.stringify(current) === JSON.stringify(next)
           ? "<p>字段已一致。</p>"
           : btn(
               "应用到此主机",
               () => {
-                guardPluginHost(h, endpoint);
-                if (JSON.stringify(agentFields(h)) !== before) throw Error("字段已改变，请重新同步");
-                localStorage[key] = JSON.stringify(next);
+                check();
+                localStorage.setItem(key, JSON.stringify(next));
                 dismiss();
                 toast("已同步列表字段");
                 onDone?.();

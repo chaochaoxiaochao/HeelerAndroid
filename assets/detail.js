@@ -9,6 +9,14 @@ let terminal,
   more = false,
   scrollTop = 0;
 const drafts = new Map();
+const draftSelections = new Map();
+function rememberDraftSelection(p) {
+  const editor = $("#draft");
+  if (!editor?.value || !p) return;
+  const id = targetID(p);
+  if (drafts.get(id) === editor.value)
+    draftSelections.set(id, [editor.selectionStart, editor.selectionEnd, editor.selectionDirection]);
+}
 // Track only whether this phone has typed a potentially unfinished line.
 // Never store the actual PTY keystrokes or assume a remote editor is empty.
 const pendingDirect = new Map();
@@ -342,6 +350,7 @@ function snippets(insert) {
   );
 }
 function stopDetail() {
+  rememberDraftSelection(current);
   clearRepeat();
   clearInterval(poller);
   watch?.disconnect();
@@ -355,6 +364,7 @@ function stopDetail() {
   resetModifiers();
 }
 function leave() {
+  if (afterDirectCommit(leave)) return;
   stopDetail();
   dismiss();
   render();
@@ -515,6 +525,7 @@ function scrollTerm(direction) {
   terminal.scrollPages(direction);
 }
 function menu(p) {
+  if (afterDirectCommit(() => menu(p))) return;
   sheet(
     p.name,
     card(
@@ -561,7 +572,9 @@ function menu(p) {
 }
 function append(text) {
   let d = $("#draft");
-  if (!d) return;
+  // A cancelled recognizer returns an empty string. Replacing the current
+  // selection with it would be indistinguishable from pressing Delete.
+  if (!d || !text) return;
   d.setRangeText(text, d.selectionStart, d.selectionEnd, "end");
   d.oninput();
   d.focus();
@@ -606,10 +619,10 @@ function composer(p) {
       ib(
         "mic",
         async () => {
-          if (!await voiceConsent() || current !== p) return;
+          if (!await voiceConsent() || current !== p || !d.isConnected) return;
           if (!window.Android) return toast("需要 Android 语音服务");
           let text = await call("speech");
-          if (current === p) append(text);
+          if (current === p && d.isConnected) append(text);
         },
         "语音",
         "round",
@@ -639,6 +652,8 @@ function composer(p) {
     d.oninput();
   });
   d.value = drafts.get(targetID(p)) || "";
+  const selection = draftSelections.get(targetID(p));
+  if (selection && d.value) d.setSelectionRange(...selection);
   d.oninput();
   d.onkeydown = (e) => {
     if (!d.isConnected || current !== p || overlay.childElementCount) return;
@@ -939,7 +954,7 @@ function closePane(p, listTarget = null) {
       }
       p.host.items = p.host.items.filter((x) => targetID(x) !== targetID(p));
       if (isPinned(p)) setPin(p, false);
-      drafts.delete(targetID(p));
+      saveDraft(p, "");
       uncertainDrafts.delete(targetID(p));
       pendingDirect.delete(targetID(p));
       terminalDrafts.delete(targetID(p));
@@ -1156,29 +1171,62 @@ function formatChat(text) {
 const chatSources = new WeakMap();
 const foldFinishedTurns = () => localStorage.foldFinishedTurns !== "0";
 const expandedSteps = new WeakSet();
+const expandedTools = new WeakSet();
+function rememberChatGroup(el, group) {
+  const first = chatSources.get(el)?.rows[Number(group.dataset.step)];
+  if (!first) return;
+  const expanded = group.matches(".chatTools") ? expandedTools : expandedSteps;
+  if (group.open) expanded.add(first);
+  else expanded.delete(first);
+}
 let chatRender = 0;
 function chatRows(el, rows, finished = false) {
+  // A poll can replace the DOM between a tap and the queued toggle event.
+  for (const group of el.querySelectorAll("details[data-step]")) rememberChatGroup(el, group);
   const token = ++chatRender;
   chatSources.set(el, { token, rows, target: targetID(current), cwd: current.cwd });
-  const messages = rows.map(({ role, text }, i) =>
-    '<div data-message="' + i + '" class="' + (role === "user" ? "me" : "chat-answer") + '">' +
-    (role === "user" ? esc(text) : formatChat(text)) + "</div>",
-  );
-  // Fold only an unbroken run of assistant replies with a visible prompt
-  // and a confirmed end. Page fragments and the final answer stay visible.
-  if (foldFinishedTurns()) {
-    for (let i = 0; i < rows.length; i++) {
-      if (rows[i].role !== "user") continue;
-      const start = i + 1;
-      let next = start;
-      while (rows[next]?.role === "assistant") next++;
-      const count = next - start - 1;
-      if (count < 1 || (next === rows.length && !finished)) continue;
-      const open = expandedSteps.has(rows[start]) ? " open" : "";
-      messages[start] = '<details class="chatSteps" data-step="' + start + '"' + open +
-        '><summary>' + count + " 条中间回复</summary>" + messages[start];
-      messages[next - 2] += "</details>";
+  const messages = rows.map(({ role, text, status }, i) => {
+    const row = '<div data-message="' + i + '" class="';
+    if (role === "tool") return row + 'chatTool' + (status === "失败" ? " failed" : "") + '">' +
+      icon("wrench") + "<span>" + esc(text) + "</span></div>";
+    return row + (role === "user" ? "me" : "chat-answer") + '">' +
+      (role === "user" ? esc(text) : formatChat(text)) + "</div>";
+  });
+  function group(start, end, tools, title) {
+    const open = (tools ? expandedTools : expandedSteps).has(rows[start]) ? " open" : "";
+    messages[start] = '<details class="' + (tools ? "chatTools" : "chatSteps") +
+      '" data-step="' + start + '"' + open + '><summary>' + title + "</summary>" + messages[start];
+    messages[end - 1] += "</details>";
+  }
+  // Tool disclosures are independent of the turn. Keep the newest call
+  // out of a live group until the next call, reply, or end arrives.
+  for (let i = 0; i < rows.length;) {
+    if (rows[i].role !== "tool") { i++; continue; }
+    const start = i;
+    while (rows[i]?.role === "tool") i++;
+    const live = i === rows.length && !finished && !rows[i - 1].ending;
+    const end = live ? i - 1 : i;
+    if (end - start >= 2) {
+      const failed = rows.slice(start, end).filter(r => r.status === "失败").length;
+      group(start, end, true, (end - start) + " 次工具调用" + (failed ? " · " + failed + " 次失败" : ""));
     }
+  }
+  // A partial page, interrupted turn, or tool-only tail has no confirmed
+  // final answer. For explicit phases, keep every block of the final answer.
+  if (foldFinishedTurns()) for (let i = 0; i < rows.length; i++) {
+    if (rows[i].role !== "user") continue;
+    const start = i + 1;
+    let next = start;
+    while (next < rows.length && rows[next].role !== "user") next++;
+    const last = rows[next - 1];
+    if (last.role !== "assistant" || last.phase === "commentary" || last.ending === "failed" ||
+        (next === rows.length && !finished && last.ending !== "done")) continue;
+    let answer = next - 1;
+    const tools = rows.slice(start, next).some(r => r.role === "tool");
+    while (answer > start && rows[answer - 1].role === "assistant" &&
+        (rows[answer - 1].phase === "final_answer" || (tools && !rows[answer - 1].phase && !last.phase))) answer--;
+    if (answer > start)
+      group(start, answer, false, (answer - start) + (tools ? " 个中间步骤" : " 条中间回复"));
   }
   return messages.join("");
 }
@@ -1312,11 +1360,8 @@ function loadChat(p) {
   const sync = chatNavigation(el, pages);
   el.addEventListener("toggle", (event) => {
     const group = event.target;
-    if (!group.matches("details.chatSteps") || !el.contains(group)) return;
-    const first = chatSources.get(el)?.rows[Number(group.dataset.step)];
-    if (!first) return;
-    if (group.open) expandedSteps.add(first);
-    else expandedSteps.delete(first);
+    if (!group.matches("details.chatSteps, details.chatTools") || !el.contains(group)) return;
+    rememberChatGroup(el, group);
     sync();
   }, true);
   let statusKey;
@@ -1343,7 +1388,11 @@ function loadChat(p) {
     if (!rows || !live()) return;
     const previous = chatSources.get(el)?.rows || [];
     const index = direction < 0 ? 0 : previous.length - 1;
-    const anchor = direction && el.querySelector('[data-message="' + index + '"]');
+    function anchorFor(index) {
+      const row = el.querySelector('[data-message="' + index + '"]');
+      return row?.closest(".chatSteps:not([open])") || row?.closest(".chatTools:not([open])") || row;
+    }
+    const anchor = direction && anchorFor(index);
     const y = anchor && anchor.getBoundingClientRect().top;
     first = from;
     end = to;
@@ -1362,7 +1411,7 @@ function loadChat(p) {
       // Keep the same message at the same screen coordinate, even if an
       // opposite page was removed or a button disappeared at the beginning.
       const next = visible.indexOf(previous[index]);
-      const replacement = el.querySelector('[data-message="' + next + '"]');
+      const replacement = anchorFor(next);
       if (replacement) el.scrollTop += replacement.getBoundingClientRect().top - y;
     }
     sync();
@@ -1475,6 +1524,7 @@ async function deliverDraft(p, text, write, rawInput = false) {
 }
 function saveDraft(p, text) {
   const key = targetID(p);
+  if (!text || drafts.get(key) !== text) draftSelections.delete(key);
   if (text) drafts.set(key, text);
   else {
     drafts.delete(key);
@@ -1631,6 +1681,7 @@ function hideInput() {
 function setDirect(p, enabled, focus = true) {
   if (current !== p || mode !== "terminal") return;
   if (afterDirectCommit(() => setDirect(p, enabled, focus))) return;
+  if (enabled) rememberDraftSelection(p);
   directMode = enabled || !p.agent;
   if (p.agent) agentPreference("inputMode", directMode ? "direct" : "composer");
   more = false;
@@ -1710,6 +1761,7 @@ function copySelection() {
   });
 }
 function moreActions(p) {
+  if (afterDirectCommit(() => moreActions(p))) return;
   sheet(
     "终端",
     card(

@@ -35,7 +35,7 @@ adb shell am instrument -w -r -e ime "${TEST_IME:-0}" -e pages "${TEST_PAGES:-0}
 # Export only this run's captured states, never a stale failure from an earlier test.
 while IFS= read -r file; do
   case "$file" in
-    [01]*.png)
+    [0-9][0-9]*.png)
       name=${file%-window.png}
       name=${name%.png}
       grep -Fq "PASS $name" "$out/instrumentation.log" || continue
@@ -52,12 +52,13 @@ if [[ "${TEST_DIRECT:-0}" = 1 ]]; then
   for name in 01-default 02-direct-ime 03-composer-ime 04-draft 04b-confirm 05-draft-down \
     01-agents 02-agent 04-keyboard 05-draft 06-text 07-dismiss 08-chat 09-return \
     10-terminals 11-usage 12-hosts 13-settings 14-appearance 15-fields \
-    03-direct 16-keypad 17-snippets 18-skills 19-host-detail; do
+    03-direct 16-keypad 17-snippets 18-skills 19-host-detail 21-hosts 22-single; do
     test -s "$out/$name.png" || { echo "Missing screenshot $name" >&2; exit 1; }
   done
   if [[ "${TEST_APPEARANCE:-0}" = 1 ]]; then
     grep -q 'PASS Live Android theme switch' "$out/instrumentation.log"
     test -s "$out/09b-light.png"
+    test -s "$out/20-custom.png"
   fi
   exit 0
 fi

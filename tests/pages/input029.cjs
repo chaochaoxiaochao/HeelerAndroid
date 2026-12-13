@@ -174,6 +174,18 @@ const assets = path.resolve(__dirname, "../../assets");
     }
     console.log("PASS same-turn keyboard and composer transitions retain only committed IME text");
 
+    for (const action of ["menu", "moreActions", "leave"]) {
+      await open();
+      await compose();
+      await p.evaluate(action => {
+        document.activeElement.addEventListener("compositionend", () => window[action](current), {once:true});
+      }, action);
+      await type("你好");
+      await p.waitForFunction(action => action === "leave" ? !current : overlay.childElementCount, action);
+      assert.deepEqual(await writes(), ["你好"], action);
+    }
+    console.log("PASS menu, key options and leaving an Agent preserve the last committed word");
+
     await open();
     await compose();
     await type("你好\n再见");

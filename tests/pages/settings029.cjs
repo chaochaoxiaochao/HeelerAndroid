@@ -180,9 +180,12 @@ if (out) fs.mkdirSync(out, { recursive: true });
     await nav("用量");
     const cost = () => p.locator(".metric").innerText();
     const header = () => p.locator("main .bar .words").innerText();
-    assert.equal(await cost(), "$11.00");
+    assert.equal(await header(), "所有主机");
+    await p.waitForFunction(() => document.querySelector(".metric")?.innerText === "$33.00");
+    assert.deepEqual(await p.evaluate(() => widgets), []);
     await p.locator("main .bar .words").tap();
     await tap("Host A", "#overlay");
+    assert.equal(await cost(), "$11.00");
     // Dropping the connection and switching range can race the inventory tick.
     await p.locator('main button[aria-label="7 天"]').evaluate((el) => {
       el.addEventListener(
@@ -197,7 +200,7 @@ if (out) fs.mkdirSync(out, { recursive: true });
     assert.equal(await header(), "Host A");
     assert.match(await p.locator("#content").innerText(), /Host A 已离线/);
     assert.equal(await p.locator(".metric").count(), 0);
-    assert.deepEqual(await p.evaluate(() => reads), ["A"]);
+    assert.deepEqual(await p.evaluate(() => reads), ["A", "B"]);
     assert.ok(await p.evaluate(() => widgets.length > 0 && widgets.every(([id]) => id === "A")));
     await shot("04-offline-A");
     await tap("选择其他主机");

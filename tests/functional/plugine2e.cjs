@@ -187,11 +187,52 @@ async function run() {
       : "Disabled local plug-in is protected from replacement and cannot serve usage",
   );
   const enable = ctx.pluginActions(disabled).find((action) => action.enable);
+  // Register only the legacy ID and a harmless event handler in this private server.
+  const oldID = "herdr-mobile.pairing";
+  const oldRoot = home + "/legacy";
+  fs.mkdirSync(oldRoot);
+  const oldManifest = `id = "${oldID}"
+name = "Legacy pairing fixture"
+version = "0.3.0"
+min_herdr_version = "0.7.5"
+description = "Offline legacy registration test"
+platforms = ["linux"]
+[[events]]
+on = "pane.agent_status_changed"
+command = ["/bin/true"]
+`;
+  fs.writeFileSync(oldRoot + "/herdr-plugin.toml", oldManifest);
+  await exec(h, "herdr plugin link " + oldRoot);
+  const conflict = await ctx.inspectPlugin(h);
+  assert.equal(conflict.legacy.plugin_id, oldID);
+  assert.equal(ctx.pluginActions(conflict).length, 0);
+  await assert.rejects(ctx.runPluginAction(h, endpoint(h), enable), /状态已改变/);
+  assert.equal((await ctx.inspectPlugin(h)).found.enabled, false);
+  pass("An active legacy hook blocks Android enable, including an action prepared before the link");
+  await rpc(h, "plugin.disable", { plugin_id: oldID });
   await ctx.runPluginAction(h, endpoint(h), enable);
   const enabled = await ctx.inspectPlugin(h);
   assert.equal(enabled.found.enabled, true);
   assert.equal(enabled.found.events.length, 2);
   pass("Android plugin.enable RPC succeeds and plugin.list confirms full Heeler 0.13.0");
+  await rpc(h, "plugin.enable", { plugin_id: oldID });
+  const cleanup = ctx.pluginActions(await ctx.inspectPlugin(h)).find((action) => action.cleanup);
+  assert(cleanup);
+  // Turning off the replacement during confirmation must preserve the only active hook.
+  await rpc(h, "plugin.disable", { plugin_id: "heeler" });
+  await assert.rejects(ctx.runPluginAction(h, endpoint(h), cleanup), /状态已改变/);
+  const unchanged = await ctx.inspectPlugin(h);
+  assert.equal(unchanged.legacy.enabled, true);
+  assert.equal(unchanged.found.enabled, false);
+  await rpc(h, "plugin.enable", { plugin_id: "heeler" });
+  await ctx.runPluginAction(h, endpoint(h), cleanup);
+  await assert.rejects(ctx.runPluginAction(h, endpoint(h), cleanup), /状态已改变/);
+  const { plugins } = await rpc(h, "plugin.list");
+  assert.deepEqual(Array.from(plugins, (p) => p.plugin_id), ["heeler"]);
+  assert.equal(plugins[0].enabled, true);
+  assert.equal(plugins[0].plugin_root, enabled.found.plugin_root);
+  assert.equal(fs.readFileSync(oldRoot + "/herdr-plugin.toml", "utf8"), oldManifest);
+  pass("Android uninstalls only the legacy registration and preserves the linked source and active Heeler");
   const config = (await exec(h, "herdr plugin config-dir heeler")).trim();
   assert(config.startsWith(home + "/"));
   const logs = async () => (await rpc(h, "plugin.log.list", { plugin_id: "heeler", limit: 20 })).logs;
@@ -219,25 +260,29 @@ async function run() {
   );
   const sidebar = () => JSON.parse(fs.readFileSync(config + "/sidebar.json", "utf8"));
   assert.equal(sidebar().v, 1);
-  assert.equal(JSON.parse(fs.readFileSync(config + "/runtime.json", "utf8")).env.HOME, home);
+  const runtime = JSON.parse(fs.readFileSync(config + "/runtime.json", "utf8"));
+  assert.equal(runtime.env.HOME, home);
   pass("Herdr restart runs the official startup hook, recording an isolated runtime and sidebar v1");
   {
     const { fields } = await ctx.readPluginFields(h);
-    assert.deepEqual(Array.from(fields), ["group", "kind"]);
-    pass("Android reads default workspace and agent fields from the live plug-in sidebar");
+    assert.deepEqual(Array.from(fields), ["group", "tab", "kind"]);
+    pass("Android reads default workspace, tab and agent fields from the live plug-in sidebar");
   }
-  let refreshing = false;
-  const programs = await until(
-    "official usage worker",
-    async () => {
-      const rows = await ctx.usageReport(h);
-      refreshing ||= h.usageRefreshing;
-      return !h.usageRefreshing && rows;
-    },
-    12000,
-  );
-  assert.equal(h.usageSource, "Herdr TUI");
-  assert(refreshing, "Expected cold-cache refresh before the final report");
+  async function freshUsage() {
+    await ctx.usageReport(h);
+    assert.equal(h.usageRefreshing, true, "Expected a new scan before accepting the final report");
+    const programs = await until(
+      "official usage worker",
+      async () => {
+        const rows = await ctx.usageReport(h);
+        return !h.usageRefreshing && rows;
+      },
+      12000,
+    );
+    assert.equal(h.usageSource, "Herdr TUI");
+    return programs;
+  }
+  const programs = await freshUsage();
   for (const [name, count] of [
     ["claude", 137],
     ["codex", 284],
@@ -248,9 +293,39 @@ async function run() {
     assert(usage.totals.last30Days.estimatedCostUSD > 0);
   }
   pass("Official usage worker to Android validation over SSH with synthetic Claude 137 and Codex 284 tokens");
+  // Age just the cache timestamp, leaving the worker's records and checkpoint intact.
+  const { cacheDirectory } = await import(home + "/plugin/src/usage/cache.js");
+  const buckets = cacheDirectory(runtime) + "/buckets.json";
+  assert(fs.realpathSync(buckets).startsWith(home + "/"));
+  const expire = () => {
+    const snapshot = JSON.parse(fs.readFileSync(buckets, "utf8"));
+    snapshot.generatedAt = new Date(Date.now() - 120000).toISOString();
+    fs.writeFileSync(buckets, JSON.stringify(snapshot));
+  };
+  const sessions = home + "/.codex/sessions";
+  const mode = fs.statSync(sessions).mode & 0o777;
+  fs.chmodSync(sessions, 0);
+  try {
+    expire();
+    const partial = await freshUsage();
+    assert.deepEqual(Array.from(h.usageIncomplete), ["codex"]);
+    const failedUsage = partial.find((p) => p.program === "codex").tokenUsage;
+    assert.equal(failedUsage.state, "error");
+    assert.equal(failedUsage.totals, undefined);
+    assert.equal(partial.find((p) => p.program === "claude").tokenUsage.totals.last30Days.tokens.total, 137);
+  } finally {
+    fs.chmodSync(sessions, mode);
+  }
+  expire();
+  const recovered = await freshUsage();
+  assert.deepEqual(Array.from(h.usageIncomplete), []);
+  assert.equal(recovered.find((p) => p.program === "codex").tokenUsage.totals.last30Days.tokens.total, 284);
+  pass("Unreadable Codex transcripts flag partial usage without stale totals, then recover without double counting");
   fs.writeFileSync(
     home + "/.config/herdr/config.toml",
-    '[ui.sidebar.agents]\nrow_gap = 2\nrows = [["state_text", "workspace"]]\n',
+    '[ui.sidebar.agents]\nrow_gap = 2\n' +
+      'rows = [["state_text", "workspace"], [{token = "pane", dim = true}], ["agent"]]\n' +
+      '[ui.sidebar.agents.rows_by_agent]\ncodex = [["tab"]]\n',
   );
   fs.renameSync(home + "/echo-agent", home + "/bin/codex");
   const id = await ctx.createPane(h, "herdr", home, "codex", "local-echo");
@@ -282,8 +357,14 @@ async function run() {
   pass("Herdr pane.agent_status_changed invokes both official notify and activity hooks successfully");
   assert.equal(sidebar().sidebar.agents.row_gap, 2);
   const refreshed = await ctx.readPluginFields(h);
-  assert.deepEqual(Array.from(refreshed.fields), ["status", "group"]);
-  pass("Live hooks regenerate sidebar.json and Android imports the changed status and workspace fields");
+  assert.deepEqual(Array.from(refreshed.fields), ["group", "pane"]);
+  assert.deepEqual(structuredClone(refreshed.rows), [
+    [{ token: "workspace" }],
+    [{ token: "pane", dim: true }],
+  ]);
+  assert.equal(refreshed.rowGap, 2);
+  assert.equal(refreshed.overrides, 1);
+  pass("Live hooks regenerate sidebar.json and Android imports two styled rows without status or agent overrides");
   const message = await ctx.runPluginAction(h, endpoint(h), pair);
   assert.match(message, /查看配对窗口/);
   const actions = (await logs()).filter((row) => row.action_id === "pair");

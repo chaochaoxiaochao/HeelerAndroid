@@ -26,6 +26,45 @@ const assert = require("node:assert/strict");
     });
     await tap("设置");
     await tap("通知");
+    const toggle = name => p.locator('button[aria-label="' + name + '"]').getAttribute("aria-checked");
+    await p.evaluate(() => {
+      window.normalCall = Android.call;
+      window.notificationEnabled = false;
+      Android.notificationsAllowed = () => notificationEnabled;
+      Android.call = (n, op, body) => {
+        if (op === "permission") window.answer = value => reply(n, value);
+        else normalCall(n, op, body);
+      };
+    });
+    for (const key of ["运行时状态通知", "状态摘要"]) {
+      await tap(key);
+      assert.equal(await toggle(key), "false");
+      await p.evaluate(() => answer(false));
+      assert.equal(await toggle(key), "false");
+    }
+    // A system-level grant with a disabled channel still cannot post.
+    await tap("状态摘要");
+    await p.evaluate(() => answer(true));
+    assert.deepEqual(await p.evaluate(() => [localStorage.notify, localStorage.agentStatus, log]), [undefined,undefined,[]]);
+    await tap("运行时状态通知");
+    await p.evaluate(() => {notificationEnabled = true; answer(true)});
+    assert.equal(await toggle("运行时状态通知"), "true");
+    await p.evaluate(() => {
+      notificationEnabled = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(await toggle("运行时状态通知"), "false");
+    await tap("系统通知设置");
+    assert.deepEqual(await p.evaluate(() => log.splice(0)), [["notificationSettings",{}]]);
+    await p.evaluate(() => {
+      notificationEnabled = true;
+      Android.call = normalCall;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(await toggle("运行时状态通知"), "true");
+    await tap("运行时状态通知");
+    assert.equal(await p.evaluate(() => localStorage.notify), "0");
+    console.log("PASS delayed grants, denials and disabled channels never enable an unavailable notification");
     await tap("状态摘要");
     assert.deepEqual(await p.evaluate(() => log),[
       ["permission",{}],["agentStatus",{hosts:0,blocked:0,running:0,done:0}],

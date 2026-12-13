@@ -1,7 +1,12 @@
 "use strict";
-// Keep the displayed host selected across connection loss. Only a new selection
-// may replace its report with another online machine's data.
-const usageHost = () => hosts.find((h) => h.id === usageID) || hosts.find((h) => h.online);
+// An empty selection means All Hosts. A disconnected selection is still a
+// selection. Each host has one report, even when it has several backends.
+const usageHost = () => hosts.find((h) => h.id === usageID);
+function usageHosts() {
+  const unique = new Map();
+  for (const h of hosts) if (!unique.has(h.id)) unique.set(h.id, h);
+  return [...unique.values()];
+}
 const usageToday = () => {
   const now = new Date();
   return dayString(new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())));
@@ -12,38 +17,55 @@ function usageExpired(h) {
   return !Number.isFinite(age) || age < 0 || age >= 60000 ||
     h.reportDay !== usageToday() || h.reportZone !== usageZone();
 }
+function usageChanged(scope) {
+  if (scope.selected !== usageHost()) return true;
+  const targets = scope.selected ? [scope.selected] : usageHosts();
+  return targets.length !== scope.targets.length ||
+    targets.some((h, i) => h !== scope.targets[i] || !!h.online !== scope.online[i]);
+}
+function usageDue(h) {
+  return h.online && (!h.report || (!demo && (usageExpired(h) ||
+    (h.usageRefreshing && Date.now() - h.reportReadAt >= 3000))));
+}
 function refreshUsage() {
-  const el = $("#content"), h = usageHost();
-  if (el.usageMachine !== h || el.usageOnline !== !!h?.online) return render();
-  // The foreground inventory cycle also checks reports that are still being
-  // prepared. Keep the last reading visible and leave a selected day alone.
-  if (!h?.online || !h.report || el.usageRequest ||
-      overlay.childElementCount || el.querySelector(".clear-day:not([hidden])")) return;
-  if (usageExpired(h) || (h.usageRefreshing && Date.now() - h.reportReadAt >= 3000))
-    usage(true).catch(showError);
+  const el = $("#content"), scope = el.usageScope;
+  if (!scope || usageChanged(scope)) return render();
+  if (scope.pending.size || overlay.childElementCount || el.querySelector(".clear-day:not([hidden])")) return;
+  if (scope.targets.some(h => usageDue(h) && !usageWaiting(scope, h)))
+    usage().catch(showError);
+}
+function usageWaiting(scope, h) {
+  const failed = scope?.failed.get(h);
+  return failed && Date.now() - failed.at < 60000;
+}
+function selectUsage(h) {
+  usageID = h?.id || "";
+  go(3);
+}
+function usageHostTotal(host) {
+  const rows = host.report?.filter(p => p.tokenUsage?.state !== "error")
+    .map(p => p.tokenUsage?.totals?.last30Days).filter(Boolean);
+  if (rows?.length) return usageSum(rows);
+}
+function usageHostRow(h, subtitle, right, disabled) {
+  const body = '<span class="icon">' + icon(h ? "server" : "layers") +
+    '</span><span class="grow">' + esc(h?.name ?? "所有主机") +
+    (subtitle ? "<small>" + esc(subtitle) + "</small>" : "") + "</span>" + right;
+  if (disabled) return '<button disabled class="cell">' + body + '</button>';
+  return btn(body, () => selectUsage(h), "cell", h?.name ?? "所有主机");
 }
 function chooseUsage() {
-  let online = hosts.filter((h) => h.online);
+  const scope = $("#content").usageScope, selected = usageHost();
   sheet(
     "选择主机",
-    online.length
-      ? card(
-          online
-            .map((h) =>
-              cell(
-                "server",
-                h.name,
-                () => {
-                  usageID = h.id;
-                  dismiss();
-                  render();
-                },
-                usageHost() === h ? icon("check") : "",
-              ),
-            )
-            .join(""),
-        )
-      : "暂无已连接主机",
+    card(usageHostRow(null, "", !selected ? icon("check") : "") +
+      usageHosts().map(h => {
+        const reason = !h.online ? "已离线" : scope.failed.has(h) ? "读取失败" : "";
+        const total = usageHostTotal(h);
+        const detail = scope.pending.has(h) ? "正在读取…" :
+          total ? "30 天预估费用 " + money(total.estimatedCostUSD) : h.report ? "暂无用量" : "";
+        return usageHostRow(h, reason || detail, selected === h ? icon("check") : "", !!reason);
+      }).join("")),
   );
 }
 const dayString = (d) => d.toISOString().slice(0, 10);
@@ -60,8 +82,8 @@ function demoReport(host) {
           (j === 27 ? 1900 : j === 22 ? 760 : 0)),
     ),
   );
-  // The demo budget and totals match the 30-day example in the reference.
-  const scale = (host.id === "demo1" ? 4659.29 : 15466.07) / raw.flat().reduce((v, n) => v + n, 0);
+  // Two independent shares of the 30-day demo budget.
+  const scale = (host.id === "demo1" ? 4659.29 : 10806.78) / raw.flat().reduce((v, n) => v + n, 0);
   return programs.map((program, i) => {
     const sample = (cost, count, unpricedTokens) => ({
       estimatedCostUSD: cost,
@@ -110,7 +132,8 @@ function demoReport(host) {
       program,
       tokenUsage: { daily, totals },
       usageLimits: {
-        windows: [{ id: "Weekly", label: i === 2 ? "Gemini · 每周" : "每周", usedPercent: [30, 57, 36][i] }],
+        windows: [{ id: "Weekly", label: i === 2 ? "Gemini · 每周" : "每周",
+          usedPercent: (host.id === "demo1" ? [24, 16, 8] : [30, 57, 36])[i] }],
       },
     };
   });
@@ -128,9 +151,13 @@ function validateUsage(programs) {
       throw Error("插件返回的用量数值有误。");
   }
   if (!Array.isArray(programs)) throw Error("插件未返回用量。");
+  const names = new Set();
   for (const program of list(programs)) {
     if (typeof program.program !== "string") throw Error("程序名称有误。");
-    for (const window of list(program.usageLimits?.windows)) numbers(window.usedPercent);
+    if (names.has(reportName(program))) throw Error("插件返回了重复的程序。");
+    names.add(reportName(program));
+    for (const account of [program, ...list(program.accounts)])
+      for (const window of list(account.usageLimits?.windows)) numbers(window.usedPercent);
     const usage = program.tokenUsage;
     const daily = list(usage?.daily);
     const dates = new Set();
@@ -182,6 +209,40 @@ const reportValue = (d) =>
   Number(metric ? (d?.tokens?.total ?? d?.totalTokens ?? 0) : (d?.estimatedCostUSD ?? 0));
 const reportFormat = (d) => (metric ? tokens : money)(reportValue(d));
 const dateText = (day) => day.slice(5).split("-").map(Number).join("/");
+function usageSum(rows) {
+  const sum = { estimatedCostUSD: 0, tokens: { total: 0 }, unpricedTokens: 0 };
+  for (const row of rows) {
+    sum.estimatedCostUSD += row?.estimatedCostUSD ?? 0;
+    sum.tokens.total += row?.tokens?.total ?? 0;
+    sum.unpricedTokens += row?.unpricedTokens ?? 0;
+  }
+  return sum;
+}
+// Program totals already include their accounts. Group reports by program
+// and calendar date, retaining the host of each breakdown for drill-down.
+function usagePrograms(included, key) {
+  const grouped = new Map();
+  for (const host of included) {
+    for (const p of host.report) {
+      const usage = p.tokenUsage;
+      if (usage?.state === "error" || !usage?.totals) continue;
+      const name = reportName(p);
+      if (!grouped.has(name)) grouped.set(name, { totals: [], days: new Map() });
+      const { totals, days } = grouped.get(name);
+      if (usage.totals[key]) totals.push({ host, row: usage.totals[key] });
+      for (const row of usage.daily || []) {
+        if (!days.has(row.date)) days.set(row.date, []);
+        days.get(row.date).push({ host, row });
+      }
+    }
+  }
+  const combine = sources => ({ ...usageSum(sources.map(s => s.row)), sources });
+  return [...grouped].map(([program, { totals, days }]) => ({
+    program,
+    total: totals.length ? combine(totals) : null,
+    daily: [...days].map(([date, sources]) => ({ date, ...combine(sources) })),
+  }));
+}
 function reportBreakdown(programs, entries) {
   const rows = programs
     .map((p, i) =>
@@ -201,10 +262,16 @@ function reportBreakdown(programs, entries) {
     .join("");
   function grouped(property, title) {
     const merged = new Map();
-    for (const d of entries) {
-      for (const item of d?.[property] || []) {
-        const k = item.model || item.path;
-        merged.set(k, (merged.get(k) || 0) + reportValue(item));
+    const directory = property === "directories";
+    for (const [i, entry] of entries.entries()) {
+      for (const { host, row } of entry?.sources || []) {
+        for (const item of row[property] || []) {
+          const name = directory ? item.path : item.model;
+          const owner = directory ? host.name : reportName(programs[i]);
+          const k = JSON.stringify([directory ? host.id : owner, name]);
+          if (!merged.has(k)) merged.set(k, { name, owner, value: 0 });
+          merged.get(k).value += reportValue(item);
+        }
       }
     }
     if (!merged.size) return "";
@@ -213,14 +280,14 @@ function reportBreakdown(programs, entries) {
       title +
       "</h3>" +
       card(
-        [...merged]
-          .sort((a, b) => b[1] - a[1])
+        [...merged.values()]
+          .sort((a, b) => b.value - a.value)
           .map(
-            ([name, v]) =>
+            ({ name, owner, value }) =>
               '<div class="cell"><span class="grow">' +
               esc(name) +
-              "</span>" +
-              (metric ? tokens(v) : money(v)) +
+              "<small>" + esc(owner) + "</small></span>" +
+              (metric ? tokens(value) : money(value)) +
               "</div>",
           )
           .join(""),
@@ -229,15 +296,32 @@ function reportBreakdown(programs, entries) {
   }
   return card(rows) + grouped("models", "模型") + grouped("directories", "工作目录");
 }
-function usageLimits(programs) {
-  const limits = programs.flatMap((p, i) =>
-    (p.usageLimits?.windows || []).map((w) => ({
-      ...w,
-      i,
-      program: reportName(p),
-      expired: w.expired || Date.parse(w.resetsAt) <= Date.now(),
-    })),
-  );
+function usageLimits(included, showHost) {
+  const limits = [], active = [];
+  for (const host of included) {
+    for (const p of host.report) {
+      if (p.usageLimits?.state === "disabled") continue;
+      const accounts = p.accounts?.length > 1 ? p.accounts : [p];
+      for (const account of accounts) {
+        const reading = account.usageLimits ?? (account.isDefault ? p.usageLimits : null);
+        if (!reading || (reading.state && !["ok", "throttled"].includes(reading.state))) continue;
+        if (account !== p && account.state && account.state !== "ok") continue;
+        const accountName = account === p ? "" : account.name || (account.isDefault ? "默认" : account.id);
+        const program = reportName(p) + (accountName ? " · " + accountName : "");
+        let tightest;
+        for (const window of reading.windows || []) {
+          const w = {
+            ...window, host: host.name, p, program,
+            expired: window.expired || Date.parse(window.resetsAt) <= Date.now(),
+          };
+          limits.push(w);
+          if (!w.expired && w.usedPercent != null && (!tightest || w.usedPercent > tightest.usedPercent))
+            tightest = w;
+        }
+        if (tightest) active.push(tightest);
+      }
+    }
+  }
   if (!limits.length) return "";
   const label = (w) =>
     w.label ||
@@ -254,8 +338,9 @@ function usageLimits(programs) {
           .map(
             (w) =>
               '<div class="cell"><span class="grow">' +
-              reportDot(programs[w.i]) +
+              reportDot(w.p) +
               esc(w.program + " · " + label(w)) +
+              "<small>" + esc(w.host) + "</small>" +
               (w.resetsAt
                 ? "<small>重置时间 " + esc(new Date(w.resetsAt).toLocaleString()) + "</small>"
                 : "") +
@@ -267,12 +352,10 @@ function usageLimits(programs) {
       ),
     );
   }
-  const active = limits
-    .filter((w) => !w.expired && w.usedPercent != null)
-    .sort((a, b) => b.usedPercent - a.usedPercent);
+  active.sort((a, b) => b.usedPercent - a.usedPercent);
   const chips = active.map((w) => {
     const color =
-      w.usedPercent >= 90 ? "#ff453a" : w.usedPercent >= 70 ? "#ff9f0a" : reportColor(programs[w.i]);
+      w.usedPercent >= 90 ? "#ff453a" : w.usedPercent >= 70 ? "#ff9f0a" : reportColor(w.p);
     const progress = Math.min(100, w.usedPercent);
     const ring =
       '<svg viewBox="0 0 40 40" aria-hidden="true" class="limit-ring">' +
@@ -291,15 +374,15 @@ function usageLimits(programs) {
         '<span class="mark">' +
         pct(w) +
         '</span></span><span class="clip"><small>' +
-        reportDot(programs[w.i]) +
+        reportDot(w.p) +
         '<span class="clip">' +
-        esc(w.program) +
+        esc(showHost ? w.host : w.program) +
         "</span></small>" +
-        esc(label(w)) +
+        esc((showHost ? w.program + " · " : "") + label(w)) +
         "</span>",
       show,
       "limit",
-      w.program + " · " + label(w) + " " + pct(w),
+      w.host + " · " + w.program + " · " + label(w) + " " + pct(w),
     );
   });
   return (
@@ -529,99 +612,134 @@ function bindUsageChart(dates, info, open, selectDay) {
     if (index != null && info.has(dates[index])) open(dates[index]);
   };
 }
-async function usage(poll = false) {
-  const h = usageHost(),
-    el = $("#content");
-  if (el.usageMachine && el.usageMachine !== h) return render();
-  el.usageMachine = h;
-  el.usageOnline = !!h?.online;
-  if (h) usageID = h.id;
-  if (!h?.online) {
-    if (h) h.report = null;
-    return mount(
-      el,
-      empty(
-        "server",
-        h ? h.name + " 已离线" : "未连接主机",
-        h ? "重新连接此主机后即可查看用量。" : "连接装有 Heeler 插件的主机以查看用量。",
-        hosts.some((host) => host.online)
-          ? btn("选择其他主机", chooseUsage, "blue")
-          : btn("主机", () => go(4), "blue"),
-      ),
-    );
-  }
-  const refresh = () => {
-    h.report = null;
-    return usage();
-  };
-  if (!h.report || poll || (!demo && usageExpired(h))) {
-    const request = {}, day = usageToday(), zone = usageZone();
-    el.usageRequest = request;
-    if (!poll) mount(el, empty("chart-column", "正在获取用量…", h.name));
+async function usage(force = false) {
+  const el = $("#content"), selected = usageHost();
+  if (el.usageScope && usageChanged(el.usageScope)) return render();
+  if (!selected) usageID = "";
+  const targets = selected ? [selected] : usageHosts();
+  const pending = new Set(targets.filter(h => h.online && (force ||
+    (usageDue(h) && !usageWaiting(el.usageScope, h)))));
+  const failed = new Map(el.usageScope?.failed);
+  for (const h of pending) failed.delete(h);
+  const scope = { selected, targets, online: targets.map(h => !!h.online),
+    pending, failed };
+  el.usageScope = scope;
+  for (const h of targets) if (!h.online) h.report = null;
+  const current = () => el.isConnected && el.usageScope === scope;
+  const day = usageToday(), zone = usageZone();
+  if (!pending.size || !demo) renderUsage(el, scope);
+  // Keep ready hosts visible while another host is still reading. A late
+  // result must never replace a newer request, a different scope or a tab.
+  await Promise.all([...pending].map(async h => {
+    let report;
     try {
-      const report = validateUsage(demo ? demoReport(h) : await usageReport(h));
-      if (el.usageRequest !== request || !h.online || !hosts.includes(h)) return;
-      h.report = report;
+      report = validateUsage(demo ? demoReport(h) : await usageReport(h));
+    } catch (e) {
+      failed.set(h, { message: e.message, at: Date.now() });
+    }
+    if (!current()) return;
+    if (usageChanged(scope)) return render();
+    pending.delete(h);
+    h.report = report || null;
+    if (report) {
       h.reportReadAt = Date.now();
       h.reportDay = day;
       h.reportZone = zone;
-    } catch (e) {
-      if (el.isConnected && el.usageRequest === request && h === usageHost()) {
-        h.report = null;
-        mount(
-          el,
-          empty(
-            "chart-column",
-            "无法读取用量",
-            "请在主机详情检查插件或 Host Helper。" + e.message,
-            btn("重试", usage, "blue"),
-          ),
-        );
-      }
-      return;
-    } finally {
-      if (el.usageRequest === request) delete el.usageRequest;
     }
-    if (!el.isConnected || h !== usageHost()) return;
+    if (!demo || !pending.size) renderUsage(el, scope);
+  }));
+}
+function renderUsage(el, scope) {
+  const { selected, targets, failed, pending } = scope;
+  const multiple = targets.length > 1;
+  const refresh = () => usage(true);
+  if (!targets.some(h => h.online)) {
+    const host = selected || (targets.length === 1 ? targets[0] : null);
+    return mount(el, empty("server", host ? host.name + " 已离线" : "未连接主机",
+      host ? "重新连接此主机后即可查看用量。" : "连接装有 Heeler 插件的主机以查看用量。",
+      hosts.some(h => h.online) ? btn("选择其他主机", chooseUsage, "blue")
+        : btn("主机", () => go(4), "blue")));
   }
-  const programs = h.report;
-  const latest = programs.flatMap((p) => (p.tokenUsage?.daily || []).map((d) => d.date)).sort().pop();
-  const outdated = latest && latest !== usageToday();
-  const messages = [];
-  if (h.usageRefreshing) messages.push("正在刷新用量，当前数据可能不完整。");
-  if (h.usageIncomplete?.length)
-    messages.push("以下程序读取失败，未计入合计：" + h.usageIncomplete.join("、") + "。");
+  const ready = targets.filter(h => h.online && h.report);
+  const messages = [], excluded = new Map(), dates = new Map();
+  for (const h of ready) {
+    const last = h.report.flatMap(p => p.tokenUsage?.state === "error" ? [] :
+      (p.tokenUsage?.daily || []).map(d => d.date)).sort().pop();
+    if (last) dates.set(h, last);
+  }
+  const today = usageToday();
+  const latest = [...dates.values()].includes(today) ? today : [...dates.values()].sort().pop();
+  const outdated = latest && latest !== today;
+  for (const h of targets) {
+    const prefix = multiple ? h.name + " · " : "";
+    if (!h.online) excluded.set(h, "已离线");
+    else if (failed.has(h)) excluded.set(h, "读取失败 · " + failed.get(h).message);
+    else if (dates.has(h) && dates.get(h) !== latest)
+      excluded.set(h, "报告最后一天为 " + dates.get(h));
+    if (excluded.has(h)) {
+      const reason = multiple && failed.has(h) && ready.length ? "读取失败" : excluded.get(h);
+      messages.push(prefix + reason + "，未计入合计。");
+      continue;
+    }
+    if (pending.has(h)) messages.push(prefix + "正在读取用量…");
+    else if (h.usageRefreshing) messages.push(prefix + "正在刷新用量，当前数据可能不完整。");
+    if (h.usageIncomplete?.length)
+      messages.push(prefix + "以下程序读取失败，未计入合计：" + h.usageIncomplete.join("、") + "。");
+  }
+  if (!ready.length) {
+    if (pending.size)
+      return mount(el, empty("chart-column", "正在获取用量…", [...pending].map(h => h.name).join("、")));
+    return mount(el, empty("chart-column", "无法读取用量",
+      "请在主机详情检查插件或 Host Helper。" + messages.join(" "), btn("重试", refresh, "blue")));
+  }
+  const included = ready.filter(h => !excluded.has(h));
   if (outdated) messages.push("报告最后一天为 " + latest + "，请刷新后查看今天的用量。");
-  if (!messages.length && typeof updateUsageWidget === "function" && el.isConnected && h === usageHost())
-    updateUsageWidget(h, programs);
+  // Android has one single-host widget. Never publish a partial scope or
+  // whichever host happened to finish last as the user's chosen host.
+  if (!multiple && !messages.length && typeof updateUsageWidget === "function")
+    updateUsageWidget(included[0], included[0].report);
   const key = ["today", "last7Days", "last30Days"][usageRange];
+  const programs = usagePrograms(included, key);
+  const redraw = () => usageChanged(scope) ? render() : renderUsage(el, scope);
   const title = outdated
     ? [latest, "截至 " + latest + " 的 7 天", "截至 " + latest + " 的 30 天"][usageRange]
     : ["今天", "最近 7 天", "最近 30 天"][usageRange];
-  const entries = programs.map((p) => p.tokenUsage?.totals?.[key]);
+  const entries = programs.map(p => p.total);
   const controls =
     '<div class="flex usage-switch">' +
     segment(["预估费用", "Tokens"], metric, (i) => {
       metric = i;
-      usage();
+      redraw();
     }) +
     segment(["今天", "7 天", "30 天"], usageRange, (i) => {
       usageRange = i;
-      usage();
+      redraw();
     }) +
     "</div>" +
-    (messages.length ? '<p role="status" class="muted">' + esc(messages.join(" ")) + "</p>" : "");
-  const limits = usageLimits(programs);
+    (messages.length ? '<p role="status" class="muted usage-status">' + messages.map(esc).join("<br>") + "</p>" : "");
+  const limits = usageLimits(ready, multiple);
+  const hostTotals = included.map(usageHostTotal);
+  const total = reportValue(usageSum(hostTotals));
+  const hostList = !multiple ? "" : '<h3 class="flex"><span class="grow">主机</span>最近 30 天</h3>' +
+    card(targets.map(h => {
+      const reason = excluded.get(h);
+      if (reason) return usageHostRow(h, reason, "", true);
+      const row = hostTotals[included.indexOf(h)];
+      if (!row) return usageHostRow(h, pending.has(h) ? "正在读取…" : "暂无用量", arrow);
+      const share = total ? Math.round(reportValue(row) * 100 / total) + "% · " : "";
+      const other = metric ? money(row.estimatedCostUSD) : tokens(row.tokens.total) + " tokens";
+      return usageHostRow(h, share + other, reportFormat(row) + arrow);
+    }).join(""));
   if (!entries.some(Boolean))
     return mount(
       el,
       controls +
-        limits +
+        limits + hostList +
         empty("chart-column", "暂无用量", "插件未返回统计数据。", btn("刷新", refresh, "blue")),
     );
   const info = new Map();
   programs.forEach((p, i) => {
-    for (const item of p.tokenUsage?.daily || []) {
+    for (const item of p.daily) {
       if (!info.has(item.date)) info.set(item.date, { items: Array(programs.length).fill(null), value: 0 });
       const row = info.get(item.date);
       row.items[i] = item;
@@ -643,10 +761,8 @@ async function usage(poll = false) {
   }
   const summaryFor = (day) => {
     const rows = day ? info.get(day)?.items : entries;
-    const sum = (fn) => rows?.reduce((v, d) => v + Number(fn(d) || 0), 0);
-    const cost = sum((d) => d?.estimatedCostUSD),
-      count = sum((d) => d?.tokens?.total),
-      unpriced = sum((d) => d?.unpricedTokens);
+    const { estimatedCostUSD: cost, tokens: { total: count }, unpricedTokens: unpriced } = usageSum(rows || []);
+    const place = multiple ? included.length + " 台主机" : "此主机";
     return '<div class="sub">' +
     (metric ? "Token 用量" : "预估 API 费用") +
     " · " +
@@ -656,7 +772,7 @@ async function usage(poll = false) {
     (metric ? tokens(count) : money(cost)) +
     (metric ? '<span> tokens</span>' : '') +
     '</div><div class="sub">' +
-    (metric ? "此主机预估 API 费用 " + money(cost) : "此主机共使用 " + tokens(count) + " tokens") +
+    place + (metric ? "预估 API 费用 " + money(cost) : "共使用 " + tokens(count) + " tokens") +
     "</div>" +
     (!metric && unpriced ? '<small>包含未计价的 Tokens（' + tokens(unpriced) + "）</small>" : ""));
   };
@@ -668,6 +784,7 @@ async function usage(poll = false) {
       summary +
       limits +
       plots +
+      hostList +
       '<h3 class="flex"><span class="grow">' +
       title +
       "</span>" +

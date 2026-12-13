@@ -304,6 +304,7 @@ function resetMode() {
   resetTouches();
   collapsed.clear();
   drafts.clear();
+  draftSelections.clear();
   pendingDirect.clear();
   uncertainDrafts.clear();
   terminalDrafts.clear();
@@ -467,7 +468,7 @@ function render() {
           "刷新",
         ),
       ),
-    () => bubble(btn(esc(usageHost()?.name || "选择主机") + icon("chevron-down"), chooseUsage, "words")),
+    () => bubble(btn(esc(usageHost()?.name || "所有主机") + icon("chevron-down"), chooseUsage, "words")),
     () =>
       bubble(ib("scan-qr-code", pairSheet, "导入配对码") + ib("plus", () => addHost(), "手动添加")) +
       (settingsUnderHosts() ? ib("settings", settings, "设置", "round") : ""),
@@ -503,13 +504,73 @@ function render() {
   else if (tab === 5) mount($("#content"), settingsBody());
   else hostList();
 }
+// Project the same slots for the import preview and the list. Keep values
+// as text until the last step, including terminal titles and plugin tokens.
+function sidebarLines(p, layout) {
+  const values = p.sidebar || { workspace: p.group, agent: p.name, terminal_title_stripped: p.name };
+  function value(token) {
+    if (token.startsWith("$") || token.startsWith("label:")) {
+      const key = token.slice(token.startsWith("$") ? 1 : 6);
+      if (Object.prototype.hasOwnProperty.call(values.tokens || {}, key)) return values.tokens[key];
+      return;
+    }
+    switch (token) {
+      case "status": return agentStatusTitle(p.status);
+      case "backend": return p.backend === "herdr" ? "tui" : p.backend;
+      case "directory": return p.cwd?.split("/").filter(Boolean).pop();
+      case "path": return p.cwd;
+      case "kind": return p.kind === "pi" ? "π" : p.kind;
+      default: return values[token];
+    }
+  }
+  const localTokens = { group: "workspace", cwd: "directory" };
+  const extra = supplementalFields(layout).map(key => ({ token: localTokens[key] || key }));
+  const lines = [...layout.rows, extra].map(row => {
+    const items = row.filter(item => !layout.hidden.includes(sidebarField(item.token)))
+      .map(item => ({ ...item, text: value(item.token) }))
+      .filter(item => typeof item.text === "string" && item.text.trim());
+    const marked = markNames.has(p.kind) && items.some(item => item.token !== "agent");
+    return items.filter(item => !(marked && item.token === "agent" &&
+      item.text.trim().toLowerCase() === p.kind));
+  });
+  if (!lines.some(row => row.length)) lines[0].push({ text: values.agent || p.name || "Agent" });
+  return lines;
+}
+function sidebarText(p, layout, concise = false, grouped = false, lines = sidebarLines(p, layout)) {
+  const title = lines.findIndex(row => row.length);
+  const text = row => row.map(item => item.dim
+    ? '<span class="sidebarDim">' + esc(item.text) + "</span>"
+    : esc(item.text)).join(" · ");
+  const host = !grouped && layout.local.includes("host") ? esc(p.host.name) : "";
+  const delta = layout.local.includes("diff") ? diff(p) : "";
+  // If a configured second row has no values its totals move to the title.
+  const inline = concise || title > 0 || (layout.rows[1].length && !lines[1].length);
+  const meta = [host, inline && delta].filter(Boolean).join("　");
+  let result = '<span class="grow clip agentText"><span class="agentHead"><b class="clip">' +
+    text(lines[title]) + '</b>' + pinMark(p) + (meta ? '<span class="sub clip">' + meta + '</span>' : '') + '</span>';
+  if (!concise) lines.forEach((row, i) => {
+    const totals = i === 1 && !inline && delta;
+    if (i <= title || (!row.length && !totals)) return;
+    result += '<span class="agentDetail"><small class="clip">' + text(row) + '</small>' +
+      (totals ? '<span class="sub">' + totals + '</span>' : '') + '</span>';
+  });
+  return result + '</span>';
+}
 function agents() {
   let order = ["blocked", "running", "working", "done", "idle", "unknown"];
-  let rows = chosen().filter(
-    (p) =>
-      p.agent && (!statusFilter.size || statusFilter.has(normalStatus(p.status))) &&
-      [p.name, p.group, p.cwd, p.host.name, p.kind].join(" ").toLowerCase().includes(query.toLowerCase()),
-  );
+  const config = new Map(), lines = new Map();
+  let rows = chosen().filter(p => {
+    if (!p.agent || (statusFilter.size && !statusFilter.has(normalStatus(p.status)))) return false;
+    if (!config.has(p.host)) {
+      const layout = agentLayout(p.host);
+      config.set(p.host, layout.rows ? layout : new Set(layout.local));
+    }
+    const layout = config.get(p.host);
+    if (layout.rows) lines.set(p, sidebarLines(p, layout));
+    return !query || [p.name, p.group, p.cwd, p.host.name, p.kind,
+      ...(lines.get(p)?.flat().map(item => item.text) || [])]
+      .join(" ").toLowerCase().includes(query.toLowerCase());
+  });
   rows.sort(
     (a, b) =>
       pinOrder(a,b) ||
@@ -525,7 +586,6 @@ function agents() {
     byMachine.get(machine).push(p);
   }
   let html="";
-  const config=new Map();
   for (const [machine,items] of byMachine) {
     if (machine) {
       const id = "agents:"+machine.id;
@@ -534,9 +594,14 @@ function agents() {
     }
     for(const p of items) {
       const host=p.host;
-      if (!config.has(host)) config.set(host,new Set(agentFields(host)));
       const fields=config.get(host);
       visible.push(p);
+      if (fields.rows) {
+        const gap = Math.min(fields.rowGap, 3);
+        html += listButton(p, btn(mark(p) + sidebarText(p, fields, compact, grouped, lines.get(p)) + arrow,
+          () => openPane(p), "row sidebarGap" + gap));
+        continue;
+      }
       const dir=p.cwd?.split("/").filter(Boolean).pop();
       const work=[...new Set([fields.has("group") && p.group,fields.has("cwd") && dir].filter(Boolean))].join(" · ");
       const kind = p.kind==="pi" ? "π" : p.kind;

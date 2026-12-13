@@ -136,7 +136,7 @@ function settingsHome() {
         ),
     ) +
     settingGroup(
-      settingRow("版本", null, { symbol: "circle-help", value: "0.2.10" }) +
+      settingRow("版本", null, { symbol: "circle-help", value: "0.2.11" }) +
         settingRow("电脑端设置", setupGuide, { symbol: "book-open" }) +
         settingRow(
           "Heeler · GitHub",
@@ -165,16 +165,61 @@ const agentFieldLabels = {
   backend: "服务器",
 };
 const fieldKey = (h) => "agentFields." + h.id;
-function agentFields(h) {
+const sidebarLabels = {
+  ...agentFieldLabels, kind: "Agent 名称", pane: "窗格标题", tab: "标签页",
+  terminal_title: "终端标题", terminal_title_stripped: "精简终端标题", path: "目录路径",
+};
+const sidebarLabel = key => sidebarLabels[key] ?? key;
+const rowFieldKeys = layout =>
+  [...new Set(layout.rows.flat().map(({ token }) => sidebarField(token)))];
+function agentLayout(h) {
   try {
     const saved = JSON.parse(localStorage[fieldKey(h)] || "null");
-    if (Array.isArray(saved)) return Object.keys(agentFieldLabels).filter((key) => saved.includes(key));
+    const localFields = values => Object.keys(agentFieldLabels).filter(key => values.includes(key));
+    if (Array.isArray(saved)) return { local: localFields(saved) };
+    if (saved?.v === 1 && Array.isArray(saved.local) && Array.isArray(saved.hidden)) {
+      // Reuse the wire limits when restoring a saved layout. No remote text
+      // values are persisted, only field names, emphasis and spacing.
+      const { rows, rowGap, fields } = pluginSidebar(JSON.stringify({
+        v: 1, sidebar: { agents: { rows: saved.rows, row_gap: saved.rowGap } },
+      }));
+      return { v: 1, local: localFields(saved.local), rows, rowGap,
+        hidden: fields.filter(key => saved.hidden.includes(key)) };
+    }
   } catch {
     /* A malformed preference should never hide the list. */
   }
-  const fields = ["host", "diff", "group", "cwd"];
-  if (h.items?.some(p => p.agent && p.kind === "pi")) fields.push("kind");
-  return fields;
+  const local = ["host", "diff", "group", "cwd"];
+  if (h.items?.some(p => p.agent && p.kind === "pi")) local.push("kind");
+  return { local, defaults: true };
+}
+function layoutFields(layout) {
+  if (!layout.rows) return layout.local;
+  const selected = new Set([...layout.local, ...rowFieldKeys(layout)]);
+  return [...new Set([...Object.keys(agentFieldLabels), ...selected])]
+    .filter(key => selected.has(key) && !layout.hidden.includes(key));
+}
+function agentFields(h) {
+  return layoutFields(agentLayout(h));
+}
+function describeAgentRows(layout) {
+  const enabled = layoutFields(layout);
+  if (!layout.rows) return ["名称", ...enabled.map(k => agentFieldLabels[k])].join(" · ");
+  const rows = layout.rows.map((row, i) => {
+    const names = row.filter(item => enabled.includes(sidebarField(item.token)))
+      .map(item => sidebarLabel(sidebarField(item.token)) + (item.dim ? "（弱化）" : ""));
+    const right = ["host", "diff"][i];
+    if (enabled.includes(right)) names.push(agentFieldLabels[right] + "（右）");
+    return "第 " + (i + 1) + " 行　" + (names.join(" · ") || "空");
+  });
+  const extra = supplementalFields(layout).map(k => agentFieldLabels[k]);
+  if (extra.length) rows.push("第 3 行　" + extra.join(" · "));
+  if (layout.rowGap) rows.push("条目间距 +" + Math.min(layout.rowGap, 3) * 8);
+  return rows.join("\n");
+}
+function supplementalFields(layout) {
+  const imported = rowFieldKeys(layout);
+  return layout.local.filter(k => !["host", "diff"].includes(k) && !imported.includes(k));
 }
 function fieldHosts() {
   settingsPage(
@@ -197,7 +242,10 @@ function fieldHosts() {
   );
 }
 function editAgentFields(h) {
-  const selected = agentFields(h);
+  const layout = agentLayout(h), selected = layoutFields(layout);
+  const imported = layout.rows ? rowFieldKeys(layout) : [];
+  const options = { ...agentFieldLabels };
+  for (const field of imported) options[field] = sidebarLabel(field);
   const draw = () => {
     const y = main.scrollTop;
     editAgentFields(h);
@@ -205,14 +253,20 @@ function editAgentFields(h) {
   };
   settingsPage(
     h.name,
+    (layout.rows ? settingGroup(
+      '<div class="sidebarDescription">' + esc(describeAgentRows(layout)) + '</div>', "列表布局",
+    ) : "") +
     settingGroup(
-      Object.entries(agentFieldLabels)
+      Object.entries(options)
         .map(([key, label]) =>
           settingRow(
             label,
             () => {
-              const next = selected.includes(key) ? selected.filter((f) => f !== key) : [...selected, key];
-              localStorage[fieldKey(h)] = JSON.stringify(next);
+              const toggle = values => values.includes(key) ? values.filter(f => f !== key) : [...values, key];
+              const next = imported.includes(key)
+                ? { ...layout, hidden: toggle(layout.hidden) }
+                : { ...layout, local: toggle(layout.local) };
+              localStorage[fieldKey(h)] = JSON.stringify(layout.rows ? next : next.local);
               draw();
             },
             { on: selected.includes(key) },
@@ -220,7 +274,9 @@ function editAgentFields(h) {
         )
         .join(""),
       "显示字段",
-      "名称始终显示。更改会立即保存在本机，适用于此主机的所有 Agent。",
+      layout.rows
+        ? "导入的字段按原顺序显示，其他所选字段放在第三行。没有可显示的内容时会显示 Agent 名称。"
+        : "名称始终显示。更改会立即保存在本机，适用于此主机的所有 Agent。",
     ) +
       settingGroup(
         (h.online && !h.demo && h.backends?.includes("Herdr TUI")
@@ -239,7 +295,8 @@ function editAgentFields(h) {
                 "应用到所有主机",
                 () =>
                   question("应用到所有主机？", "将用当前选择替换其他主机的显示字段。", "应用", () => {
-                    hosts.forEach((host) => (localStorage[fieldKey(host)] = JSON.stringify(selected)));
+                    const saved = JSON.stringify(layout.rows ? layout : selected);
+                    hosts.forEach((host) => (localStorage[fieldKey(host)] = saved));
                     toast("已应用到所有主机");
                   }),
                 { symbol: "copy" },
@@ -274,31 +331,45 @@ function agentAccounts() {
       '<p class="sNote">这里显示连接主机的 SSH 账户和正在运行的 Agent。模型服务账户由主机上的命令行工具管理。</p>',
   );
 }
+let requestingNotifications = false;
 function notificationSettings() {
+  const allowed = key => window.Android?.notificationsAllowed?.(key === "agentStatus") ?? true;
+  const row = (title, key) => {
+    const on = localStorage[key] === "1" && allowed(key);
+    return settingRow(title, async () => {
+      if (requestingNotifications) return;
+      if (!on && window.Android) {
+        requestingNotifications = true;
+        try {
+          if ((await call("permission")) !== true || !allowed(key)) {
+            toast("通知权限或对应类别已关闭，请在系统设置中允许");
+            return;
+          }
+        } finally {
+          requestingNotifications = false;
+        }
+      }
+      localStorage[key] = on ? "0" : "1";
+      if (key === "agentStatus") updateAgentStatus(true);
+      if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
+    }, { on });
+  };
   settingsPage(
     "通知",
     settingGroup(
-      settingRow(
-        "运行时状态通知",
-        async () => {
-          const enable = localStorage.notify !== "1";
-          if (enable && window.Android) await call("permission");
-          localStorage.notify = enable ? "1" : "0";
-          if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
-        },
-        { on: localStorage.notify === "1" },
-      ) + settingRow("状态摘要", async () => {
-        const enabled = localStorage.agentStatus !== "1";
-        if (enabled && window.Android) await call("permission");
-        localStorage.agentStatus = enabled ? "1" : "0";
-        updateAgentStatus(true);
-        if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
-      }, { on: localStorage.agentStatus === "1" }),
+      row("运行时状态通知", "notify") + row("状态摘要", "agentStatus") +
+        (window.Android && (!allowed("notify") || !allowed("agentStatus"))
+          ? settingRow("系统通知设置", () => call("notificationSettings"), { indicator: "outside" })
+          : ""),
       "Agent 状态",
       "状态通知在 Agent 等待回应、出错或完成时提醒。状态摘要仅在前台刷新，停止更新 90 秒后消失。接收提醒还需在 Android 系统设置中允许通知。",
     ),
   );
 }
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !requestingNotifications && !overlay.childElementCount &&
+      main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
+});
 const voiceNote =
   "点击麦克风后，会调用 Android 系统语音服务。服务提供方可能在线处理音频。识别结果只填入草稿，由你确认发送。";
 function voiceSettings() {
@@ -359,7 +430,7 @@ function usageSettings() {
             toast("请长按手机桌面，在小组件中选择 Heeler 用量");
         }, {symbol: "usage"}),
         "用量小组件",
-        "添加后，打开用量页可更新最近一台主机的费用和用量。演示数据不会写入桌面。关闭用量标签会清空小组件。",
+        "打开用量页并选择一台主机，可更新它的费用和用量。多台主机汇总时不会覆盖小组件。演示数据不会写入桌面。关闭用量标签会清空小组件。",
       ) +
       settingGroup(
         hosts

@@ -26,6 +26,8 @@ run_case() {
 run_case protocol node tests/protocol.cjs
 run_case core node tests/core/test.cjs
 run_case widget node tests/pages/widget025.cjs
+run_case status node tests/pages/status025.cjs
+run_case selection node tests/pages/selection031.cjs
 run_case plugin node tests/host-plugin.cjs
 run_case host-controls node tests/host-controls.cjs
 run_case plugin-ui node tests/host-plugin-ui.cjs "$out/plugin-ui"
@@ -35,6 +37,7 @@ for test in session target; do
   run_case "$test" node "tests/functional/$test.cjs"
 done
 run_case chat node tests/chat/test.cjs
+run_case history031 node tests/pages/history031.cjs "$out/history031"
 for test in input fast-commit ime keys023 terminal024 pending gestures resume chat-actions chat025 skills025 reports; do
   run_case "$test" node "tests/pages/$test.cjs"
 done
@@ -50,4 +53,5 @@ run_case layout030 node tests/pages/layout030.cjs "$out/layout030"
 export TERMINAL030_QA="$out/terminal030"
 run_case terminal030 node tests/pages/terminal030.cjs
 run_case usage node tests/pages/usage025.cjs "$out/usage"
+run_case usage031 node tests/pages/usage031.cjs "$out/usage031"
 run_case pages node tests/pages/capture.cjs "$out/pages"

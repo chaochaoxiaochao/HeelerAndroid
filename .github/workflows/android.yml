@@ -47,6 +47,8 @@ jobs:
           persist-credentials: false
       - name: Compare all 30 terminal themes to the pinned iOS catalog
         run: node tests/pages/catalog030.cjs upstream
+      - name: Check sidebar rendering against the official plugin test vectors
+        run: HEELER_IOS="$PWD/upstream" node tests/host-plugin.cjs
       - name: Prepare pinned plugin, Herdr and test dependencies
         run: |
           sudo apt-get update -qq

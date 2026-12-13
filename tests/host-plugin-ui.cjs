@@ -100,10 +100,12 @@ const fs = require("node:fs"),
                 sidebar: {
                   agents: {
                     rows: [
-                      [{ token: "workspace" }, { token: "agent" }],
-                      [{ token: "state_text" }, { token: "$custom" }],
+                      [{ token: "workspace", dim: true, bold: false, fg: "#F00" }, { token: "agent" }],
+                      [{ token: "state_text" }, { token: "$custom" }, { token: "tab" }],
+                      [{ token: "terminal_title" }],
                     ],
-                    rows_by_agent: { pi: [] },
+                    row_gap: 99,
+                    rows_by_agent: { codex: [] },
                   },
                 },
                 diagnostics: fake.diagnostics || [],
@@ -182,23 +184,35 @@ const fs = require("node:fs"),
       await click("在主机上执行");
       await p.getByText("从插件同步列表字段", { exact: true }).waitFor();
       assert.deepEqual(await p.evaluate(() => fake.mutations), ["install", "enabled", "pair", "cleanup"]);
+      await p.evaluate(() => {
+        const h = hosts[0];
+        h.items = fromSnapshot(h, {
+          workspaces: [{ workspace_id: "w", label: "Project" }],
+          tabs: [{ tab_id: "t", workspace_id: "w", label: "Build" }],
+          agents: [{ pane_id: "a", agent: "codex", display_agent: "Review", terminal_title: "Hidden",
+            cwd: "/home/test/Directory", agent_status: "blocked", tokens: { custom: "<b>main</b>" } }],
+          panes: [{ pane_id: "a", workspace_id: "w", tab_id: "t" }],
+        });
+        h.items[0].diff = [3, 5];
+      });
       await click("从插件同步列表字段");
       await p.getByText("同步后", { exact: false }).waitFor();
+      assert.equal(await p.locator(".sidebarSample .agentHead b").innerText(), "Project · Review");
+      assert.equal(await p.locator(".sidebarSample .agentDetail small").innerText(), "<b>main</b> · Build");
+      assert.equal(await p.locator(".sidebarSample .agentDetail b").count(), 0);
       await shot("09-sidebar-preview");
       await click("取消");
       assert.equal(await p.evaluate(() => localStorage.getItem(fieldKey(hosts[0]))), null);
-      await p.evaluate(() => editAgentFields(hosts[0]));
+      await p.evaluate(() => {
+        localStorage[fieldKey(hosts[0])] = JSON.stringify(["diff", "cwd", "backend"]);
+        editAgentFields(hosts[0]);
+      });
       await click("从 Heeler 插件导入");
       await click("应用到此主机");
       await p.getByText("已同步列表字段", { exact: true }).waitFor();
-      assert.equal(await p.getByRole("switch", { name: "Agent 类型" }).getAttribute("aria-checked"), "true");
+      assert.equal(await p.getByRole("switch", { name: "Agent 名称" }).getAttribute("aria-checked"), "true");
       assert.deepEqual(await p.evaluate(() => agentFields(hosts[0])), [
-        "host",
-        "diff",
-        "group",
-        "cwd",
-        "kind",
-        "status",
+        "diff", "group", "cwd", "kind", "backend", "$custom", "tab",
       ]);
       await p.evaluate(() => {
         fake.diagnostics = ["parse_error"];
@@ -209,20 +223,58 @@ const fs = require("node:fs"),
       await shot("10-sidebar-error");
       assert.equal(await p.getByRole("button", { name: "应用到此主机" }).count(), 0);
       assert.deepEqual(await p.evaluate(() => agentFields(hosts[0])), [
-        "host",
-        "diff",
-        "group",
-        "cwd",
-        "kind",
-        "status",
+        "diff", "group", "cwd", "kind", "backend", "$custom", "tab",
       ]);
+      await p.evaluate(() => {
+        fake.diagnostics = [];
+        go(0);
+      });
+      const row = p.locator("#rows .row");
+      assert.equal(await row.locator(".agentHead b").innerText(), "Project · Review");
+      assert.equal(await row.locator(".agentHead .sub").count(), 0);
+      assert.deepEqual(await row.locator(".agentDetail small").allInnerTexts(), [
+        "<b>main</b> · Build", "Directory · tui",
+      ]);
+      assert.equal(await row.locator(".agentDetail .sub").innerText(), "+3 −5");
+      assert.equal(await row.locator(".sidebarDim").innerText(), "Project");
+      assert.equal(await row.evaluate(el => getComputedStyle(el).marginBottom), "24px");
+      assert.ok(await p.evaluate(() => main.scrollWidth <= main.clientWidth));
+      assert.doesNotMatch(await p.evaluate(() => localStorage[fieldKey(hosts[0])]), /main|Directory|Review/);
+      await p.screenshot({ animations: "disabled", path: path.join(dir, "11-sidebar-list.png") });
+      await p.evaluate(() => { query = "main"; agents(); });
+      assert.equal(await row.count(), 1);
+      await p.evaluate(() => { compact = true; agents(); });
+      assert.equal(await row.locator(".agentDetail").count(), 0);
+      assert.equal(await row.locator(".agentHead .sub").innerText(), "+3 −5");
+      await p.evaluate(() => { compact = false; query = ""; editAgentFields(hosts[0]); });
+      await click("从 Heeler 插件导入");
+      await p.getByText("字段已一致。").waitFor();
+      await click("取消");
+      await p.getByRole("switch", { name: "$custom" }).click();
+      await p.evaluate(() => go(0));
+      assert.equal(await row.locator(".agentDetail small").first().innerText(), "Build");
+      await p.evaluate(() => editAgentFields(hosts[0]));
+      await click("从 Heeler 插件导入");
+      await p.getByText("同步后", { exact: false }).waitFor();
+      await p.evaluate(() => { localStorage[fieldKey(hosts[0])] = '["host"]'; });
+      await click("应用到此主机");
+      await p.getByText("字段已改变，请重新同步").waitFor();
+      assert.deepEqual(await p.evaluate(() => agentFields(hosts[0])), ["host"]);
+      await click("取消");
+      await p.evaluate(() => {
+        const reading = syncPluginFields(hosts[0]);
+        dismiss();
+        return reading;
+      });
+      assert.equal(await p.locator(".sheet").count(), 0);
+      assert.deepEqual(await p.evaluate(() => agentFields(hosts[0])), ["host"]);
       assert.deepEqual(errors, []);
       console.log(
         "PASS " +
           width +
           "x" +
           height +
-          " · Plugin status, cancel, confirmed update, async pair failure, no retry, Node recovery, legacy cleanup and sidebar preview/cancel/apply/error; 10 Chromium screenshots",
+          " · Plugin status, cancel, confirmed update, async pair failure, no retry, Node recovery, legacy cleanup and sidebar preview/cancel/apply/error, list/search, compact, stale reads; 11 Chromium screenshots",
       );
       await p.close();
     }

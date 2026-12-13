@@ -84,9 +84,20 @@ function pairing(code) {
 function fromSnapshot(host, s) {
   let agents = new Map(s.agents.map((a) => [a.pane_id, a]));
   let spaces = new Map(s.workspaces.map((w) => [w.workspace_id, w.label]));
+  const tabs = new Map(), tabCounts = new Map();
+  for (const w of s.workspaces) tabCounts.set(w.workspace_id, w.tab_count || 0);
+  const positions = new Map();
+  for (const tab of Array.isArray(s.tabs) ? s.tabs : []) {
+    if (!tab || tabs.has(tab.tab_id)) continue;
+    const id = tab.workspace_id, position = (positions.get(id) || 0) + 1;
+    positions.set(id, position);
+    tabCounts.set(id, Math.max(position, tabCounts.get(id) || 0));
+    tabs.set(tab.tab_id, { id, position, label: tab.label });
+  }
   return s.panes.map((p) => {
     let a = agents.get(p.pane_id),
       v = a || p;
+    const workspace = v.workspace_id ?? p.workspace_id, tab = tabs.get(v.tab_id ?? p.tab_id);
     return {
       host,
       key: host.id + ":h:" + p.pane_id,
@@ -97,6 +108,20 @@ function fromSnapshot(host, s) {
       session: v.agent_session,
       workspace: p.workspace_id,
       group: spaces.get(p.workspace_id) || p.workspace_id,
+      // Keep the display fields separate from the names used by attach and search.
+      sidebar: a && {
+        workspace: spaces.get(workspace),
+        tab: tab && tab.id === workspace &&
+          (tabCounts.get(workspace) > 1 || tab.label !== String(tab.position)) ? tab.label : null,
+        pane: a.title ?? p.label,
+        agent: a.display_agent || a.name || a.agent,
+        terminal_title: a.terminal_title,
+        terminal_title_stripped: a.terminal_title_stripped ??
+          (typeof a.terminal_title === "string"
+            ? a.terminal_title.trim().replace(/^[\u2800-\u28ff·✢✳✶✻✽◐◓◑◒](?:\s+|$)/u, "")
+            : null),
+        tokens: a.tokens,
+      },
       name: v.name || v.label || v.title || v.terminal_title || v.agent || "shell",
       kind: v.agent || "",
       cwd: v.foreground_cwd || v.cwd || host.home,
@@ -705,8 +730,83 @@ function validSocket(sock) {
 
 // Only use a transcript when Herdr identifies the exact session. A cwd alone
 // can contain several conversations, including unrelated simultaneous ones.
-function transcriptMessages(data, codex) {
-  const messages = [];
+// Keep a small, safe projection of each record. Never retain command lines,
+// tool inputs, output previews, file names, or arbitrary MCP names in a row.
+const transcriptTools = new Map([
+  ["exec_command", "执行命令"], ["shell", "执行命令"], ["shell_command", "执行命令"],
+  ["Bash", "执行命令"], ["write_stdin", "终端输入"], ["Read", "读取文件"],
+  ["Glob", "查找文件"], ["Grep", "搜索内容"], ["Edit", "编辑文件"],
+  ["MultiEdit", "编辑文件"], ["Write", "写入文件"], ["apply_patch", "应用补丁"],
+  ["WebSearch", "网页搜索"], ["WebFetch", "读取网页"], ["web_search", "网页搜索"],
+  ["Task", "子任务"], ["Agent", "子任务"], ["spawn_agent", "子任务"],
+  ["update_plan", "更新计划"], ["TodoWrite", "更新计划"],
+]);
+function transcriptDiff(changes, patch) {
+  let added = 0, removed = 0, files = 0;
+  function count(lines) {
+    for (const line of lines) {
+      if (typeof line !== "string") continue;
+      if (line.startsWith("+") && !line.startsWith("+++ ")) added++;
+      if (line.startsWith("-") && !line.startsWith("--- ")) removed++;
+    }
+  }
+  if (Array.isArray(patch)) {
+    for (const hunk of patch) if (Array.isArray(hunk?.lines)) count(hunk.lines);
+  } else if (changes && typeof changes === "object") {
+    for (const change of Object.values(changes)) {
+      if (!change || typeof change !== "object") continue;
+      files++;
+      if (typeof change.unified_diff === "string") count(change.unified_diff.split("\n"));
+      else if (typeof change.content === "string" && change.content) {
+        const n = change.content.replace(/\n$/, "").split("\n").length;
+        if (change.type === "add") added += n;
+        if (change.type === "delete") removed += n;
+      }
+    }
+  }
+  return [files ? files + " 个文件" : "", added || removed ? "+" + added + " −" + removed : ""]
+    .filter(Boolean).join(" · ");
+}
+// Older Codex versions wrapped the exit code in JSON or a short header.
+// Never scan the output body for failure text or use it as a display label.
+function transcriptExitCode(result) {
+  const output = result.output;
+  if (typeof result.exit_code === "number") return result.exit_code;
+  if (typeof output !== "string") return output?.metadata?.exit_code;
+  if (output.startsWith("{") && output.length < 262144) {
+    try { return JSON.parse(output)?.metadata?.exit_code; } catch { return; }
+  }
+  for (const header of output.slice(0,512).split("\n")) {
+    const code = /^(?:Process exited with code |Exit code: )(-?\d+)\r?$/.exec(header);
+    if (code) return Number(code[1]);
+    if (!/^(Chunk ID|Wall time|Total output lines|Original token count): /.test(header)) break;
+  }
+}
+function transcriptRecords(data, codex) {
+  const records = [];
+  function tool(id, name, result, diff = "") {
+    if (typeof id !== "string" || !id || id.length > 256) return;
+    const label = transcriptTools.get(name) || (typeof name === "string" && name.startsWith("mcp__") ? "MCP 工具" : "");
+    let status = "已调用";
+    if (result) {
+      const exit = transcriptExitCode(result);
+      const failed = result.is_error || result.success === false || result.result?.isError ||
+        result.result?.Err || result.result?.Ok?.isError || (typeof exit === "number" && exit !== 0) ||
+        ["failed", "declined", "error", "aborted", "cancelled"].includes(result.status);
+      status = failed ? "失败" : "已返回";
+    }
+    records.push({id, label, status, diff});
+  }
+  function message(role, content, source, phase) {
+    if (!["user", "assistant"].includes(role)) return;
+    const text = typeof content === "string" ? content : Array.isArray(content) ? content
+      .filter(b => ["text", "Text", "input_text", "output_text"].includes(b?.type) && typeof b.text === "string")
+      .map(b => b.text).join("\n") : "";
+    if (!text.trim() || /^\s*<(environment_context|permissions instructions|system-reminder|local-command-|user_instructions)/.test(text)) return;
+    const row = {role, text};
+    if (phase === "commentary" || phase === "final_answer") row.phase = phase;
+    records.push({row, source});
+  }
   for (const line of data.split("\n")) {
     let r;
     try {
@@ -714,28 +814,105 @@ function transcriptMessages(data, codex) {
     } catch {
       continue;
     }
-    if (codex) {
-      if (r?.type !== "response_item" || r.payload?.type !== "message") continue;
-      r = r.payload;
-    } else {
-      if (!["user", "assistant"].includes(r?.type) || r.isMeta || r.isSidechain) continue;
-      r = r.message;
-    }
-    if (!["user", "assistant"].includes(r?.role)) continue;
-    let text =
-      typeof r.content === "string"
-        ? r.content
-        : Array.isArray(r.content)
-          ? r.content
-              .filter((b) => ["text", "input_text", "output_text"].includes(b?.type))
-              .map((b) => b.text)
-              .join("\n")
-          : "";
-    if (!text || /^<(environment_context|permissions instructions|system-reminder|local-command-)/.test(text))
+    if (!codex) {
+      if (!["user", "assistant"].includes(r?.type) || r.isMeta || r.isSidechain || r.message?.role !== r.type) continue;
+      const {content, role, stop_reason} = r.message;
+      if (Array.isArray(content)) {
+        const patch = r.toolUseResult?.structuredPatch;
+        const diff = patch && content.filter(b => b?.type === "tool_result").length === 1
+          ? transcriptDiff(null, patch) : "";
+        let text = [];
+        for (const block of content) {
+          if (block?.type === "text") text.push(block);
+          else if (role === "assistant" && ["tool_use", "server_tool_use"].includes(block?.type)) {
+            message(role, text);
+            text = [];
+            tool(block.id, block.name);
+          } else if (role === "user" && block?.type === "tool_result") {
+            tool(block.tool_use_id, null, block, diff);
+          }
+        }
+        message(role, text);
+      } else message(role, content);
+      if (role === "assistant" && stop_reason === "end_turn") records.push({ending:"done"});
       continue;
-    messages.push({ role: r.role, text });
+    }
+    const p = r?.payload;
+    if (!p) continue;
+    if (r.type === "response_item") {
+      if (p.type === "message") message(p.role, p.content, "response", p.phase);
+      else if (["function_call", "custom_tool_call"].includes(p.type)) tool(p.call_id, p.name);
+      else if (["function_call_output", "custom_tool_call_output"].includes(p.type)) tool(p.call_id, null, p);
+    } else if (r.type === "event_msg") {
+      if (p.type === "user_message" && !["user_instructions", "environment_context"].includes(p.kind))
+        message("user", p.message, "event");
+      else if (p.type === "agent_message") message("assistant", p.message, "event", p.phase);
+      else if (p.type === "patch_apply_end") tool(p.call_id, "apply_patch", p, transcriptDiff(p.changes));
+      else if (p.type === "exec_command_end") tool(p.call_id, "exec_command", p);
+      else if (p.type === "mcp_tool_call_end") tool(p.call_id, "mcp__", p);
+      else if (p.type === "web_search_end") tool(p.call_id, "web_search", p);
+      else if (["task_complete", "turn_complete", "turn_aborted"].includes(p.type))
+        records.push({ending:p.type === "turn_aborted" || p.error || p.error_message ? "failed" : "done"});
+      else if (p.type === "item_completed" && p.item) {
+        const item = p.item;
+        switch (item.type) {
+          case "UserMessage": message("user", item.content, "item"); break;
+          case "AgentMessage": message("assistant", item.content, "item", item.phase); break;
+          case "CommandExecution": tool(item.id, "exec_command", item); break;
+          case "FileChange": tool(item.id, "apply_patch", item, transcriptDiff(item.changes)); break;
+          case "McpToolCall": tool(item.id, "mcp__", item); break;
+          case "WebSearch": tool(item.id, "web_search", item); break;
+          case "FunctionCallOutput": tool(item.call_id || item.id, null, item); break;
+          case "DynamicToolCall": tool(item.id, item.tool, item); break;
+        }
+      }
+    }
   }
-  return messages;
+  return records;
+}
+// A result can precede its call in the loaded window. Reconcile by call ID
+// after joining pages, retaining row identity for scroll and disclosure state.
+function transcriptRows(records) {
+  const rows = [], calls = new Map(), prior = new Map();
+  for (const rec of records) if (rec.id && rec.row) prior.set(rec.id, rec.row);
+  const sources = new Set();
+  for (const rec of records) {
+    const last = rows[rows.length - 1];
+    if (rec.ending) {
+      if (last) last.ending = rec.ending;
+      sources.clear();
+    } else if (rec.id) {
+      let row = calls.get(rec.id);
+      if (!row) {
+        row = rec.row = prior.get(rec.id) || {role:"tool"};
+        Object.assign(row, {label:"工具调用", status:"已调用", diff:""});
+        delete row.ending;
+        calls.set(rec.id, row);
+        rows.push(row);
+        sources.clear();
+      }
+      if (rec.label) row.label = rec.label;
+      if (rec.diff) row.diff = rec.diff;
+      if (row.status !== "失败" && rec.status !== "已调用") row.status = rec.status;
+      row.text = [row.label, row.diff, row.status].filter(Boolean).join(" · ");
+    } else {
+      // Codex can mirror one message in the event and response streams.
+      // Never coalesce two identical prompts from the same stream.
+      const row = rec.row;
+      if (rec.source && sources.size && !sources.has(rec.source) && last?.role === row.role && last.text === row.text) {
+        if (row.phase) last.phase = row.phase;
+      } else {
+        delete row.ending;
+        rows.push(row);
+        sources.clear();
+      }
+      if (rec.source) sources.add(rec.source);
+    }
+  }
+  return rows;
+}
+function transcriptMessages(data, codex) {
+  return transcriptRows(transcriptRecords(data, codex));
 }
 // The SSH bridge decodes stdout as UTF-8. Carry the split JSONL record as
 // bytes until its beginning arrives so a page can start inside an emoji.
@@ -795,7 +972,7 @@ async function transcript(p, state = {}, older = false, active = () => true) {
   if (unchanged && !older) return state.rows;
   if (older && (!state.offset || !(unchanged || grew))) throw Error("会话文件已变化");
   if (!meta.size) {
-    Object.assign(state, {meta, offset:0, rows:null, mark:null});
+    Object.assign(state, {meta, offset:0, rows:null, records:null, mark:null});
     return null;
   }
   const end = older ? state.offset : meta.size;
@@ -823,14 +1000,14 @@ async function transcript(p, state = {}, older = false, active = () => true) {
     boundary = newline < 0 ? bytes.length : newline + 1;
   }
   const decoder = new TextDecoder();
-  const decoded = transcriptMessages(decoder.decode(bytes.subarray(boundary)), codex);
+  const decoded = transcriptRecords(decoder.decode(bytes.subarray(boundary)), codex);
   if (!append) {
     state.offset = start;
     state.head = start && boundary <= transcriptPageBytes ? bytes.slice(0, boundary) : null;
     state.incomplete = (older && state.incomplete) || (start > 0 && boundary > transcriptPageBytes);
   }
   if (older) {
-    state.rows = decoded.concat(state.rows || []);
+    state.records = decoded.concat(state.records || []);
   } else {
     state.meta = meta;
     state.mark = bytes.slice(-64);
@@ -838,12 +1015,13 @@ async function transcript(p, state = {}, older = false, active = () => true) {
     state.replay = Math.min(state.open, end - state.mark.length);
     // The last record is allowed to omit LF. Drop its previous projection
     // before replaying it, without deduplicating legitimate repeated prompts.
-    const rows = append ? (state.rows || []).slice(0, state.complete) : [];
-    state.rows = rows.concat(decoded);
-    state.complete = state.rows.length - (state.open < end && state.open >= start + boundary
-      ? transcriptMessages(decoder.decode(bytes.subarray(state.open - start)), codex).length : 0);
+    const records = append ? (state.records || []).slice(0, state.complete) : [];
+    state.records = records.concat(decoded);
+    state.complete = state.records.length - (state.open < end && state.open >= start + boundary
+      ? transcriptRecords(decoder.decode(bytes.subarray(state.open - start)), codex).length : 0);
   }
   if (older) state.complete += decoded.length;
+  state.rows = transcriptRows(state.records);
   if (!state.rows.length && !state.offset && !state.incomplete) state.rows = null;
   return state.rows;
 }

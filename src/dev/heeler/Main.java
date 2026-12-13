@@ -410,10 +410,9 @@ public class Main extends Activity {
       case "language":
         startActivity(new Intent(android.provider.Settings.ACTION_LOCALE_SETTINGS));
         return true;
-      case "permission":
-        if (android.os.Build.VERSION.SDK_INT >= 33) runOnUiThread(() ->
-          requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 5)
-        );
+      case "notificationSettings":
+        startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+          .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
         return true;
       case "agentStatus":
         synchronized (hostTickets) {
@@ -450,6 +449,28 @@ public class Main extends Activity {
 
   Scanner scanner;
   int cameraRequest;
+  private int notificationRequest;
+
+  private void requestNotifications(int id) {
+    if (closed) return;
+    if (notificationRequest != 0) {
+      emit("reply", id, null, "请先完成通知授权");
+      return;
+    }
+    if (android.os.Build.VERSION.SDK_INT < 33 ||
+        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+          android.content.pm.PackageManager.PERMISSION_GRANTED) {
+      emit("reply", id, getSystemService(NotificationManager.class).areNotificationsEnabled(), null);
+      return;
+    }
+    notificationRequest = id;
+    try {
+      requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, 5);
+    } catch (RuntimeException e) {
+      notificationRequest = 0;
+      fail(id, e);
+    }
+  }
 
   void startScan(int n) {
     if (checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -464,6 +485,12 @@ public class Main extends Activity {
   @Override
   public void onRequestPermissionsResult(int code, String[] names, int[] results) {
     super.onRequestPermissionsResult(code, names, results);
+    if (code == 5 && notificationRequest != 0) {
+      int id = notificationRequest;
+      notificationRequest = 0;
+      boolean granted = results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+      emit("reply", id, granted && getSystemService(NotificationManager.class).areNotificationsEnabled(), null);
+    }
     if (code == 6) {
       if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) startScan(cameraRequest);
       else emit("reply", cameraRequest, null, "未开启相机权限，请从相册导入");
@@ -471,6 +498,14 @@ public class Main extends Activity {
   }
 
   public final class Bridge {
+
+    @JavascriptInterface
+    public boolean notificationsAllowed(boolean summary) {
+      NotificationManager manager = getSystemService(NotificationManager.class);
+      NotificationChannel channel = manager.getNotificationChannel(summary ? "activity" : "agents");
+      return manager.areNotificationsEnabled() &&
+        (channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE);
+    }
 
     @JavascriptInterface
     public boolean systemLight() {
@@ -494,6 +529,10 @@ public class Main extends Activity {
         runOnUiThread(() -> {
           if (!closed && web != null) web.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
         });
+        return;
+      }
+      if (op.equals("permission")) {
+        runOnUiThread(() -> requestNotifications(n));
         return;
       }
       if (op.equals("scan")) {
@@ -563,7 +602,8 @@ public class Main extends Activity {
     pool.execute(() -> {
       try {
         if (code == 3) {
-          emit("reply", n, data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).get(0), null);
+          List<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+          emit("reply", n, results == null || results.isEmpty() ? "" : results.get(0), null);
           return;
         }
         Uri uri = data.getData();

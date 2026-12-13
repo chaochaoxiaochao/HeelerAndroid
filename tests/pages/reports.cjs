@@ -39,6 +39,17 @@ for (const invalid of ["bad", "<b>abc</b>", -10, Infinity, NaN]) {
 let duplicate = structuredClone(sample);
 duplicate[0].tokenUsage.daily.push(duplicate[0].tokenUsage.daily[0]);
 assert.throws(() => ctx.validateUsage(duplicate));
+assert.throws(() => ctx.validateUsage([{ program: "claude" }, { program: "Claude Code" }]));
+assert.throws(() => ctx.validateUsage([{
+  program: "codex",
+  accounts: [{ usageLimits: { windows: [{ usedPercent: "invalid" }] } }],
+}]));
+const ok = sample[0], failed = structuredClone(ok);
+failed.tokenUsage.state = "error";
+const [combined] = ctx.usagePrograms([{ report: [ok] }, { report: [failed] }], "today");
+assert.equal(combined.total.tokens.total, ok.tokenUsage.totals.today.tokens.total);
+assert.equal(combined.daily.length, ok.tokenUsage.daily.length);
+assert.equal(combined.daily.at(-1).tokens.total, ok.tokenUsage.daily.at(-1).tokens.total);
 assert(
   ctx
     .usageCalendar(

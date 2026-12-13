@@ -276,6 +276,7 @@ public final class DeviceChecks extends Instrumentation {
     pass("Chat switch and terminal input choice are independent");
     named("返回");
     compareDemo();
+    if ("1".equals(args.getString("appearance"))) verifyCustomAppearance();
     named("演示 · 退出");
     waitFor("document.querySelector('.welcome')");
     pass("Direct input checks complete");
@@ -321,8 +322,12 @@ public final class DeviceChecks extends Instrumentation {
     touch("#inputButtons [aria-label=收起键盘]");
     waitFor("!softOpen");
     capture("07-dismiss");
+    eval("document.querySelector('#draft').setSelectionRange(1,4)");
+    String selection = "document.querySelector('#draft')?.selectionStart===1" +
+      " && document.querySelector('#draft').selectionEnd===4";
     touch(".caption [aria-label=对话]");
     waitFor("mode==='chat' && document.querySelector('#draft').value==='test123'");
+    waitFor(selection);
     if ("1".equals(args.getString("appearance"))) {
       waitFor("getComputedStyle(document.querySelector('#screen.chat')).backgroundColor==='rgb(16, 16, 16)'"
         + " && getComputedStyle(document.querySelector('#screen.chat')).color==='rgb(255, 255, 255)'");
@@ -330,6 +335,8 @@ public final class DeviceChecks extends Instrumentation {
     capture("08-chat");
     touch(".caption [aria-label=实时终端]");
     waitFor("mode==='terminal' && document.querySelector('#draft').value==='test123'");
+    waitFor(selection);
+    pass("Draft selection preserved across terminal and chat");
     capture("09-return");
     if ("1".equals(args.getString("appearance"))) verifyAppearance();
     named("返回");
@@ -339,6 +346,19 @@ public final class DeviceChecks extends Instrumentation {
     touch("nav [aria-label=用量]");
     waitFor("tab===3 && document.querySelector('.metric')");
     capture("11-usage");
+    waitFor("!usageHost() && document.querySelector('.bar .words').textContent.includes('所有主机')");
+    String total = eval("document.querySelector('.metric').textContent");
+    touch("main .bar .words");
+    waitFor("document.querySelector(\"#overlay [aria-label='Build Server']\")");
+    capture("21-hosts");
+    touch("#overlay [aria-label='Build Server']");
+    waitFor("usageHost()?.name==='Build Server' && document.querySelector('.metric')" +
+      " && document.querySelector('.metric').textContent!==" + total);
+    capture("22-single");
+    touch("main .bar .words");
+    touch("#overlay [aria-label=所有主机]");
+    waitFor("!usageHost() && document.querySelector('.metric')?.textContent===" + total);
+    pass("Switching from all hosts to a single report and back restores the original total");
     touch("nav [aria-label=主机]");
     waitFor("tab===4 && document.querySelector('#content .cell')");
     capture("12-hosts");
@@ -396,6 +416,67 @@ public final class DeviceChecks extends Instrumentation {
     waitFor(dark + same);
     eval("delete window.appearanceTerm");
     pass("Live Android theme switch preserved terminal and draft");
+  }
+
+  // Bring off-screen controls clear of the sticky header and bottom navigation.
+  private void touchSetting(String selector) throws Exception {
+    String control = "document.querySelector(" + JSONObject.quote(selector) + ")";
+    waitFor(control + " && !main.inert");
+    eval(control + ".scrollIntoView({block:'center'})");
+    touch(selector);
+  }
+
+  private void verifyCustomAppearance() throws Exception {
+    waitFor("demo && document.querySelector('.sRoot')");
+    touchSetting(".sRoot [aria-label=外观]");
+    touchSetting(".sThemes [aria-label=深色模式]");
+    touchSetting(".sThemes [aria-label=Dracula]");
+    touchSetting(".sThemes [aria-label=浅色模式]");
+    touchSetting(".sThemes [aria-label=Vesper]");
+
+    // Exercise the controls even though the fresh install already uses JetBrains Mono 8 pt.
+    String font = ".sGroup:has([aria-label=增大终端字号]) [aria-label=字体]";
+    for (String name : new String[]{"IBM Plex Mono", "JetBrains Mono"}) {
+      touchSetting(font);
+      String option = "#overlay [aria-label='" + name + "']";
+      waitFor("document.querySelector(" + JSONObject.quote(option) + ")");
+      touch(option);
+      waitFor("!overlay.childElementCount && document.querySelector(" +
+        JSONObject.quote(font + " .sValue") + ")?.textContent===" + JSONObject.quote(name));
+    }
+    touchSetting("[aria-label=增大终端字号]");
+    waitFor("terminalPointSize()===9");
+    touchSetting("[aria-label=减小终端字号]");
+    waitFor("terminalPointSize()===8");
+    touchSetting("[aria-label=增大对话字号]");
+    waitFor("getComputedStyle(document.querySelector('.sSample')).fontSize==='16px'" +
+      " && appearanceTheme(false)==='Dracula' && appearanceTheme(true)==='Vesper'");
+    eval("main.scrollTop=0");
+    capture("20-custom");
+
+    touch(".sTop [aria-label=返回]");
+    waitFor("document.querySelector('.sRoot')");
+    touch("nav [aria-label=Agent]");
+    openSearch();
+    String dracula = "mode==='terminal' && terminal?.options.theme.background==='#282a36'" +
+      " && getComputedStyle(document.querySelector('#screen')).backgroundColor==='rgb(40, 42, 54)'" +
+      " && terminal.options.fontFamily.includes('JetBrains Mono') && terminal.options.fontSize===8*4/3";
+    waitFor(dracula);
+    try {
+      nightMode(false);
+      waitFor("Android.systemLight() && terminal.options.theme.background==='#101010'" +
+        " && getComputedStyle(document.querySelector('#screen')).backgroundColor==='rgb(16, 16, 16)'");
+    } finally {
+      nightMode(true);
+    }
+    waitFor(dracula);
+    touch(".caption [aria-label=对话]");
+    waitFor("document.querySelector('#screen.chat .chat-answer')" +
+      " && getComputedStyle(document.querySelector('#screen.chat .chat-answer')).fontSize==='16px'" +
+      " && getComputedStyle(document.querySelector('#screen.chat')).backgroundColor==='rgb(40, 42, 54)'");
+    named("返回");
+    waitFor("!current && document.querySelector('#rows .row')");
+    pass("Custom Android palettes, JetBrains Mono 8 pt and 16 pt chat applied to demo agent");
   }
 
   void launch() throws Exception {

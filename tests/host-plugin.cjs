@@ -388,11 +388,71 @@ const old = { ...current, version: "0.12.0", enabled: false };
     const fieldHost = { ...h, herdr: cli };
     bridge = (op, b) => (op === "exec" ? local(b.cmd) : command(op, b));
     const resultFields = await ctx.readPluginFields(fieldHost);
-    assert.deepEqual(Array.from(resultFields.fields), ["group", "kind"]);
-    assert.deepEqual(Array.from(resultFields.skipped), ["tab"]);
+    assert.deepEqual(Array.from(resultFields.fields), ["group", "tab", "kind"]);
+    assert.deepEqual(Array.from(resultFields.skipped), []);
     assert.equal(resultFields.overrides, 1);
+    const wire = (agents, sort = "workspaces") => ({
+      v: 1, agent_panel_sort: sort, sidebar: { agents },
+    });
+    const mixed = ctx.pluginSidebar(JSON.stringify(wire({
+      row_gap: 65535,
+      rows: [
+        [{ token: "machine" }, { token: "future" }, { token: "state_text" },
+          { token: "$branch", dim: true, fg: "#AbC", bold: false, rules: [{ hide: true }] }],
+        [{ token: "pane", fg: "red", dim: false }, { token: "terminal_title_stripped" }],
+        [{ token: "agent" }],
+      ],
+    })));
+    assert.deepEqual(JSON.parse(JSON.stringify(mixed)), {
+      fields: ["$branch", "pane", "terminal_title_stripped"],
+      rows: [[{ token: "$branch", fg: "#AbC", bold: false, dim: true }],
+        [{ token: "pane", dim: false }, { token: "terminal_title_stripped" }]],
+      rowGap: 65535, skipped: ["machine", "future"], overrides: 0,
+    });
+    const details = ctx.fromSnapshot(fieldHost, {
+      workspaces: [{ workspace_id: "w", label: "Project" }],
+      tabs: [{ tab_id: "t", workspace_id: "w", label: "1" }],
+      agents: [
+        { pane_id: "a", agent: "codex", display_agent: "Review", terminal_title: "✳ Check",
+          tokens: { branch: "main" } },
+        { pane_id: "b", agent: "codex", terminal_title: "✳NoSpace" },
+        { pane_id: "c", agent: "codex", terminal_title: "Raw", terminal_title_stripped: "" },
+      ],
+      panes: ["a", "b", "c"].map(pane_id => ({ pane_id, workspace_id: "w", tab_id: "t", label: "Pane" })),
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(details[0].sidebar)), {
+      workspace: "Project", tab: null, pane: "Pane", agent: "Review", terminal_title: "✳ Check",
+      terminal_title_stripped: "Check", tokens: { branch: "main" },
+    });
+    assert.equal(details[1].sidebar.terminal_title_stripped, "✳NoSpace");
+    assert.equal(details[2].sidebar.terminal_title_stripped, "");
+    passed("Sidebar preserves styled tokens and wire titles, skips unknown names and automatic tab labels");
+    // Optional official fixture checkout. The normal CI run stays self-contained.
+    if (process.env.HEELER_IOS) {
+      const vectors = JSON.parse(fs.readFileSync(
+        path.join(process.env.HEELER_IOS, "plugin/test-vectors/sidebar-layout-v1.json"), "utf8",
+      ));
+      for (const { name, snapshot } of vectors.valid) {
+        const result = ctx.pluginSidebar(JSON.stringify(snapshot));
+        const expected = snapshot.sidebar.agents.rows.slice(0, 2).map(row => row
+          .filter(item => !["state_icon", "state_text", "machine"].includes(item.token))
+          .map(({ rules, ...field }) => field));
+        while (expected.length < 2) expected.push([]);
+        assert.deepEqual(JSON.parse(JSON.stringify(result.rows)), expected, name);
+        assert.equal(result.rowGap, snapshot.sidebar.agents.row_gap, name);
+      }
+      for (const { name, snapshot } of vectors.invalid)
+        assert.throws(() => ctx.pluginSidebar(JSON.stringify(snapshot)), /配置/, name);
+      passed(`Official sidebar vectors: ${vectors.valid.length} layouts and ${vectors.invalid.length} diagnostics`);
+    }
     for (const broken of [
       { ...sidebar, v: 2 },
+      wire({}), wire({ rows: [] }, "invalid"), wire({ rows: [], row_gap: -1 }),
+      wire({ rows: [], row_gap: 65536 }), wire({ rows: [], row_gap: 1.5 }),
+      wire({ rows: [], rows_by_agent: { pi: Array(17).fill([]) } }),
+      wire({ rows: [], trailing: [[{ token: "tab", bold: "yes" }]] }),
+      wire({ rows: [[{ token: "agent", dim: "true" }]] }),
+      wire({ rows: [[], [], [{ token: "future", fg: 7 }]] }),
       { ...sidebar, diagnostics: ["parse_error"] },
       { v: 1, sidebar: { agents: { rows: [Array(17).fill({ token: "agent" })] } } },
     ]) {
