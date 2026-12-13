@@ -40,6 +40,9 @@ public class Main extends Activity {
   private final TerminalWindow terminalWindow = new TerminalWindow(this);
   int picker;
   JSONObject pending;
+  private Intent pendingAgentTap;
+  private boolean pageReady;
+  private int tapSerial;
   static final String ROOT = "https://heeler.invalid/";
 
   @Override
@@ -157,8 +160,33 @@ public class Main extends Activity {
       new NotificationChannel("agents", "Agents", NotificationManager.IMPORTANCE_DEFAULT)
     );
     PushService.resumeEnabled(this);
+    if (bundle == null && AgentNotification.isTap(getIntent())) pendingAgentTap = getIntent();
     web.addJavascriptInterface(new Bridge(), "Android");
     web.loadUrl(ROOT + "index.html");
+  }
+
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    if (!closed && AgentNotification.isTap(intent)) {
+      pendingAgentTap = intent;
+      deliverAgentTap();
+    }
+  }
+
+  // Cold launch waits for boot and its host inventory. A later tap wins
+  // even if the earlier decryption was still running on a worker.
+  private void deliverAgentTap() {
+    if (closed || !pageReady || pendingAgentTap == null) return;
+    Intent tap = pendingAgentTap;
+    pendingAgentTap = null;
+    int serial = ++tapSerial;
+    pool.execute(() -> {
+      JSONObject target = AgentNotification.resolve(this, key, tap);
+      if (target != null) runOnUiThread(() -> {
+        if (!closed && serial == tapSerial) emit("openAgentNotification", target);
+      });
+    });
   }
 
   void save(String id, byte[] data) throws Exception {
@@ -318,6 +346,8 @@ public class Main extends Activity {
       case "pushPause":
         PushService.invalidate(this, id, false);
         return true;
+      case "pushAcknowledge":
+        return PushService.acknowledge(this, id, p.getString("receipt"));
       case "delete":
       case "disconnect":
         Remote previous;
@@ -453,14 +483,7 @@ public class Main extends Activity {
             .setContentText(p.getString("text"))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
-            .setContentIntent(
-              PendingIntent.getActivity(
-                this,
-                0,
-                new Intent(this, Main.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_IMMUTABLE
-              )
-            )
+            .setContentIntent(AgentNotification.open(this, key, p, null))
             .build()
         );
         return true;
@@ -523,6 +546,19 @@ public class Main extends Activity {
   }
 
   public final class Bridge {
+
+    @JavascriptInterface
+    public void agentNotificationsReady() {
+      runOnUiThread(() -> {
+        pageReady = true;
+        deliverAgentTap();
+      });
+    }
+
+    @JavascriptInterface
+    public String pushGap(String id) {
+      return PushService.gapReceipt(Main.this, id);
+    }
 
     @JavascriptInterface
     public String pushState(String id) {

@@ -14,6 +14,11 @@ internal class PushTransport(
     private val socket: String,
     private val herdr: String
 ) {
+    private companion object {
+        const val MAX_CURSOR = 9007199254740991L // Number.MAX_SAFE_INTEGER on the host
+        val identity = Regex("[A-Za-z0-9_][A-Za-z0-9_.:%-]{0,127}")
+    }
+
     init {
         require(client.matches(Regex("[a-zA-Z0-9_-]{16,64}")))
         require(socket.startsWith("/") && (herdr == "herdr" || herdr.startsWith("/")))
@@ -21,7 +26,10 @@ internal class PushTransport(
     }
 
     class Removed : IOException("主机订阅已移除")
-    data class Event(val cursor: Long, val pane: String, val kind: String, val status: String)
+    data class Event(
+        val cursor: Long, val pane: String, val kind: String, val status: String,
+        val terminal: String = "", val session: String = ""
+    )
     private fun quote(s: String) = "'" + s.replace("'", "'\\''") + "'"
     private val args = listOf(client, socket, herdr).joinToString(" ", transform = ::quote)
 
@@ -35,9 +43,11 @@ internal class PushTransport(
         return reply.cursor()
     }
 
-    private fun JSONObject.cursor(): Long {
-        val n = getLong("cursor")
-        require(n in 0..9007199254740991L && get("cursor").toString() == n.toString())
+    private fun JSONObject.cursor(field: String = "cursor"): Long {
+        val raw = get(field)
+        require(raw is Int || raw is Long)
+        val n = getLong(field)
+        require(n in 0..MAX_CURSOR)
         return n
     }
 
@@ -54,8 +64,11 @@ internal class PushTransport(
         throw IOException("主机事件过长")
     }
 
-    fun watch(remote: Remote, after: Long, ready: (Long) -> Unit, receive: (Event) -> Unit) {
-        require(after >= 0)
+    fun watch(
+        remote: Remote, after: Long, ready: (cursor: Long, head: Long) -> Unit,
+        receive: (Event) -> Unit, gap: (Long) -> Unit
+    ) {
+        require(after in 0..MAX_CURSOR)
         val ch = remote.session.openChannel("exec") as ChannelExec
         try {
             ch.setCommand(Remote.PATH + "exec node --input-type=commonjs -e " +
@@ -75,9 +88,15 @@ internal class PushTransport(
                 when (type) {
                     "ready" -> {
                         require(!started)
-                        started = true
                         cursor = msg.cursor()
-                        ready(cursor)
+                        val start = if (msg.has("start")) msg.cursor("start") else 0L
+                        val head = if (msg.has("head")) msg.cursor("head") else cursor
+                        require(start <= cursor && head - cursor in 0L..128L)
+                        started = true
+                        // Events before this device enrolled were never owed to it.
+                        val expected = maxOf(after, start)
+                        if (cursor > expected) gap(cursor - expected)
+                        ready(cursor, head)
                     }
                     "ping" -> {
                         out.write("pong\n".toByteArray())
@@ -89,10 +108,18 @@ internal class PushTransport(
                         val pane = msg.getString("pane")
                         val kind = msg.getString("kind")
                         val status = msg.getString("status")
-                        require(pane.matches(Regex("[a-zA-Z0-9_.:%-]{1,100}")))
+                        require(!pane.startsWith("-") && pane.matches(Regex("[a-zA-Z0-9_.:%-]{1,100}")))
                         require(kind.matches(Regex("[a-zA-Z0-9_. -]{1,64}")))
                         require(status in setOf("blocked", "done", "error"))
-                        receive(Event(n, pane, kind, status))
+                        val terminal = msg.opt("terminal") as? String
+                        val session = msg.opt("session") as? String
+                        val event = if (terminal != null && identity.matches(terminal) &&
+                            (!msg.has("session") || session != null && identity.matches(session))) {
+                            Event(n, pane, kind, status, terminal, session.orEmpty())
+                        } else Event(n, pane, kind, status)
+                        // A slow listener can fall behind retention on a live channel too.
+                        if (n > cursor + 1) gap(n - cursor - 1)
+                        receive(event)
                         cursor = n
                     }
                     else -> throw IOException("无法识别主机事件")

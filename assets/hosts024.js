@@ -1,7 +1,8 @@
 "use strict";
 // Keep the discovery result separate from enabled services. Turning off a service
 // must hide its panes even if a scan that started earlier is still in flight.
-const hostKinds = ["Herdr TUI", "Herdr Core", "Tmux"];
+const serviceByBackend = {herdr:"Herdr TUI",core:"Herdr Core",tmux:"Tmux"};
+const hostKinds = Object.values(serviceByBackend);
 const serviceKey = (h) => "host-services:" + h.id;
 function hostServices(h) {
   if (h.servicePrefs) return h.servicePrefs;
@@ -35,8 +36,7 @@ function filterHostServices(h, detected, items) {
   if (changed) persistHostServices(h);
   const active = detected.filter(k => !hostKinds.includes(k) || state.on.has(k));
   h.backends = active.length ? active : ["SSH"];
-  const byBackend = {herdr:"Herdr TUI",core:"Herdr Core",tmux:"Tmux"};
-  return items.filter(p => !byBackend[p.backend] || state.on.has(byBackend[p.backend]));
+  return items.filter(p => !serviceByBackend[p.backend] || state.on.has(serviceByBackend[p.backend]));
 }
 const hostAddress = h => {
   const addr = h.addr || "";

@@ -99,9 +99,9 @@ const watch = (client, cursor = 0, socket = primary, respond = true) =>
   launch(["--input-type=commonjs", "-e", asset, "--", "watch", client, socket, "herdr", String(cursor)],
     undefined, {}, respond);
 
-async function connected(w, cursor) {
+async function connected(w, cursor, start = 0, head = cursor) {
   await until("watch ready", () => w.lines.length || w.code !== undefined);
-  assert.deepEqual(w.lines[0], ready(cursor), w.errors);
+  assert.deepEqual(w.lines[0], { ...ready(cursor), start, head }, w.errors);
   return w;
 }
 
@@ -150,8 +150,25 @@ async function run() {
   for (const file of [journal, join(root, "push.cjs"), join(root, "herdr-plugin.toml")]) {
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   }
+  const hook = join(root, "push.cjs");
+  const installed = fs.readFileSync(hook, "utf8");
+  const beforeRefresh = fs.readFileSync(journal, "utf8");
+  const previous = process.env.PUSH_TEST_LEGACY_HOOK;
+  const old = previous && fs.readFileSync(previous, "utf8");
+  const legacy = old && old.slice(old.indexOf("function main()"));
+  const edited = (legacy || installed).slice(0, -1) + " ";
+  fs.writeFileSync(hook, edited);
   const a = await connected(watch(phone), 0);
+  assert.equal(fs.readFileSync(hook, "utf8"), edited);
+  fs.writeFileSync(hook, legacy || installed);
+  await exit(watch(other), 42);
+  assert.equal(fs.readFileSync(hook, "utf8"), legacy || installed);
   const b = await connected(watch(tablet), 0);
+  assert.equal(fs.readFileSync(hook, "utf8"), installed);
+  assert.equal(fs.readFileSync(journal, "utf8"), beforeRefresh);
+  pass("Watch preserves local hook edits and enrollment data");
+  if (legacy) pass("Only an enrolled watch refreshes the exact stock hook from 6828680");
+  await exit(watch(phone, Number.MAX_SAFE_INTEGER + 1), 1);
   const silent = process.env.PUSH_TEST_TIMEOUT === "1" && await connected(watch(phone, 0, primary, false), 0);
   await server(named);
   assert.deepEqual((await exit(enroll(other, named), 0)).lines, [ready(0)]);
@@ -185,7 +202,9 @@ async function run() {
   assert.deepEqual(c.events.map(e => [e.pane, e.kind, e.status]), [[separate, "claude", "blocked"]]);
   for (const [i, e] of a.events.entries()) {
     assert(e.ts >= start && e.ts <= Math.floor(Date.now() / 1000));
-    assert.deepEqual(e, { type: "event", cursor: i + 1, pane: e.pane, kind: "codex", status: e.status, ts: e.ts });
+    const terminal = api(primary, "agent", "get", e.pane).agent.terminal_id;
+    assert.match(terminal, /^term_[a-f0-9]+$/);
+    assert.deepEqual(e, { type: "event", cursor: i + 1, pane: e.pane, kind: "codex", status: e.status, ts: e.ts, terminal });
   }
   const logs = api(primary, "plugin", "log", "list", "--plugin", id).logs;
   assert(logs.some(r => r.event === "pane.agent_status_changed" && r.exit_code === 0));
@@ -202,25 +221,41 @@ async function run() {
   report(primary, missed, "blocked");
   // report-agent 0.9.5 cannot emit "error". Exercise this wire case with
   // a synthetic agent get response and the installed production script.
-  const lookup = join(home, "lookup");
+  function simulate(sample) {
+    const lookup = join(home, "lookup-" + randomUUID());
+    fs.writeFileSync(lookup, "#!/bin/sh\necho '" + JSON.stringify({ result: { agent: sample } }) + "'\n", { mode: 0o700 });
+    return exit(launch([join(root, "push.cjs"), "hook"], "", {
+      HERDR_BIN_PATH: lookup, HERDR_SOCKET_PATH: named, HERDR_PLUGIN_CONFIG_DIR: config,
+      HERDR_PLUGIN_EVENT_JSON: JSON.stringify({ event: "pane_agent_status_changed", data: sample }),
+    }), 0);
+  }
   const sample = { pane_id: separate, agent_status: "error", agent: "not/a/label", state_change_seq: 7 };
-  fs.writeFileSync(lookup, "#!/bin/sh\necho '" + JSON.stringify({ result: { agent: sample } }) + "'\n", { mode: 0o700 });
-  const simulated = launch([join(root, "push.cjs"), "hook"], "", {
-    HERDR_BIN_PATH: lookup, HERDR_SOCKET_PATH: named, HERDR_PLUGIN_CONFIG_DIR: config,
-    HERDR_PLUGIN_EVENT_JSON: JSON.stringify({ event: "pane_agent_status_changed", data: sample }),
-  });
-  await exit(simulated, 0);
-  await until("synthetic error event", () => c.events.length === 2);
-  assert.equal(c.events[1].status, "error");
-  assert.equal(c.events[1].kind, "unknown");
+  await Promise.all([
+    simulate({ ...sample, terminal_id: "term_a", agent_session: { kind: "path", value: "/hidden/path" } }),
+    simulate({ ...sample, pane_id: "w2:p2", terminal_id: "term_b", agent_session: { kind: "id", value: "session-1" } }),
+    simulate({ ...sample, pane_id: "w2:p3", terminal_id: "/hidden/path" }),
+  ]);
+  await until("synthetic error events", () => c.events.length === 4);
+  for (const e of c.events.slice(1)) {
+    assert.equal(e.status, "error");
+    assert.equal(e.kind, "unknown");
+    if (e.pane === "w2:p2") {
+      assert.equal(e.terminal, "term_b");
+      assert.equal(e.session, "session-1");
+    } else {
+      assert(!("terminal" in e || "session" in e));
+    }
+  }
+  assert(!fs.readFileSync(journal, "utf8").includes("/hidden/path"));
   pass("Synthetic error survives the hook while an invalid agent label is discarded");
+  pass("Real terminal IDs and safe session IDs survive. Path-valued identities stay out of the journal");
   await until("second phone stays subscribed", () => b.events.length === 3);
-  const resumed = await connected(watch(phone, 2), 2);
+  const resumed = await connected(watch(phone, 2), 2, 0, 3);
   await until("offline delivery", () => resumed.events.length);
   assert.deepEqual(resumed.events, [b.events[2]]);
   assert.equal(resumed.events[0].pane, missed);
   assert.deepEqual((await exit(enroll(late), 0)).lines, [ready(3)]);
-  const d = await connected(watch(late), 3);
+  const d = await connected(watch(late), 3, 3);
   await remove(late);
   await exit(d, 42);
   assert.deepEqual(d.events, []);
@@ -235,14 +270,17 @@ async function run() {
   const s = state.sessions.find(row => row.events[0].kind === "claude");
   s.cursor = 128;
   s.events = Array.from({ length: 128 }, (_, i) => ({ ...s.events[0], cursor: i + 1 }));
-  fs.writeFileSync(journal, JSON.stringify(state));
+  delete s.events[1].terminal; // v1 hooks installed before navigation support
+  fs.writeFileSync(journal + ".new", JSON.stringify(state), { mode: 0o600 });
+  fs.renameSync(journal + ".new", journal);
   const newest = pane(named);
   report(named, newest, "blocked");
   await until("bounded journal", () => read(journal).sessions.some(row => row.cursor === 129));
   assert.equal(read(journal).sessions.find(row => row.cursor === 129).events.length, 128);
-  const backlog = await connected(watch(other, 0, named), 1);
+  const backlog = await connected(watch(other, 0, named), 1, 0, 129);
   await until("bounded replay", () => backlog.events.length === 128);
   assert.deepEqual(backlog.events.map(e => e.cursor), Array.from({ length: 128 }, (_, i) => i + 2));
+  assert(!("terminal" in backlog.events[0]));
   assert.equal(backlog.events.at(-1).pane, newest);
   await remove(other, named);
   await exit(backlog, 42);
@@ -266,7 +304,9 @@ async function run() {
   assert(!fs.existsSync(root));
   await exit(enroll(phone), 0);
   command(primary, "plugin", "disable", id);
+  if (legacy) fs.writeFileSync(hook, legacy);
   await exit(watch(phone), 42);
+  if (legacy) assert.equal(fs.readFileSync(hook, "utf8"), legacy);
   assert.equal(plugins().find(p => p.plugin_id === id).enabled, false);
   await remove(phone);
   assert(!fs.existsSync(root));

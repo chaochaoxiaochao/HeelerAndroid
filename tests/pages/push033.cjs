@@ -7,12 +7,17 @@ withFixturePage(async p => {
       backends:["Herdr TUI"],items:[],servicePrefs:{known:new Set(["Herdr TUI"]),on:new Set(["Herdr TUI"])}};
     window.mock={state:"off",granted:false,events:[]};
     window.Android={
-      pushState:()=>mock.state,notificationsAllowed:()=>mock.granted,
+      pushState:()=>mock.state,pushGap:()=>mock.receipt,notificationsAllowed:()=>mock.granted,
       call(n,op,raw){
         const args=JSON.parse(raw);
         mock.events.push(op);
         if(op==="permission")return reply(n,mock.granted);
         if(args.id!==hostExample.id)throw Error("Unexpected target");
+        if(op==="pushAcknowledge"){
+          if(args.receipt!==mock.receipt)return reply(n,false);
+          mock.receipt="";
+          return reply(n,true);
+        }
         if(op==="pushSubscribe")mock.state="starting";
         else if(op==="pushPause")mock.state="paused";
         else if(op==="pushUnsubscribe"){
@@ -42,6 +47,16 @@ withFixturePage(async p => {
   await p.evaluate(()=>{mock.state="online";toast("")});
   await p.waitForFunction(()=>document.querySelector('[aria-label="Test Mac"] .sValue')?.textContent==="已连接",null,{timeout:5000});
   console.log("PASS user confirmation, denial, explicit opt-in and live connection status");
+  await p.evaluate(()=>{mock.receipt="1:first";notificationSettings()});
+  await hit("1 条通知未能补发");
+  await p.evaluate(()=>{mock.receipt="3:next"});
+  await hit("我知道了");
+  await hit("3 条通知未能补发");
+  await hit("我知道了");
+  assert.deepEqual(await events(),["pushAcknowledge","pushAcknowledge"]);
+  assert.equal(await p.getByRole("button",{name:"3 条通知未能补发"}).count(),0);
+  assert.equal(await state(),"已连接");
+  console.log("PASS gap remains visible until acknowledged and stale confirmation preserves a newer gap");
   for (const width of [320,390,440]) {
     await p.setViewportSize({width,height:800});
     assert.ok(await p.evaluate(()=>main.scrollWidth===main.clientWidth));

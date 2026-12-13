@@ -827,30 +827,103 @@ const targetID = (p) =>
     p.core?.session,
   ]);
 const staleAgent = "会话已结束或目标已改变，未发送。请返回列表重新打开。";
+// Read the selected backend directly. A regular inventory() can skip a busy
+// host, and probing unrelated services and repositories can take much longer.
+async function freshPane(host, backend, id) {
+  let items, terminal;
+  if (backend === "tmux") {
+    items = fromTmux(host, await exec(host, tmuxInventoryCommand()));
+  } else if (backend === "core") {
+    items = (await coreInventory(host)) || [];
+  } else if (backend === "herdr") {
+    const { snapshot } = await rpc(host, "session.snapshot");
+    const agents = snapshot.agents.filter(a => a.pane_id === id);
+    if (agents.length > 1) throw Error(staleAgent);
+    terminal = agents[0]?.terminal_id;
+    items = fromSnapshot(host, snapshot);
+  } else throw Error("该会话不支持 Agent 操作");
+  const matches = items.filter(x => x.id === id);
+  if (matches.length !== 1 || (terminal != null && terminal !== matches[0].terminal)) throw Error(staleAgent);
+  return matches[0];
+}
+
+function matchesAgentNotification(p, {kind, terminal = "", session = "", identity}) {
+  if (!p.agent || p.kind !== kind || String(p.terminal ?? "") !== terminal ||
+      (p.session?.value ?? "") !== session) return false;
+  // A tmux shell can outlive its foreground job. Core can recycle an address.
+  if (p.backend === "tmux" && !p.foreground) return false;
+  if (p.backend === "core" && (!p.pid || p.created == null)) return false;
+  if (identity) return identity === targetID(p);
+  // The background hook provides a Herdr terminal and, when present, an
+  // ID-valued session. Never downgrade a path or a changed session to a pane.
+  return p.backend === "herdr" && (!p.session || (p.session.kind === "id" && !!session));
+}
+
+async function openAgentNotification(target) {
+  if (afterDirectCommit(() => openAgentNotification(target))) return;
+  const unavailable = "通知中的 Agent 已不可用，请检查主机连接或从列表重新选择。";
+  if (!hosts.length) return toast(unavailable);
+  if (overlay.querySelector("[data-edited],[data-busy],#dirPicker")) return toast("请先完成当前编辑或操作。");
+  go(0);
+  // go(), openPane() and subsequent taps dismiss the sheet, invalidating this
+  // request if the user navigates while the remote host is responding.
+  const revision = modalRevision;
+  const { host, backend, pane, kind, terminal = "", session = "", identity = "" } = target || {};
+  const [machine, duplicate] = hosts.filter(h => h.id === host);
+  const enabled = () => !demo && machine && !duplicate && !machine.demo && hosts.includes(machine) &&
+    machine.online && !machine.removing && !machine.connecting && hostServices(machine).on.has(serviceByBackend[backend]);
+  if (![host, backend, pane, kind].every(s => typeof s === "string" && s.trim()) ||
+      ![terminal, session, identity].every(s => typeof s === "string") ||
+      (backend === "herdr" ? !terminal.trim() : !identity) || !enabled()) return toast(unavailable);
+
+  toast("正在查找 Agent…");
+  const previous = machine.items;
+  let p;
+  try {
+    p = await freshPane(machine, backend, pane);
+    if (revision === modalRevision && enabled() && p.kind === "devin" && backend === "tmux" && identity === targetID(p))
+      await discoverDevin(p);
+  } catch {
+    if (revision === modalRevision) toast(unavailable);
+    return;
+  }
+  if (revision !== modalRevision) return;
+  if (!enabled() || !matchesAgentNotification(p, target)) return toast(unavailable);
+
+  // A background event can arrive before the first poll that sees this pane.
+  // Publish just the verified row so other panes keep their poll history.
+  if (previous !== machine.items) {
+    p = liveRow(p, targetID(p));
+    if (!p) return toast(unavailable);
+  } else {
+    const rows = machine.items ??= [];
+    const index = rows.findIndex(x => x.backend === backend && x.id === pane);
+    if (index < 0) rows.push(p);
+    else {
+      const old = rows[index];
+      if (old.cwd === p.cwd) Object.assign(p, { branch: old.branch, diff: old.diff });
+      rows[index] = p;
+    }
+  }
+  toast("");
+  // A notification is a request to view the conversation. Attaching to the
+  // PTY, taking control or sending any input requires a separate user action.
+  openPane(p, "chat");
+}
+
 async function verifyPane(p, listTarget = null) {
   const stillHere = () => listTarget ? !current && liveRow(p, listTarget) : current === p;
   if (!stillHere()) throw Error(staleAgent);
   if (demo) return p;
   const local = p.host.items?.find((x) => x.key === p.key);
   if (!p.host.online || !local || targetID(p) !== targetID(local)) throw Error(staleAgent);
-  let items;
-  if (p.backend === "tmux") {
-    const raw = await exec(p.host, tmuxInventoryCommand());
-    items = fromTmux(p.host, raw);
-  } else if (p.backend === "core") {
-    items = (await coreInventory(p.host)) || [];
-  } else if (p.backend === "herdr") {
-    items = fromSnapshot(p.host, (await rpc(p.host, "session.snapshot")).snapshot);
-  } else throw Error("该会话不支持 Agent 操作");
-  const latest = items.find((x) => x.key === p.key);
-  if (p.kind === "devin" && p.backend === "tmux" && latest && targetID(p) === targetID(latest))
+  const latest = await freshPane(p.host, p.backend, p.id);
+  if (p.kind === "devin" && p.backend === "tmux" && targetID(p) === targetID(latest))
     await discoverDevin(latest);
-  if (items.filter(x => x.id === p.id).length !== 1) throw Error(staleAgent);
   if (
     p.backend === "tmux" &&
     p.agent &&
-    (!latest ||
-      latest.inMode !== "0" ||
+    (latest.inMode !== "0" ||
       !latest.pid ||
       !latest.serverPid ||
       !/^(codex|claude|claude-code|gemini|node|opencode|pi|grok|aider|amp|kiro-cli|droid|devin|agy|omp|bun)$/i.test(
@@ -858,7 +931,7 @@ async function verifyPane(p, listTarget = null) {
       ))
   )
     throw Error(staleAgent);
-  if (!stillHere() || !latest || targetID(p) !== targetID(latest) || !p.host.online) throw Error(staleAgent);
+  if (!stillHere() || targetID(p) !== targetID(latest) || !p.host.online) throw Error(staleAgent);
   return latest;
 }
 const tmuxNames = {
@@ -3074,4 +3147,4 @@ async function previewFile(h, path, backList) {
 }
 initializeAppearance();
 new MutationObserver(() => syncSystemBars()).observe(main, { attributes:true, attributeFilter:["class"] });
-boot().catch(showError);
+boot().then(() => window.Android?.agentNotificationsReady?.()).catch(showError);

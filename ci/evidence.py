@@ -70,6 +70,11 @@ def verify_device(root):
     push = passed(device / "push.log", android=True)
     require("Remote notification reopened app, unsubscribe removed plugin and local notifications" in push,
             "Missing SSH notification test")
+    for marker in ("Android live retention gap warned once and kept the newer event",
+                   "Android notification opened the exact Herdr Agent and restored its draft",
+                   "Android stale notification did not switch Agents",
+                   "Android cold notification verified target after reconnect and rejected forged intents"):
+        require(marker in push, f"Missing Android notification test: {marker}")
     for tool in ("OpenCode ", "OMP ", "devin-", "droid-"):
         actions = [s for s in push if s.startswith("Android and SSH " + tool)]
         require(len(actions) >= 4, f"Incomplete approval checks for {tool}")
@@ -81,7 +86,8 @@ def verify_device(root):
     require("Subscription ready for cold start and sleep checks" in idle, "Missing idle setup")
     delivery = passed(root / "idle/idle.log", 5)
     for marker in ("force-stopped,", "replayed on explicit launch,", "background with display off,",
-                   "after leaving deep idle without reopening the app,", "six distinct events,"):
+                   "after leaving deep idle without reopening the app,", "six distinct events,",
+                   "129 offline changes, one durable gap and 128 retained events summarized once"):
         require(any(s.startswith(marker) for s in delivery), f"Missing notification check: {marker}")
 
 
@@ -101,6 +107,13 @@ def verify_ci(root):
     for version in ("3.4", "3.5a"):
         verify_resumes(root / ("tmux-" + version), version)
     logs = root / "logs"
+    for name, marker in (
+        ("notification-open", "Agent notification routing"),
+        ("push033", "gap remains visible until acknowledged and stale confirmation preserves a newer gap"),
+        ("push-ssh", "SSH retention gaps warn once before catch-up and live delivery of all 128 retained events"),
+        ("push-ssh", "New enrollment, exactly 128 events and a host rollback produce no false gap"),
+    ):
+        require(marker in passed(logs / (name + ".txt")), f"Missing notification evidence: {marker}")
     for name, minimum in (("navigation029", 29), ("resume", 16), ("history031", 3), ("contrast029", 25)):
         passed(logs / (name + ".txt"), minimum)
     for name, marker in (("approval032", "78 offline approval scenarios"), ("approval033", "97 offline scenarios,"),

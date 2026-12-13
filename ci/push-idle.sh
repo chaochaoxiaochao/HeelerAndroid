@@ -127,3 +127,53 @@ confirm_delivery "after leaving deep idle without reopening the app" 6
 sleep 5
 [[ $(receipts) = "$expected" && $(state) = 6 ]]
 echo "PASS six distinct events, no missing or extra notification after wake"
+
+# Simulate 129 offline changes after the six real transitions. Seed the same
+# private journal used by the live plugin. Only the newest 128 survive.
+device am force-stop "$package"
+[[ -z $(device pidof "$package" || :) && $(state) = 6 ]]
+python3 - "$journal" <<'PY'
+import json, os, sys, tempfile
+path = sys.argv[1]
+with open(path) as f:
+    state = json.load(f)
+session, = state["sessions"]
+template = session["events"][-1]
+session["cursor"] = 135
+session["events"] = [dict(template, cursor=n) for n in range(8, 136)]
+with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), delete=False) as f:
+    json.dump(state, f)
+os.replace(f.name, path)
+PY
+retention_receipt() {
+  # Inspect only the cursor and gap receipt of this isolated test profile.
+  device run-as "$package" cat shared_prefs/subscriptions.xml | python3 -c '
+import sys, xml.etree.ElementTree as ET
+try:
+    entries = {e.get("name"):e for e in ET.parse(sys.stdin).getroot()}
+    if entries["cursor:fixturepush033"].get("value") == "135":
+        value=entries["gap:fixturepush033"].text
+        if value.startswith("1:"): print(value)
+except (ET.ParseError, KeyError): pass'
+}
+timeout 45 adb shell am start -W -n dev.heeler/.Main >/dev/null
+receipt=""
+for _ in {1..60}; do
+  notices="$(device cmd notification list | awk -F'|' '$2=="dev.heeler" {print $4}')"
+  if grep -Fxq 'gap:fixturepush033' <<<"$notices" && grep -Fxq 'replay:fixturepush033' <<<"$notices"; then
+    receipt="$(retention_receipt || :)"
+    if [[ -n "$receipt" ]]; then break; fi
+  fi
+  sleep 1
+done
+[[ -n "$receipt" && -z $(receipts) ]]
+device am force-stop "$package"
+timeout 45 adb shell am start -W -n dev.heeler/.Main >/dev/null
+sleep 8
+[[ $(retention_receipt) = "$receipt" ]]
+[[ -z $(receipts) ]]
+if device cmd notification list | awk -F'|' '$2=="dev.heeler" {print $4}' | grep -Ex '(gap|replay):fixturepush033'; then
+  echo "Duplicate warning after restart" >&2
+  exit 1
+fi
+echo "PASS 129 offline changes, one durable gap and 128 retained events summarized once"

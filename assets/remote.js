@@ -298,7 +298,11 @@ async function inventory(h) {
           p.branch = old.branch;
         }
         if (p.agent && old.status !== p.status && ["blocked", "done", "error"].includes(p.status) && localStorage.notify === "1")
-          call("notify", { id: p.key, backend: p.backend, host: h.id, text: p.name + " · " + agentStatusTitle(p.status) }).catch(showError);
+          call("notify", {
+            id: p.key, backend: p.backend, host: h.id, text: p.name + " · " + agentStatusTitle(p.status),
+            pane: String(p.id), kind: p.kind, terminal: String(p.terminal ?? ""),
+            session: p.session?.value ?? "", identity: targetID(p),
+          }).catch(showError);
       }
     }
     h.items = items;

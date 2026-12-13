@@ -1,4 +1,6 @@
-# Heeler Android 0.2.14 复核清单
+# Heeler Android 0.2.15 复核清单
+
+0.2.15 新增[通知跳转回归](tests/pages/notification-open.cjs)、[主机保留窗口与多设备测试](tests/functional/push-host.md)及[Android 系统通知验证](tests/device/remote.md)。旧版表格中的通知待办保留作历史记录。单条提醒只打开已验证的 Agent 对话，汇总不指向单个 Agent。被主机淘汰的内容无法恢复。
 
 ### 本版验收范围
 

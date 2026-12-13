@@ -46,6 +46,18 @@ class PushService : Service() {
         }
         @JvmStatic fun covers(c: Context, id: String) = state(c, id) == "online"
 
+        // Count and revision stay visible in Settings even if Android limits
+        // the notification drawer. An old tap must not clear a newer warning.
+        @JvmStatic fun gapReceipt(c: Context, id: String): String =
+            prefs(c).getString("gap:$id", "").orEmpty()
+
+        @JvmStatic fun acknowledge(c: Context, id: String, receipt: String): Boolean = synchronized(lock) {
+            if (receipt.isEmpty() || receipt != gapReceipt(c, id)) return@synchronized false
+            check(prefs(c).edit().remove("gap:$id").commit())
+            c.getSystemService(NotificationManager::class.java).cancel("gap:$id", 0)
+            true
+        }
+
         @JvmStatic fun resumeEnabled(c: Context) {
             if (enabled(prefs(c)).isEmpty() || !allowed(c)) return
             try {
@@ -108,7 +120,8 @@ class PushService : Service() {
                     throw IOException("本机已暂停。连接主机后可重试移除订阅。")
                 }
                 synchronized(lock) {
-                    if (client(p, id) == key) check(p.edit().remove("client:$id").remove("cursor:$id").commit())
+                    if (client(p, id) == key) check(p.edit().remove("client:$id").remove("cursor:$id")
+                        .remove("gap:$id").commit())
                 }
                 return true
             } finally {
@@ -121,10 +134,12 @@ class PushService : Service() {
             synchronized(lock) {
                 if (!p.contains("client:$id")) return
                 val edit = p.edit().remove("active:$id").remove("pending:$id").remove("via:$id")
-                if (forget) edit.remove("client:$id").remove("cursor:$id")
+                if (forget) edit.remove("client:$id").remove("cursor:$id").remove("gap:$id")
                 check(edit.commit())
                 states.remove(id)
                 val manager = c.getSystemService(NotificationManager::class.java)
+                manager.cancel("gap:$id", 0)
+                manager.cancel("replay:$id", 0)
                 manager.activeNotifications.filter { it.tag?.startsWith("push:$id:") == true }
                     .forEach { manager.cancel(it.tag, it.id) }
             }
@@ -209,12 +224,30 @@ class PushService : Service() {
             if (!active() || states.put(id, s) == s) return
             main.post { if (active() && instance === this@PushService) manager.notify(NOTICE, ongoing()) }
         }
-        private fun save(cursor: Long) {
-            check(active() && store.edit().putLong("cursor:$id", cursor).commit())
+        private fun summary(tag: String, title: String, text: String) {
+            val note = Notification.Builder(this@PushService, "agents")
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle(title).setContentText(text)
+                .setContentIntent(open()).setAutoCancel(true).setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE).build()
+            manager.notify("$tag:$id", 0, note)
         }
 
-        private fun event(e: PushTransport.Event) = synchronized(lock) {
-            check(active() && allowed(this@PushService))
+        // Commit the gap and cursor together, including a jump while already
+        // connected. Reconnecting at the saved cursor must not count it twice.
+        private fun save(cursor: Long, lost: Long) {
+            check(active())
+            val edit = store.edit().putLong("cursor:$id", cursor)
+            if (lost > 0) {
+                val previous = gapReceipt(this@PushService, id).substringBefore(':').toLongOrNull() ?: 0
+                val count = Math.addExact(previous, lost)
+                edit.putString("gap:$id", "$count:${UUID.randomUUID()}")
+                summary("gap", "Heeler · 通知有缺失", "有 $count 条较早的通知已超出主机保留范围")
+            }
+            check(edit.commit())
+        }
+
+        private fun event(e: PushTransport.Event, key: SecretKey) {
             val title = when (e.status) {
                 "blocked" -> "等待回应"
                 "done" -> "已完成"
@@ -225,10 +258,12 @@ class PushService : Service() {
             val note = Notification.Builder(this@PushService, "agents")
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentTitle("Heeler · " + e.kind).setContentText(title)
-                .setContentIntent(open()).setAutoCancel(true).setOnlyAlertOnce(true)
+                .setContentIntent(AgentNotification.open(this@PushService, key, JSONObject()
+                    .put("host", id).put("backend", "herdr").put("pane", e.pane)
+                    .put("kind", e.kind).put("terminal", e.terminal).put("session", e.session), token))
+                .setAutoCancel(true).setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).build()
             manager.notify("push:$id:${e.pane}:${e.status}", e.cursor.toInt(), note)
-            save(e.cursor)
         }
 
         private fun connect() {
@@ -252,10 +287,34 @@ class PushService : Service() {
             check(active() && remote.connect() && active())
             remote.init(profile.optString("sock"))
             val reader = transport(this@PushService, clientId, remote.socket, profile)
-            reader.watch(remote, store.getLong("cursor:$id", 0), { cursor ->
-                synchronized(lock) { save(cursor) }
+            var lost = 0L
+            var through = 0L
+            var batched = 0
+            reader.watch(remote, store.getLong("cursor:$id", 0), { cursor, head ->
+                synchronized(lock) {
+                    save(cursor, lost)
+                    lost = 0
+                    // Avoid exhausting Android's per-app notification slots.
+                    // Small replays and all subsequent live events stay individual.
+                    if (head - cursor > 8) through = head
+                }
                 update("online")
-            }, ::event)
+            }, { e ->
+                synchronized(lock) {
+                    check(active() && allowed(this@PushService))
+                    if (e.cursor <= through) batched++
+                    if (e.cursor >= through) {
+                        if (batched > 0) {
+                            summary("replay", "Heeler · 离线通知", "已补收 $batched 条通知，请查看 Agent 当前状态")
+                            batched = 0
+                        }
+                        if (e.cursor > through) event(e, key)
+                        // No intermediate advancement if the replay was interrupted.
+                        save(e.cursor, lost)
+                        lost = 0
+                    }
+                }
+            }, { count -> lost = Math.addExact(lost, count) })
         }
         private fun close() {
             direct?.session?.disconnect()

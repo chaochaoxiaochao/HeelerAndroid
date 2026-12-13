@@ -536,6 +536,37 @@ public final class DeviceChecks extends Instrumentation {
     waitFor("document.querySelector('.welcome')");
   }
 
+  // Warm taps use actual notification PendingIntents in PushChecks. Exercise
+  // the same sealed request with no Activity or WebView to receive it yet.
+  void coldAgentNotification(Remote r, String host) throws Exception {
+    JSONObject row = new JSONObject(r.exec("herdr workspace create --cwd \"$HOME\""))
+        .getJSONObject("result").getJSONObject("root_pane");
+    String pane = row.getString("pane_id");
+    if (!pane.matches("[a-zA-Z0-9:._]+")) throw new AssertionError("Unexpected pane ID");
+    r.exec("herdr pane report-agent " + pane + " --source fixture --agent codex --state blocked");
+    eval("window.coldTarget=null;freshPane(hosts[0],'herdr'," + JSONObject.quote(pane)
+        + ").then(p=>{coldTarget={host:p.host.id,backend:p.backend,pane:p.id,kind:p.kind,"
+        + "terminal:p.terminal,session:p.session?.value??'',identity:targetID(p)}});true");
+    waitFor("window.coldTarget?.kind==='codex'");
+    JSONObject target = new JSONObject(eval("window.coldTarget"));
+    Main old = main;
+    Intent tap = AgentNotification.intentFor(old, old.key, target, null);
+    Intent forged = new Intent(tap).putExtra("sealed", new byte[32]);
+    if (!AgentNotification.isTap(tap) || AgentNotification.resolve(old, old.key, forged) != null ||
+        AgentNotification.resolve(old, old.key, new Intent(tap).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)) != null)
+      throw new AssertionError("Unexpected handling of forged or historical intent");
+    runOnMainSync(old::finish);
+    long deadline = SystemClock.elapsedRealtime() + 15_000;
+    while (!old.closed && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100);
+    if (!old.closed) throw new AssertionError("Old activity is still running");
+    main = (Main) startActivitySync(tap.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    if (old == main) throw new AssertionError("Activity was reused");
+    waitFor("window.document.querySelector('main.detail.chat-view #draft') && current?.host.id===" +
+        JSONObject.quote(host) + " && current.id===" + JSONObject.quote(pane) +
+        " && current.terminal===" + JSONObject.quote(row.getString("terminal_id")) + " && !tid");
+    pass("Android cold notification verified target after reconnect and rejected forged intents");
+  }
+
   // Reuse the already verified ephemeral SSH connection. No host, password or
   // account is persisted. The local sshd forces a fixed echo program.
   void webEcho(Remote ssh) throws Exception {

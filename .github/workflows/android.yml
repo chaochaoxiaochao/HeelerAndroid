@@ -82,8 +82,19 @@ jobs:
           ln -s plugin upstream/heeler-pair
       - name: Test encrypted notification delivery through the pinned relay using a local APNs substitute
         run: PUSH_REQUIRE_ALL=1 bash tests/functional/push032.sh
+      - name: Load the unmodified 0.2.14 notification hook for upgrade tests
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: chaochaoxiaochao/HeelerAndroid
+          ref: ec9cfa74872789bfe4e03a1dc0a0e96306b16b9e
+          path: legacy
+          sparse-checkout: assets/host
+          persist-credentials: false
       - name: Test the Android event plugin on private Herdr servers
-        run: PATH="$RUNNER_TEMP:$PATH" PUSH_TEST_TIMEOUT=1 node tests/functional/push-host.cjs
+        run: |
+          export PUSH_TEST_LEGACY_HOOK="$PWD/legacy/assets/host/push.cjs"
+          PATH="$RUNNER_TEMP:$PATH" PUSH_TEST_TIMEOUT=1 node tests/functional/push-host.cjs | tee "$RUNNER_TEMP/hook.log"
+          grep -Fx 'PASS Only an enrolled watch refreshes the exact stock hook from 6828680' "$RUNNER_TEMP/hook.log"
       - name: Install plugin, verify events and usage, test v1–v3 codes and real expiry
         id: pair
         run: |
@@ -190,7 +201,7 @@ jobs:
           echo "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d  $RUNNER_TEMP/herdr" | sha256sum --check
           chmod +x "$RUNNER_TEMP/herdr"
           export KOTLIN_LIB="$(echo "${GRADLE_USER_HOME:-$HOME/.gradle}"/wrapper/dists/gradle-8.9-bin/*/gradle-8.9/lib)"
-          PUSH_TEST_ROOT="$HOME" PATH="$RUNNER_TEMP:/usr/sbin:$PATH" bash tests/functional/push-host-ssh.sh
+          PUSH_TEST_ROOT="$HOME" PATH="$RUNNER_TEMP:/usr/sbin:$PATH" bash tests/functional/push-host-ssh.sh | tee build/ci/logs/push-ssh.txt
 
       - name: Test protocol, plugin, SSH, input modes and UI
         run: bash ci/test.sh

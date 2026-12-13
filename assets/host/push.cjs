@@ -99,7 +99,8 @@ function main() {
     const fd = fs.openSync(join(root, "state.json"), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     try {
       const file = fs.fstatSync(fd);
-      if (!file.isFile() || file.uid !== process.getuid() || (file.mode & 0o077) || file.size > 2 * 1024 * 1024) {
+      // Allow bounded terminal and session IDs on 32 × 128 retained records.
+      if (!file.isFile() || file.uid !== process.getuid() || (file.mode & 0o077) || file.size > 3 * 1024 * 1024) {
         throw Error("通知记录无效");
       }
       const state = JSON.parse(fs.readFileSync(fd, "utf8"));
@@ -112,6 +113,7 @@ function main() {
 
   const session = state => state.sessions.find(s => s.scope === scope);
   const save = state => write("state.json", JSON.stringify(state));
+  const hookSource = () => main.toString() + "\nmain();\n";
 
   function register() {
     const remove = operation === "uninstall";
@@ -157,7 +159,7 @@ function main() {
     let added = false;
     try {
       // Install this exact bundled program, including when it arrived on stdin.
-      const source = main.toString() + "\nmain();\n";
+      const source = hookSource();
       const matches = (name, expected) => {
         const file = join(root, name);
         return fs.existsSync(file) && fs.lstatSync(file).isFile() && fs.readFileSync(file, "utf8") === expected;
@@ -180,6 +182,15 @@ function main() {
       throw e;
     }
     return { type: "ready", cursor: s.cursor };
+  }
+
+  // Never store a path-valued session. An incomplete or unsafe identity can
+  // still deliver a status, but must not target a possibly reused pane.
+  function identity(terminal, session) {
+    const valid = value => typeof value === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.:%-]{0,127}$/.test(value);
+    if (!valid(terminal)) return {};
+    if (session === undefined) return { terminal };
+    return valid(session) ? { terminal, session } : {};
   }
 
   async function record() {
@@ -206,6 +217,8 @@ function main() {
     // revision. Only the latest hook may post after its own debounce.
     const current = confirmed();
     if (!current || observed.terminal_id !== current.terminal_id ||
+        observed.agent_session?.value !== current.agent_session?.value ||
+        observed.agent_session?.kind !== current.agent_session?.kind ||
         observed.state_change_seq !== current.state_change_seq) return;
     const seq = current.state_change_seq;
     // On Herdr 0.9.5 the focused pane can report idle on completion.
@@ -213,6 +226,9 @@ function main() {
       current.completion_seq === seq ? "done" : reported;
     const agent = current.agent ?? data.agent;
     const kind = typeof agent === "string" && /^[A-Za-z0-9_. -]{1,64}$/.test(agent) ? agent : "unknown";
+    const agentSession = current.agent_session;
+    const target = agentSession == null ? identity(current.terminal_id) :
+      agentSession.kind === "id" ? identity(current.terminal_id, agentSession.value ?? null) : {};
     const revision = Number.isSafeInteger(seq) ? digest([current.terminal_id, seq].join(":")) : status;
     await locked(() => {
       const state = read();
@@ -224,14 +240,37 @@ function main() {
         last.revision = null;
       } else {
         if (last?.status === status && last.revision === revision) return;
-        s.events.push({ cursor: ++s.cursor, pane, kind, status, ts, revision });
+        s.events.push({ cursor: ++s.cursor, pane, kind, status, ts, revision, ...target });
         if (s.events.length > 128) s.events.shift();
       }
       save(state);
     });
   }
 
-  function watch() {
+  // A returning device can refresh the exact pre-navigation hook installed
+  // by 6828680. Never enroll, relink, or overwrite local edits during watch.
+  async function refreshHook(key) {
+    const file = join(root, "push.cjs");
+    const legacy = "bf1bcb7edaf9b2d54d6d83be7f1579929bd754c2835b9de572329f7d5ee7fd80";
+    function stock() {
+      privateDir(root, 0o077);
+      const stat = fs.lstatSync(file);
+      return stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077) &&
+        stat.size === 13155 && digest(fs.readFileSync(file)) === legacy;
+    }
+    try {
+      if (!stock()) return;
+      await locked(() => {
+        if (session(read())?.clients.some(c => c.key === key) && active(plugin()) && stock()) {
+          write("push.cjs", hookSource());
+        }
+      });
+    } catch {
+      // Existing status-only events remain readable if this optional update fails.
+    }
+  }
+
+  async function watch() {
     if (process.argv[1] === "-" || !/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) {
       throw Error("订阅需要双向 SSH 通道和有效游标");
     }
@@ -245,15 +284,18 @@ function main() {
         if (!generation) {
           generation = s.generation;
           const floor = s.events.length ? s.events[0].cursor - 1 : s.cursor;
+          if (![s.cursor, c.start, floor].every(n => Number.isSafeInteger(n) && n >= 0 && n <= s.cursor)) {
+            throw Error("通知记录游标无效");
+          }
           cursor = Math.max(floor, c.start, Math.min(s.cursor, Number(after)));
-          send({ type: "ready", cursor });
+          send({ type: "ready", cursor, start: c.start, head: s.cursor });
         }
         for (const e of s.events) {
           if (e.cursor <= cursor) continue;
           if (process.stdout.writableNeedDrain) return;
           const { pane, kind, status, ts } = e;
           cursor = e.cursor;
-          send({ type: "event", cursor, pane, kind, status, ts });
+          send({ type: "event", cursor, pane, kind, status, ts, ...identity(e.terminal, e.session) });
         }
       } catch (e) {
         fail(e);
@@ -263,6 +305,7 @@ function main() {
       if (!fs.existsSync(socket)) throw Error("Herdr 会话不可用");
       if (!active(plugin()) || !fs.existsSync(join(root, "push.cjs"))) missing();
     }
+    await refreshHook(key);
     check();
     // Watch the directory because the journal is replaced by atomic rename.
     // Register before the first read. Heartbeats also catch missed fs events.
@@ -310,7 +353,7 @@ function main() {
     config = fs.realpathSync(dir);
     root = join(config, "listener");
     if (hook) await record();
-    else if (operation === "watch") watch();
+    else if (operation === "watch") await watch();
     else send(await locked(register));
   }
 

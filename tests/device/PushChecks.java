@@ -1,7 +1,9 @@
 package dev.heeler;
 
+import android.app.ActivityOptions;
 import android.app.Notification;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -13,8 +15,12 @@ import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 
 /** Fresh CI emulator and a dedicated ephemeral sshd behind adb reverse only. */
+@android.annotation.TargetApi(35)
 final class PushChecks {
   private static final String ID="fixturepush033";
+  private static final String GAP="gap:"+ID;
+  private static final String UNAVAILABLE="!current && tab===0 && !overlay.childElementCount && "
+      +"document.querySelector('#toast')?.textContent.includes('通知中的 Agent')";
   private static void waitFor(String label, BooleanSupplier check) {
     long end=SystemClock.elapsedRealtime()+35000;
     while (!check.getAsBoolean()) {
@@ -22,18 +28,68 @@ final class PushChecks {
       SystemClock.sleep(250);
     }
   }
-  private static int count(NotificationManager manager, String title, String text) {
-    int seen=0;
+  private static boolean cleared(NotificationManager manager) {
     for (var entry : manager.getActiveNotifications()) {
-      if (entry.getTag()==null || !entry.getTag().startsWith("push:"+ID+":")) continue;
-      Notification n=entry.getNotification();
-      if (!"agents".equals(n.getChannelId()) || n.visibility!=Notification.VISIBILITY_PRIVATE
-          || (n.flags&Notification.FLAG_AUTO_CANCEL)==0 || n.contentIntent==null)
-        throw new AssertionError("Unexpected remote notification visibility or channel");
-      if (title.equals(n.extras.getString(Notification.EXTRA_TITLE)) &&
-          text.equals(n.extras.getString(Notification.EXTRA_TEXT))) seen++;
+      String tag=entry.getTag();
+      if (tag!=null && (tag.startsWith("push:"+ID+":") || tag.equals(GAP) || tag.equals("replay:"+ID)))
+        return false;
     }
-    return seen;
+    return true;
+  }
+  private static PendingIntent notification(NotificationManager manager, String tag, int after, String title, String text) {
+    PendingIntent[] match={null};
+    waitFor(tag,()->{
+      for (var entry : manager.getActiveNotifications()) {
+        if (!tag.equals(entry.getTag()) || entry.getId()<=after) continue;
+        Notification n=entry.getNotification();
+        PendingIntent tap=n.contentIntent;
+        if (match[0]!=null || !"agents".equals(n.getChannelId()) || n.visibility!=Notification.VISIBILITY_PRIVATE
+            || (n.flags&Notification.FLAG_AUTO_CANCEL)==0 || tap==null || !tap.isActivity() || !tap.isImmutable()
+            || !entry.getPackageName().equals(tap.getCreatorPackage())
+            || !title.equals(n.extras.getString(Notification.EXTRA_TITLE))
+            || !text.equals(n.extras.getString(Notification.EXTRA_TEXT)))
+          throw new AssertionError("Duplicate or unexpected notification for "+tag);
+        match[0]=tap;
+      }
+      return match[0]!=null;
+    });
+    return match[0];
+  }
+  private static final class Pane {
+    final String id, terminal, report;
+    Pane(Remote r) throws Exception {
+      JSONObject pane=new JSONObject(r.exec("herdr workspace create --cwd \"$HOME\""))
+          .getJSONObject("result").getJSONObject("root_pane");
+      id=pane.getString("pane_id");
+      terminal=pane.getString("terminal_id");
+      if (!id.matches("[a-zA-Z0-9:._]+") || terminal.isEmpty()) throw new AssertionError("Unexpected fixture pane");
+      report="herdr pane report-agent "+id+" --source fixture --agent codex --state ";
+    }
+    PendingIntent alert(NotificationManager manager, String state, int after) {
+      return notification(manager,"push:"+ID+":"+id+":"+state,after,
+          "Heeler · codex",state.equals("blocked") ? "等待回应" : "已完成");
+    }
+    void open(DeviceChecks t, PendingIntent tap, String draft) throws Exception {
+      // This instrumentation process sends the real notification intent. Android
+      // 15 requires the sender to opt into background activity launches.
+      tap.send(ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
+          ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle());
+      t.waitFor("!document.hidden && current?.host===hosts[0] && current.host.id==='"+ID+"'"
+          +" && current.agent && current.kind==='codex' && current.backend==='herdr'"
+          +" && current.id==="+JSONObject.quote(id)+" && current.terminal==="+JSONObject.quote(terminal)
+          +" && mode==='chat' && !terminal && !tid && !overlay.childElementCount"
+          +" && document.querySelector('main.detail.chat-view #draft')?.value==="+JSONObject.quote(draft));
+      if (!t.mainForTest().terminals.isEmpty()) throw new AssertionError("Notification attached a terminal");
+    }
+  }
+  private static void skipOneEvent(Remote r) throws Exception {
+    // Model a live watcher falling one event behind retention in this disposable
+    // host's journal. The next real Herdr hook will append event 4. Use the same
+    // atomic replacement and private mode as the plugin, without flooding Android.
+    r.exec("node -e 'const fs=require(\"node:fs\"), file=process.argv[1], state=JSON.parse(fs.readFileSync(file));"
+        +"const s=state.sessions[0]; if(state.sessions.length!==1 || s.cursor!==2) process.exit(1);"
+        +"s.cursor++;s.events=[];fs.writeFileSync(file+\".tmp\",JSON.stringify(state),{mode:0o600,flag:\"wx\"});"
+        +"fs.renameSync(file+\".tmp\",file)' \"$HOME/.config/herdr/plugins/config/heeler-android-push/listener/state.json\"");
   }
   private static void subscribe(DeviceChecks t) throws Exception {
     t.eval("notificationSettings()");
@@ -112,40 +168,96 @@ final class PushChecks {
       if (!t.getUiAutomation().performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
         throw new AssertionError("Cannot background activity");
       t.waitFor("document.hidden");
-      boolean[] hidden={false};
-      t.runOnMainSync(()->hidden[0]=m.getWindow().getDecorView().getWindowVisibility()!=View.VISIBLE);
-      if (!hidden[0]) throw new AssertionError("Activity still visible");
+      waitFor("activity behind Home",()->{
+        boolean[] hidden={false};
+        t.runOnMainSync(()->hidden[0]=m.getWindow().getDecorView().getWindowVisibility()!=View.VISIBLE
+            && !m.hasWindowFocus());
+        return hidden[0];
+      });
       // Call the test host, never the notification bridge. Real Herdr dispatches
       // its hooks. Blocked and done must both survive the hidden WebView.
-      String pane=new JSONObject(r.exec("herdr workspace create --cwd \"$HOME\""))
-        .getJSONObject("result").getJSONObject("root_pane").getString("pane_id");
-      if (!pane.matches("[a-zA-Z0-9:._]+")) throw new AssertionError("Unexpected fixture pane");
-      String report="herdr pane report-agent "+pane+" --source fixture --agent codex --state ";
-      r.exec(report+"blocked");
-      waitFor("background blocked",()->count(manager,"Heeler · codex","等待回应")==1);
+      var subscriptions=m.getSharedPreferences("subscriptions",0);
+      Pane first=new Pane(r);
+      r.exec(first.report+"blocked");
+      PendingIntent older=first.alert(manager,"blocked",0);
       t.pass("Remote Herdr blocked reached Android after Home through SSH");
-      r.exec(report+"working");
+      r.exec(first.report+"working");
       SystemClock.sleep(900);
-      r.exec(report+"idle");
-      waitFor("background completion",()->count(manager,"Heeler · codex","已完成")==1);
-      if (count(manager,"Heeler · codex","等待回应")!=1) throw new AssertionError("Lost earlier request");
+      r.exec(first.report+"idle");
+      PendingIntent done=first.alert(manager,"done",1);
+      if (!older.equals(first.alert(manager,"blocked",0)) || older.equals(done))
+        throw new AssertionError("Lost or overwritten earlier request");
+      waitFor("sequential events committed",()->subscriptions.getLong("cursor:"+ID,0)==2);
+      if (subscriptions.contains(GAP)) throw new AssertionError("Spurious gap on contiguous stream");
       t.pass("Separate completion and approval notifications survived while WebView hidden");
-      // Exercise the SystemUI intent and then real plugin removal via the page.
-      for (var entry:manager.getActiveNotifications()) {
-        if (entry.getTag()!=null && entry.getTag().startsWith("push:"+ID+":") && entry.getTag().endsWith(":done")) {
-          entry.getNotification().contentIntent.send();
-          break;
-        }
-      }
-      t.waitFor("!document.hidden");
+
+      Pane second=new Pane(r);
+      if (first.id.equals(second.id) || first.terminal.equals(second.terminal))
+        throw new AssertionError("Expected distinct live Agents");
+      skipOneEvent(r);
+      r.exec(second.report+"blocked");
+      PendingIntent newer=second.alert(manager,"blocked",3);
+      notification(manager,GAP,-1,"Heeler · 通知有缺失","有 1 条较早的通知已超出主机保留范围");
+      waitFor("gap plus cursor",()->subscriptions.getLong("cursor:"+ID,0)==4 && subscriptions.contains(GAP));
+      String receipt=subscriptions.getString(GAP,"");
+      if (!receipt.startsWith("1:") || !"true".equals(t.eval("document.hidden")))
+        throw new AssertionError("Missing background gap receipt");
+
+      // Same host, same Agent name. Follow the earlier completion, switch to
+      // the newer request, then follow the oldest alert back to its own draft.
+      first.open(t,done,"");
+      t.eval("(()=>{const d=document.querySelector('#draft');d.value='unsent fixture';"
+          +"d.dispatchEvent(new Event('input',{bubbles:true}))})()");
+      t.waitFor("drafts.get(targetID(current))==='unsent fixture'");
+      second.open(t,newer,"");
+      first.open(t,older,"unsent fixture");
+      try {
+        older.send();
+        throw new AssertionError("Agent intent could be replayed");
+      } catch (PendingIntent.CanceledException expected) { /* one-shot */ }
+      t.pass("Android notification opened the exact Herdr Agent and restored its draft");
+
+      // Leave two fresh, unused intents for independent invalidation checks.
+      r.exec(second.report+"working");
+      SystemClock.sleep(900);
+      r.exec(second.report+"idle && "+first.report+"blocked");
+      PendingIntent closed=second.alert(manager,"done",4);
+      PendingIntent removed=first.alert(manager,"blocked",4);
+      waitFor("following events committed",()->subscriptions.getLong("cursor:"+ID,0)==6);
+      if (!receipt.equals(subscriptions.getString(GAP,"")))
+        throw new AssertionError("Contiguous updates lost or repeated a gap");
+      t.named("返回");
+      t.waitFor("!current && !overlay.childElementCount");
+      r.exec("herdr pane close "+second.id);
+      closed.send();
+      t.waitFor(UNAVAILABLE);
+
       t.eval("notificationSettings()");
+      t.waitFor("Android.pushGap('"+ID+"')==="+JSONObject.quote(receipt));
+      t.named("1 条通知未能补发");
+      t.waitFor("overlay.innerText.includes('SSH fixture 有 1 条较早的通知已超出主机保留范围')");
+      t.named("我知道了");
+      t.waitFor("!Android.pushGap('"+ID+"') && !main.innerText.includes('通知未能补发')");
+      waitFor("gap acknowledgment",()->{
+        for (var entry : manager.getActiveNotifications()) if (GAP.equals(entry.getTag())) return false;
+        return true;
+      });
+      if (!removed.equals(first.alert(manager,"blocked",4)) || subscriptions.getLong("cursor:"+ID,0)!=6)
+        throw new AssertionError("Acknowledgment removed a live alert or reset the cursor");
+      t.pass("Android live retention gap warned once and kept the newer event");
+
       t.named("SSH fixture");
       t.named("移除订阅");
       t.named("移除");
       waitFor("unsubscribe",()->"off".equals(PushService.state(m,ID)));
-      if (r.exec("herdr plugin list --json").contains("heeler-android-push") ||
-          count(manager,"Heeler · codex","等待回应")!=0) throw new AssertionError("Remote or local residue");
+      waitFor("local notification cleanup",()->cleared(manager));
+      t.waitFor("!pushBusy.size && !Android.pushGap('"+ID+"') && !("+UNAVAILABLE+")");
+      if (r.exec("herdr plugin list --json").contains("heeler-android-push"))
+        throw new AssertionError("Remote plugin residue");
       t.pass("Remote notification reopened app, unsubscribe removed plugin and local notifications");
+      removed.send();
+      t.waitFor(UNAVAILABLE);
+      t.pass("Android stale notification did not switch Agents");
       for (String kind : new String[]{"opencode","omp"}) {
         for (String tool : new String[]{"read","write"}) {
           approve(t,r,kind,tool,true);
@@ -156,12 +268,14 @@ final class PushChecks {
       replay(t,r,"devin-write","DEVIN_BETA");
       replay(t,r,"droid-execute","command-proof.txt");
       replay(t,r,"droid-create","ALPHA-DROID");
+      t.coldAgentNotification(r, ID);
     } finally {
       if (!provisioned) {
         PushService.invalidate(m,ID,true);
         m.prefs.edit().remove("h"+ID).commit();
       }
-      m.disconnect(ID);
+      // The cold notification check can have replaced this Activity.
+      t.mainForTest().disconnect(ID);
       m.deleteFile("push.pub");m.deleteFile("push.ready");
     }
   }

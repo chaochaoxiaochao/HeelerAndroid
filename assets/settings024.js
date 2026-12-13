@@ -136,7 +136,7 @@ function settingsHome() {
         ),
     ) +
     settingGroup(
-      settingRow("版本", null, { symbol: "circle-help", value: "0.2.14" }) +
+      settingRow("版本", null, { symbol: "circle-help", value: "0.2.15" }) +
         settingRow("电脑端设置", setupGuide, { symbol: "book-open" }) +
         settingRow(
           "Heeler · GitHub",
@@ -338,13 +338,27 @@ const pushLabels = { off:"关闭", paused:"已暂停", denied:"未授权", start
 function pushState(h) {
   return window.Android?.pushState?.(h.id) || "off";
 }
-function pushRows() {
-  if (demo || !window.Android?.pushState || !hosts.length) return "";
-  return settingGroup(hosts.map(h => {
-    const state = pushState(h);
-    return settingRow(h.name || h.addr, () => managePush(h), {
-      value: pushBusy.has(h.id) ? "处理中…" : pushLabels[state], symbol:"notices",
+function pushSnapshot() {
+  if (demo || !window.Android?.pushState) return [];
+  return hosts.map(h => [h.id, h.name || h.addr, pushState(h), pushBusy.has(h.id), Android.pushGap?.(h.id) || ""]);
+}
+function pushRows(snapshot) {
+  if (!snapshot.length) return "";
+  return settingGroup(snapshot.map(([id, name, state, busy, receipt], index) => {
+    const h = hosts[index];
+    const row = settingRow(name, () => managePush(h), {
+      value: busy ? "处理中…" : pushLabels[state], symbol:"notices",
     });
+    if (!receipt) return row;
+    const count = receipt.split(":")[0];
+    return row + settingRow(count + " 条通知未能补发", () => question("通知有缺失",
+      name + " 有 " + count + " 条较早的通知已超出主机保留范围，无法补发。请查看 Agent 当前状态。",
+      "我知道了", async () => {
+        if (demo || !hosts.includes(h)) return;
+        const ok = await call("pushAcknowledge", { id, receipt });
+        if (!ok) toast("通知记录已更新，请重新查看");
+        if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
+      }), {symbol: "circle-help"});
   }).join(""), "后台推送",
     "按主机订阅 Herdr TUI。退到后台后，通过 SSH 接收等待回应、完成和错误通知。保持连接会增加耗电，断网时可延迟送达。");
 }
@@ -393,7 +407,8 @@ function managePush(h) {
 let pushStatusTimer;
 function notificationSettings() {
   clearTimeout(pushStatusTimer);
-  const subscriptions = pushRows();
+  const snapshot = pushSnapshot();
+  const subscriptions = pushRows(snapshot);
   const allowed = key => window.Android?.notificationsAllowed?.(key === "agentStatus") ?? true;
   const row = (title, key) => {
     const on = localStorage[key] === "1" && allowed(key);
@@ -430,7 +445,7 @@ function notificationSettings() {
     const page = main.querySelector(".sTop");
     const refreshState = () => {
       if (!page?.isConnected) return;
-      if (!document.hidden && !overlay.childElementCount && subscriptions !== pushRows()) {
+      if (!document.hidden && !overlay.childElementCount && JSON.stringify(snapshot) !== JSON.stringify(pushSnapshot())) {
         const y = main.scrollTop;
         notificationSettings();
         main.scrollTop = y;

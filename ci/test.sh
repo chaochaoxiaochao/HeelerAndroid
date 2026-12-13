@@ -42,6 +42,7 @@ run_case approval033 node tests/pages/approval033.cjs
 run_case push033 node tests/pages/push033.cjs "$out"
 run_case approval-pty node tests/functional/approval-pty.cjs
 run_case notification-poll node tests/pages/notification-poll.cjs
+run_case notification-open node tests/pages/notification-open.cjs
 run_case history node tests/history.cjs
 run_case resume-race node tests/functional/resume-race.cjs
 run_case resume-ssh bash tests/functional/resume-ssh/check.sh
