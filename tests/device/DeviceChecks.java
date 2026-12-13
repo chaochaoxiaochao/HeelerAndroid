@@ -670,10 +670,10 @@ public final class DeviceChecks extends Instrumentation {
       launch();
       pass("WebView ready");
       if ("1".equals(args.getString("avdImage"))) {
+        CameraImageChecks.run(this);
         testingNotifications = true;
         NotificationChecks.run(this);
         testingNotifications = false;
-        CameraImageChecks.run(this);
         status = Activity.RESULT_OK;
         return;
       }
