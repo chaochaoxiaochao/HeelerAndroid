@@ -17,12 +17,16 @@ PY
   echo "DEVELOPER_DIR=$dev" >> "$GITHUB_ENV"
   { git rev-parse HEAD; xcodebuild -version; xcrun simctl list runtimes; df -h .; } | tee "$out/versions.txt"
   # Xcode 26 still type-checks the unreachable, iOS 27-only widget view.
-  # Only shim that one property in the disposable upstream checkout.
+  # Keep Xcode compatibility edits in the disposable upstream checkout.
   if [[ "$(xcodebuild -version | head -1)" == "Xcode 26."* ]]; then
     widget=Sources/HeelerWidgets/AgentLiveActivityWidget.swift
     grep -Fq '@Environment(\.isDynamicIslandLimitedInWidth) private var isLimited' "$widget"
     sed -i '' '/isDynamicIslandLimitedInWidth) private var isLimited/s/.*/    private let isLimited = false/' "$widget"
-    git diff -- "$widget" | tee "$out/sdk-compatibility.diff"
+    # Older Swift does not capture anonymous arguments inside defer.
+    host=Packages/HeelerKit/Sources/HeelerTransport/Tmux/TmuxHostSession.swift
+    sed -i '' '196s/withLock({$/withLock({ pending in/;197,198s/\$0/pending/g' "$host"
+    grep -Fq 'defer { pending = nil }' "$host"
+    git diff -- "$widget" "$host" | tee "$out/sdk-compatibility.diff"
   fi
   make build-ci-app-only > "$temp/build.log" 2>&1 || {
     grep -Ei 'error:|failed to|could not resolve|unable to' "$temp/build.log" | head -n 35 | cut -c 1-450 || true
