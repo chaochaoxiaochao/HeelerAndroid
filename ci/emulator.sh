@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-export ANDROID_SERIAL=emulator-5554 OUT="$PWD/build/ci/device" TEST_DIRECT=1
+export ANDROID_SERIAL=emulator-5554 OUT="$PWD/build/ci/device"
 # Newer SDK tools may use XDG_CONFIG_HOME while the emulator still
 # searches ~/.android. Give both processes the same isolated AVD home.
 export ANDROID_USER_HOME="$RUNNER_TEMP/heeler-android"
@@ -54,7 +54,7 @@ if [[ "${TEST_CAMERA_FEED:-0}" = 1 || "${TEST_PUSH_IDLE:-0}" = 1 ]]; then
     adb logcat -d -s CameraService CameraClient CameraProviderManager Camera3-Device | tail -25 || :
   fi
 else
-  TEST_APPEARANCE=1 bash tests/device/run.sh
+  TEST_ALL=1 bash tests/device/run.sh
 fi
 bash ci/push-emulator.sh
 if [[ "${TEST_CAMERA_FEED:-0}" = 1 ]]; then

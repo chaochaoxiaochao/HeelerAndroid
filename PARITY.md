@@ -1,4 +1,4 @@
-# Heeler Android 0.2.13 复核清单
+# Heeler Android 0.2.14 复核清单
 
 ### 本版验收范围
 
@@ -6,6 +6,8 @@
 
 | 功能 | 验证入口与操作 | 边界 |
 | --- | --- | --- |
+| 跨设备恢复 | [并发测试](tests/functional/resume-race.cjs)用四个独立 JS 环境发出真实主机端命令，核对启动计数与 tmux 返回的完整身份。[界面测试](tests/pages/navigation029.cjs)验证冲突后等待用户选择，缺少归属时不跳转 | 验证同一 tmux 服务器上由本应用直接启动的 Claude Code、Codex 恢复命令。CLI 为本地替身。不同后端及交互式切换不共享这项原子检查 |
+| Android 原生回归 | [三组设备检查](tests/device/run.sh)在同一空白模拟器串行执行，分开保存截图。页面专项结束后强停，再启动完整流程，核对进程 ID 变化与设备公钥一致。另验 Activity 销毁及重建 | 系统输入法、WebView 和小组件使用 Android 组件。演示数据无法代替真实账号或厂商系统 |
 | 权限菜单 | [原有 78 项](tests/pages/approval032.cjs)和[新增 97 项](tests/pages/approval033.cjs)检查菜单、焦点、轮次、重复、丢回执和状态更换。[上游 481 屏](tests/pages/approval-corpus.cjs)共 534 个情景，37 屏可快捷操作，核对 90 次按键，其余 444 屏零写入 | 16 种直接权限都有部分可识别的操作，包含合成样例。样本含大量非权限页面，统计仅用于回归。不能证明所有语言、宽度、工具版本均与 iOS 相同 |
 | 工具执行 | 在隔离主机跑真实 [OMP 19.6.0](tests/functional/omp.md) 和 [OpenCode 2.5.1](tests/functional/opencode.md)，检查读写允许、拒绝、实际文件和工具回执。后者另测在发送前移动到永久授权行。[Android 15 模拟器](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49101548186)经 SSH 完成[16 次点击](tests/device/remote.md)，前两种工具 8 次读写操作核对实际结果，后两种工具 8 次回放核对终端字节 | 使用回环模型。Devin 和 Factory Droid 的官方客户端要求厂商账号登录。[52 个 PTY 场景](tests/functional/droid-devin.md)和[无钩子的 27 项查证及 9 项交互](tests/functional/devin-pending.md)只验证 Android 操作与出站按键 |
 | 扫码与相册 | [后摄像头输入](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49102776728)连续两次从虚拟相机预览识别同一张随机配对图，核对四个字段、关闭和重开相机。另有[测试帧](tests/device/ScannerChecks.java)验证取消、迟到、旋转、反色及填表。[相册](tests/device/AlbumChecks.java) 替换系统选图结果，验证取消、空图、MediaStore 真 PNG 内容解码 | 不保存真实主机，不拍摄个人画面。没有实体手机对焦、镜头方向或厂商相册验证。[实机步骤](tests/device/optical.md)与 [USB 自动化](tests/device/physical.md)。两张随机码已从浏览器渲染像素独立解码，未接入实体手机 |
@@ -39,7 +41,7 @@
 | 终端、纸笔与对话 | 把待提交的中文送入终端再回车，弹层挡住底层快捷键。切换时草稿不丢失，结果未知时重发须确认 | tests/pages/input029.cjs、tests/device/DeviceChecks.java | 真实手机九宫格、其他设备遗留的半行文字 |
 | 停止与历史 | 运行中空稿显示停止，有字改为发送。单次中断后等待状态变化，提交后防止双击误停。可分页读到长记录首行 | tests/pages/stop029.cjs、earlier029.cjs | 真实模型中断、非默认历史目录、全部文件类型 |
 | 视觉与主题 | 多行草稿和等待回应在极窄横屏可操作，浅色文字与背景有对比 | tests/pages/contrast029.cjs | iOS 字体、动态材质、动画、触感、平板 |
-| 导航与恢复 | 确认启动前再查占用，启动后核对目标身份。服务重启、会话更换后不自动打开陌生窗格 | tests/pages/navigation029.cjs | 多设备同时启动不具备原子互斥 |
+| 导航与恢复 | 确认启动前再查占用，启动后核对目标身份。服务重启、会话更换后不自动打开陌生窗格 | tests/pages/navigation029.cjs | 该旧版只在单设备防重，0.2.14 的主机侧覆盖范围见上表 |
 | 主机、插件与连接 | tmux 重新取前台进程组，同名程序重启后拒绝旧按键与草稿 | tests/functional/target.cjs、session.cjs、tests/host-plugin.cjs | macOS 真实远端、掉线重连、完整插件同步 |
 | 用量、账号、设置 | 选中主机掉线时不混入其他主机账单。浅色数字可读，跨页后正确返回 | tests/pages/settings029.cjs | 完整账号切换、系统通知送达、多主机汇总 |
 

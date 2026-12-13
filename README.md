@@ -1,4 +1,4 @@
-# Heeler Android · 0.2.13
+# Heeler Android · 0.2.14
 
 非官方 Android 移植，对照 [ZingerLittleBee/Heeler](https://github.com/ZingerLittleBee/Heeler/tree/f9e383386fcfe94de1288caad96f97a770f0655e) 的 iPhone 版。当前为可构建的测试版，尚未达到 1:1。界面为简体中文。Android 9（API 28）起，需要 Android System WebView 92 以上，建议更新到最新版。目标 API 35。
 
@@ -15,6 +15,12 @@
 - **Herdr Core**。支持默认和具名会话。启动电脑端 Core，主机编辑中填写相应会话名。JSON-RPC 通过 SSH 的 Unix socket 转发，实时终端附加需要 herdr-core 命令在 PATH 中。
 - **tmux**。使用默认服务器，按程序名或 @heeler-status 识别部分 Agent。通过 tmux -C 按服务、会话、窗口和面板绑定输入与输出。若目标已退出或开启同步输入，客户端会拒绝继续写入。尺寸调整仍受其他客户端和窗口布局影响。已测 tmux 3.5a，旧版本需另验。发送长文本受 SSH 命令行长度限制。
 - **辅助功能**。Git 需远端安装 git。GitHub 页需在远端登录 gh 且会话目录属于 GitHub 仓库。用量页会在同一主机已发现的 Herdr TUI 插件、Core 和 tmux Helper 之间尝试读取，优先采用可用且已完成刷新的报告，每台主机只取一份。需要有效的 runtime-node 和报告。语音识别依赖 Android 系统服务，该服务可能联网。
+
+### 0.2.14 变更
+
+- 两台设备同时确认恢复同一条 Claude Code 或 Codex 记录时，默认 tmux 服务器在创建窗格前检查其他存活窗格的启动参数。只有一个请求能启动。另一台会刷新列表，能确认归属时可点「前往 Agent」。缺少依据时只提示正在运行，不会自动跳转或再次发送。
+- 去重按程序和会话 UUID 区分。改会话名、追加历史或断线丢失回执后仍可防重。原进程退出后可以重新恢复。已验证 tmux 3.4 和 3.5a。各客户端都应升级。不同主机账号、不同 tmux 服务器、在交互式 Shell 中手动启动或在程序内切换的会话不在这项保证范围内。
+- Android 15 原生 CI 分开执行直输、页面与小组件、完整流程。强停后检查进程更换、WebView 首页加载和设备公钥一致，再单独测试 Activity 销毁重建。任一组失败都会阻止发包。
 
 ### 0.2.13 变更
 
@@ -82,7 +88,7 @@
 ### 点击与恢复
 
 - 点击 Agent 顶部的「＋」展开「新建 Agent」「恢复对话」「新建终端」。恢复列表支持主机、程序和搜索，选择记录只读预览，最后点击确认才请求启动。也可以在对话中输入 `/re`，点击 `/resume` 建议再发送，范围限制在当前主机的工作目录。这个命令由客户端处理。
-- 真实恢复支持默认账户路径的 Claude Code 和 Codex 记录。需要远端有 Python 3.8+、tmux 和相应 CLI。确认会另建 tmux 会话并保留现有窗格。部分后端无法标识已在运行的会话，操作前请核对。程序能否接受对应参数仍取决于版本。请不要在结果未知时连续重试。
+- 真实恢复支持默认账户路径的 Claude Code 和 Codex 记录。需要远端有 Python 3.8+、支持正则匹配和窗格遍历的 tmux（建议 3.4 或 3.5a）及相应 CLI。确认会另建 tmux 会话并保留现有窗格。部分后端无法标识已在运行的会话，操作前请核对。程序能否接受对应参数仍取决于版本。请不要在结果未知时连续重试。
 - 长按 Agent 或底部会话标签可置顶。列表右滑置顶，左滑关闭须再确认。普通终端长按可复制目录。主机长按可编辑，左滑移除需确认。横滑时松手取消或系统打断不应触发相邻行。主机和状态支持多选，切换条保留所选主机中的其他会话。
 - 在演示首个 Agent 点回复里的 out/report，再点「文件操作」可复制路径，或把相对路径插入草稿。真实预览需要可信主机、Python 3 和可验证工作目录，只支持部分不含空格的相对路径和 256 KiB 内普通 UTF-8 文件。长按选区可使用系统菜单，复制消息或代码的附加入口取决于系统 WebView。
 - 键盘面板可以左右滑动切换 Agent 与终端。触摸已选会话不重建终端，内嵌输入上方的短横条可下拉。左边缘向右滑可返回。Android 系统手势优先级由设备控制。
@@ -126,7 +132,7 @@ UI 从 APK 内加载，远程终端内容不会作为页面执行。Java 通过 
 
 1. 登录 GitHub，在仓库里打开 **Actions → Android CI**，选择一次成功的运行。点摘要中的 **Download Android debug APK**，或在 **Artifacts** 下载以 `.apk` 结尾的文件。APK 保留 14 天。
 2. 下载 **Heeler-test-reports**，解压后打开 `ci/pages/index.html` 查看页面截图。`ci/SHA256SUMS` 是同一次构建的 APK 摘要。测试记录和 Lint 报告保留 7 天，失败时也会尝试上传已有记录。
-3. 推送到 main 或 master 时，工作流还会启动全新的 Android 15 模拟器，安装本次构建并验证直输、起草、取消、发送和模式切换。截图和日志保存在报告的 `ci/device/` 目录。拉取请求只做 Chromium 页面回归及构建、协议等主机端检查。手动运行时可在 **Run workflow** 勾选模拟器。
+3. 推送到 main 或 master 时，工作流还会启动全新的 Android 15 模拟器，安装本次构建并运行三组原生测试。截图和日志按组保存在报告的 `ci/device/direct/`、`ci/device/pages/`、`ci/device/full/` 目录。拉取请求只做 Chromium 页面回归及构建、协议等主机端检查。手动运行时可在 **Run workflow** 勾选模拟器。
 4. [设备端 SSH 检查](tests/device/remote.md)验证后台推送与四种工具的 16 次点击。OpenCode、OMP 运行真实程序并调用回环模型，Devin 和 Droid 使用伪终端回放。勾选 `cameraFeed` 可单独启动虚拟后摄像头输入检查，随后运行 SSH 检查，此模式不跑演示页面。勾选 `pushIdle` 则单独检查强停后重新启动、熄屏和深度休眠下的通知。
 
 4. 独立的 Herdr 插件任务固定使用官方 Heeler 源码和 Herdr 0.9.5。查看该任务日志可确认[插件安装、动作、侧栏、事件和用量](tests/functional/plugine2e.md)及[配对、撤销和过期](tests/functional/pairing030.md)。任务只连接临时本机 SSH 服务，不保存登录密钥。
@@ -178,6 +184,7 @@ node tests/pages/compare024.cjs /path/to/private/14-jpegs ../QA-0.2.9
 第一组图像基准是上游四张 iPhone 图片。第二组需要编号为 1–14 的原始 JPEG，输出含原图的本地 HTML，避免公开发布。原始图片不会打包进应用。模拟器专项检查可以使用 `TEST_PAGES=1 ANDROID_SERIAL=emulator-5554 OUT=build/pages bash tests/device/run.sh`。小组件测试在进程内实际加载 Android RemoteViews，覆盖普通、紧凑和空状态，未替代各手机厂商的桌面测试。
 
 - 本版新增 `node tests/pages/gestures.cjs`、`node tests/pages/keys023.cjs`、`node tests/pages/chat-actions.cjs` 和 `node tests/pages/resume.cjs`。依赖 Playwright 和 Chromium。触摸录屏脚本 `node tests/pages/click-video.cjs` 另需 ffmpeg。
+- `node tests/functional/resume-race.cjs` 在独立的临时 tmux 服务器上让四个隔离客户端同时确认，检查实际执行次数、改名、UUID 大小写、回执丢失和退出后恢复。使用模拟 CLI，无需账号或网络。
 - `node tests/history.cjs` 需要 Linux、tmux 和 Python。用独立临时目录和模拟 CLI 测试两种历史记录读取及确认启动，无真实账户。
 
 - `node tests/protocol.cjs` 使用 Node 22+，包含上游三版共 57 组配对码，并检查快照、tmux、引号、会话记录和终端探针。
@@ -203,6 +210,8 @@ node tests/pages/compare024.cjs /path/to/private/14-jpegs ../QA-0.2.9
 adb devices
 ANDROID_SERIAL=emulator-5554 OUT=build/check-029 bash tests/device/run.sh ../Heeler-Android-0.2.9-debug.apk ../Heeler-Android-0.2.9-test.apk
 ```
+
+在空白 Android 15 模拟器上设置 `TEST_ALL=1`，并启用连接硬件键盘时仍显示软键盘，即可按 CI 顺序执行三组测试。过程中会强停测试应用，保留数据。扫码和通知扩展限于 GitHub 托管运行器。
 
 专测首次进入与两种输入请设置 `TEST_DIRECT=1`，测试用触摸事件点开 Search、键盘、纸笔、切换键和发送箭头，用 Android 键盘事件输入测试串并检查键盘可见区域，保存六组截图。需 Android 11 或更新版本。
 

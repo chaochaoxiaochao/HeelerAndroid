@@ -87,7 +87,7 @@ jobs:
   android:
     name: Test and package APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -141,9 +141,9 @@ jobs:
             Tests/HeelerTests/ChatFixtures/screens/devin
             Tests/HeelerTests/ChatFixtures/screens/droid
           persist-credentials: false
-      - name: Test input, approvals, QR and system notifications on an Android emulator
+      - name: Test input, pages, cold restart, approvals, QR and notifications on Android 15
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.emulator || inputs.cameraFeed || inputs.pushIdle))
-        timeout-minutes: 18
+        timeout-minutes: 27
         env:
           TEST_CAMERA_FEED: ${{ github.event_name == 'workflow_dispatch' && inputs.cameraFeed && !inputs.pushIdle && '1' || '0' }}
           TEST_PUSH_IDLE: ${{ github.event_name == 'workflow_dispatch' && inputs.pushIdle && '1' || '0' }}

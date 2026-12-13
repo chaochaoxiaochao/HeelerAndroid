@@ -40,6 +40,13 @@ function fixture() {
       } else if(cmd.includes(" launch '") || cmd.startsWith("tmux new-session")){
         if (!cmd.includes(tmuxIDFormat)) throw Error("Missing tmux creation identity");
         label=cmd.includes(" launch '")?"launch":"new";
+        if(stub.conflict && label==="launch"){
+          stub.ops.push(label);
+          stub.lines.push(stub.conflict);
+          if(stub.competitor)stub.lines.push(stub.result);
+          if(stub.holdRefresh)stub.hold="inventory";
+          return answer(null,"RESUME_ACTIVE\n");
+        }
         result=stub.receipt;
         if([stub.shell,stub.otherServer].includes(stub.after))stub.lines=[];
         if(stub.competitor)stub.lines.push(stub.owner);
@@ -53,7 +60,7 @@ function fixture() {
       else throw Error("Unexpected exec");
     } else if(!["open","close","resize"].includes(op)) throw Error("Unexpected "+op);
     stub.ops.push(label);
-    if(stub.hold===label){stub.release=()=>answer(result);return;}
+    if(stub.hold===label){stub.hold=null;stub.release=error=>answer(result,error);return;}
     answer(result);
   }};
   demo=false;
@@ -146,6 +153,97 @@ function fixture() {
     await p.locator("#historyList .cell").first().tap();
     assert.equal(await p.evaluate(()=>current.name),"Active");
     console.log("PASS new owner at confirmation offered for explicit jump without duplicate launch");
+
+    for(const hint of ["owner","noHint","multiple"]){
+      await reset();await preview();await p.evaluate(k=>{
+        stub.conflict=k==="noHint"?stub.noHint:stub.owner;
+        stub.competitor=k==="multiple";
+      },hint);
+      await tap("确认恢复");
+      assert.ok(!await p.evaluate(()=>!!current));
+      if(hint==="owner"){
+        const link=p.locator("#historyList .cell").filter({hasText:"前往 Agent"});
+        await link.waitFor();
+        assert.ok(!(await ops()).includes("open"));
+        await link.tap();
+        assert.equal(await p.evaluate(()=>current.name),"Active");
+      }else if(hint==="multiple"){
+        await p.locator("#historyList .cell:disabled").filter({hasText:"多个 Agent"}).waitFor();
+        assert.equal(await p.locator("#historyList .cell:enabled").count(),0);
+        assert.ok(!(await ops()).includes("open"));
+        await tap("关闭");
+      }else{
+        await p.locator("#resumeAction").filter({hasText:"正在运行"}).waitFor();
+        assert.equal(await p.locator("#resumeAction button").count(),0);
+        assert.ok(!(await ops()).includes("open"));
+        await tap("返回对话列表");
+        await p.locator("#historyList .cell").first().tap();
+        await p.locator("#resumeAction button").waitFor();
+        await tap("关闭");
+      }
+      assert.equal((await ops()).filter(x=>x==="launch").length,1);
+      console.log("PASS cross-device conflict without implicit retry or jump",hint);
+    }
+
+    for(const variant of ["close","moveHost","offline"]){
+      await reset();await preview();
+      await p.evaluate(()=>{stub.conflict=stub.owner;stub.holdRefresh=true});
+      await tap("确认恢复");await p.waitForFunction(()=>!!stub.release);
+      assert.equal(await p.locator("#resumeAction button").count(),0);
+      if(variant==="close"){await tap("关闭");await first()}
+      await p.evaluate(v=>{
+        if(v==="moveHost")hosts[0].port++;
+        stub.release(v==="offline"?"Disconnected":null);
+      },variant);
+      await p.waitForFunction(()=>!resumeInFlight.size);
+      if(variant==="close"){
+        assert.equal(await p.evaluate(()=>current.name),"Origin");
+        assert.equal(await p.locator(".sheet").count(),0);
+      }else{
+        assert.match(await p.locator("#resumeAction").innerText(),/正在运行/);
+        assert.equal(await p.locator("#resumeAction button").count(),0);
+        assert.ok(!await p.evaluate(()=>!!current));
+        await tap("关闭");
+      }
+      assert.equal((await ops()).filter(x=>x==="launch").length,1);
+      assert.equal((await ops()).filter(x=>x==="open").length,variant==="close"?1:0);
+      console.log("PASS conflict refresh cannot reopen a dismissed sheet or re-enable launch",variant);
+    }
+
+    await reset();await preview();await p.evaluate(()=>stub.conflict=stub.owner);
+    await tap("确认恢复");
+    const occupied=p.locator("#historyList .cell").filter({hasText:"前往 Agent"});
+    await occupied.waitFor();
+    await p.evaluate(()=>{stub.conflict=null;stub.lines=[stub.origin];return inventory(hosts[0])});
+    await occupied.tap();
+    assert.ok(!await p.evaluate(()=>!!current));
+    await p.fill("#historySearch","Saved");
+    await p.locator("#historyList .cell").first().tap();
+    await p.locator("#resumeAction button").waitFor();
+    assert.equal((await ops()).filter(x=>x==="launch").length,1);
+    await tap("确认恢复");await idle();
+    assert.equal((await ops()).filter(x=>x==="launch").length,2);
+    assert.equal(await p.evaluate(()=>current.name),"New");
+    console.log("PASS vanished owner rejects a stale jump and allows fresh preview and explicit retry");
+
+    // Two hosts can have identical tmux identities and the same transcript UUID.
+    await reset();await p.evaluate(()=>{
+      hosts.push({...hosts[0],id:"second",name:"Second",addr:"second.invalid",items:[]});
+      stub.hold="launch";stub.after=stub.noHint;
+    });
+    await preview();await tap("确认恢复");await p.waitForFunction(()=>!!stub.release);
+    await tap("返回对话列表");await p.selectOption("#historyHost","1");
+    await p.evaluate(()=>stub.release());await p.waitForFunction(()=>!resumeInFlight.size);
+    await p.evaluate(()=>Promise.all(hosts.map(inventory)));
+    assert.equal(await p.inputValue("#historyHost"),"1");
+    await p.fill("#historySearch","Saved");
+    await p.locator("#historyList .cell:enabled").waitFor();
+    await p.selectOption("#historyHost","0");
+    await p.locator("#historyList .cell:disabled").filter({hasText:"已请求恢复"}).waitFor();
+    assert.equal((await ops()).filter(x=>x==="launch").length,1);
+    assert.ok(!(await ops()).includes("open"));
+    await tap("关闭");
+    console.log("PASS late receipt tracks the original host after switching to an identical pane elsewhere");
 
     await reset();await preview();await p.evaluate(()=>stub.after=stub.noHint);await tap("确认恢复");
     await idle();assert.equal(await p.evaluate(()=>current.name),"No hint");await tap("返回");

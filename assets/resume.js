@@ -169,7 +169,7 @@ function resumePicker(origin=null) {
   }
   async function preview(row) {
     if (!valid() || historyMatch(host,row)) return toast("对话状态已改变，请刷新列表");
-    sheet(row.title,btn("返回对话列表",list,"blue")+
+    sheet(row.title,btn("返回对话列表",()=>demo || historyTickets.has(row) ? list() : load(),"blue")+
       '<div id="historyPreview" class="selectable">正在读取…</div><div id="resumeAction"></div>');
     $(".sheet").classList.add("historySheet");
     const node=$("#historyPreview");
@@ -188,11 +188,13 @@ function resumePicker(origin=null) {
     } catch(e) { if(node.isConnected) node.textContent=e.message; }
   }
   async function start(row,node) {
-    const key=JSON.stringify([host.id,row.kind,row.id]);
+    const key=JSON.stringify([host.id,row.kind,row.id.toLowerCase()]);
     if (!node.isConnected || !valid() || historyMatch(host,row)) throw Error(staleAgent);
     if (resumeInFlight.has(key)) return;
     resumeInFlight.add(key);
     const panel=node.closest(".sheet");
+    const machine=host, identity=historyIdentity(machine);
+    const active=()=>node.isConnected && host===machine && valid() && historyIdentity(machine)===identity;
     panel.dataset.busy="true";
     try {
       if (demo) {
@@ -202,8 +204,6 @@ function resumePicker(origin=null) {
         host.items.unshift(p);
         return openPane(p,"chat");
       }
-      const identity=historyIdentity(host);
-      const active=()=>node.isConnected && valid() && historyIdentity(host)===identity;
       if (!await refreshLaunchTargets(host,active) || !host.backends?.includes("Tmux") || host.warning)
         throw Error("无法重新确认主机上的会话，请稍后重试");
       const owners=historyOwners(host,row);
@@ -211,9 +211,9 @@ function resumePicker(origin=null) {
         list();
         return toast("对话已在使用，请核对列表中的 Agent");
       }
-      const created=await launchHistory(host,row,true);
-      rememberResume(host,row,created);
-      const fresh=await refreshLaunchTargets(host,active);
+      const created=await launchHistory(machine,row,true);
+      rememberResume(machine,row,created);
+      const fresh=await refreshLaunchTargets(machine,active);
       if (!node.isConnected) return;
       if (!active()) throw Error("目标已改变，未自动打开新窗格");
       const pane=fresh && createdPane(host,created,"tmux",row.cwd,row.kind);
@@ -223,6 +223,16 @@ function resumePicker(origin=null) {
         openPane(pane,"terminal");
       else {dismiss(); refresh(); toast("已请求恢复，请在列表核对新窗格");}
     } catch (e) {
+      if (e instanceof ResumeActiveError && node.isConnected) {
+        // The losing client has no receipt. Only independently verified
+        // ownership can offer a jump, and opening it still takes a tap.
+        mount($("#resumeAction"),"<p>"+esc(e.message)+"</p>");
+        if (await refreshLaunchTargets(machine,active) && !machine.warning && historyOwners(machine,row).length) {
+          toast(e.message);
+          await load();
+        }
+        return;
+      }
       if (node.isConnected) mount($("#resumeAction"),"<p>请核对主机上的会话再重试。"+esc(e.message)+"</p>");
     } finally {
       delete panel.dataset.busy;

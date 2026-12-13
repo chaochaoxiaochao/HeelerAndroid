@@ -3,6 +3,7 @@
 // original host object, and require a successful preview before one launch.
 const historyTickets = new WeakMap();
 const historyPending = new Set();
+class ResumeActiveError extends Error {}
 const historyIdentity = (h) => JSON.stringify([h.id, h.addr, h.port, h.user, h.fp, h.jump, h.home]);
 const historyReader = String.raw`
 import os,sys,json,re,stat,contextlib,subprocess,shutil
@@ -126,8 +127,29 @@ try:
         tmux=shutil.which("tmux")
         if not tmux or not tmux.startswith("/"):sys.exit("主机未安装 tmux")
         args=["--resume"] if kind=="claude" else ["--no-daemon","resume"]
-        subprocess.run([tmux,"new-session","-d","-P","-F","${tmuxIDFormat}","-c",cwd,
-                        "-n",kind,binary,*args,row["id"]],check=True)
+        # tmux expands -s and validates the name in the same server command
+        # that creates the pane. Refuse an empty name on a live match, so
+        # there is no list-panes / new-session race between SSH clients.
+        # Only constant argv and a checked UUID enter the format. Match the
+        # original command even after a rename, window move or lost reply.
+        pattern="(^|/)"+kind+"['\"]? "+" ".join(args+[row["id"]])+"$"
+        match="#{m/ri:"+pattern+",#{pane_start_command}}"
+        live="#{S:#{W:#{P:#{?pane_dead,,"+match+"}}}}"
+        # A user may already own any of the predictable numbered names.
+        # Also require case-insensitive regex support before allowing creation.
+        label="heeler-"+kind+"-"+os.urandom(8).hex()
+        supported="#{m/ri:^A$,a}"
+        name="#{?#{m:*1*,"+live+"},,#{?"+supported+","+label+",}}"
+        result=subprocess.run([tmux,"new-session","-d","-P","-F","${tmuxIDFormat}",
+                               "-s",name,"-c",cwd,"-n",kind,binary,*args,row["id"]],
+                              stderr=subprocess.PIPE)
+        if result.returncode and result.stderr.strip()==b"invalid session:":
+            # Diagnose a refusal only. This probe can never authorize a launch.
+            probe=subprocess.run([tmux,"display-message","-p",supported],capture_output=True)
+            if probe.returncode or probe.stdout.strip()!=b"1":
+                sys.exit("无法核对会话，请检查主机上的 tmux 版本和连接")
+            sys.exit("RESUME_ACTIVE")
+        result.check_returncode()
 except (OSError,ValueError,subprocess.CalledProcessError):
     sys.exit("记录或目录已变化，或无法启动，请刷新后检查")
 `;
@@ -156,7 +178,7 @@ async function listHistory(host) {
       !Number.isFinite(time)
     )
       continue;
-    if (raw.some((v) => v !== data && v.id === id && v.kind === kind)) continue;
+    if (raw.some((v) => v !== data && v.kind === kind && String(v.id).toLowerCase() === id.toLowerCase())) continue;
     const row = { id, kind, cwd, title, time };
     historyTickets.set(row, { host, identity, data });
     result.push(row);
@@ -177,8 +199,11 @@ function historyTicket(host, row) {
 }
 async function previewHistory(host, row) {
   const ticket = historyTicket(host, row);
+  const request = Symbol();
+  ticket.preview = request;
   ticket.ready = false;
   const { body, directory } = JSON.parse(await exec(host, historyCommand("preview", ticket.data)));
+  if (ticket.preview !== request) throw Error("预览已过期，请使用最新预览");
   const messages = transcriptMessages(body, row.kind === "codex");
   historyTicket(host, row);
   if (!messages.length) throw Error("没有可预览的消息");
@@ -188,7 +213,7 @@ async function previewHistory(host, row) {
 }
 async function launchHistory(host, row, withIdentity = false) {
   const ticket = historyTicket(host, row);
-  const key = JSON.stringify([ticket.identity, row.kind, row.id]);
+  const key = JSON.stringify([ticket.identity, row.kind, row.id.toLowerCase()]);
   if (!ticket.ready || historyPending.has(key)) throw Error("请先预览，勿重复恢复");
   if (!ticket.directory) throw Error("原工作目录不可用，无法恢复");
   historyTickets.delete(row);
@@ -200,6 +225,10 @@ async function launchHistory(host, row, withIdentity = false) {
     if (!host.online || historyIdentity(host) !== ticket.identity)
       throw Error("启动结果未知，请刷新并检查主机");
     return withIdentity ? created : created.id;
+  } catch (error) {
+    if (error.message?.trim() === "RESUME_ACTIVE")
+      throw new ResumeActiveError("该对话正在运行，请在 Agent 列表中查看");
+    throw error;
   } finally {
     historyPending.delete(key);
   }

@@ -50,7 +50,7 @@ public final class DeviceChecks extends Instrumentation {
 
   void waitFor(String expression) throws Exception {
     long end = SystemClock.elapsedRealtime() + (main != null && args != null &&
-      "1".equals(args.getString("direct")) && !expression.contains("welcome") ? 40_000 : budget);
+      ("1".equals(args.getString("direct")) || !args.getString("cold", "").isEmpty()) && !expression.contains("welcome") ? 40_000 : budget);
     while (SystemClock.elapsedRealtime() < end) {
       if ("true".equals(eval("Boolean(" + expression + ")"))) return;
       SystemClock.sleep(400);
@@ -507,6 +507,28 @@ public final class DeviceChecks extends Instrumentation {
     pass("Custom Android palettes, JetBrains Mono 8 pt and 16 pt chat applied to demo agent");
   }
 
+  // Only the test APK uses this marker. Never emit a public key in CI logs.
+  private void coldStart(String phase) throws Exception {
+    String pub = main.device.line();
+    if (!pub.startsWith("ssh-ed25519 ") || !"true".equals(eval("pub === " + JSONObject.quote(pub))))
+      throw new AssertionError("Device key missing or bridge identity differs");
+    int pid = android.os.Process.myPid();
+    String marker = "test-cold-start";
+    if ("seed".equals(phase)) {
+      try (DataOutputStream out = new DataOutputStream(main.openFileOutput(marker, 0))) {
+        out.writeInt(pid);
+        out.writeUTF(pub);
+      }
+    } else if ("verify".equals(phase)) {
+      try (DataInputStream in = new DataInputStream(main.openFileInput(marker))) {
+        if (in.readInt() == pid) throw new AssertionError("App process was reused");
+        if (!pub.equals(in.readUTF())) throw new AssertionError("New process lost device identity");
+      }
+      if (!main.deleteFile(marker)) throw new IOException("Cannot remove cold start marker");
+    } else throw new IllegalArgumentException("Unknown cold start phase");
+    pass("Cold start " + phase);
+  }
+
   void launch() throws Exception {
     main = (Main) startActivitySync(
       new Intent(getTargetContext(), Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -669,6 +691,7 @@ public final class DeviceChecks extends Instrumentation {
       }
       launch();
       pass("WebView ready");
+      if (args != null && !args.getString("cold", "").isEmpty()) coldStart(args.getString("cold"));
       if (args != null && args.containsKey("cameraFeed")) {
         ScannerChecks.cameraFeed(this, args.getString("cameraFeed"));
         status = Activity.RESULT_OK;
@@ -844,11 +867,15 @@ public final class DeviceChecks extends Instrumentation {
       pass("GitHub tab enabled, opened, then restored to disabled");
       named("演示 · 退出");
       waitFor("document.querySelector('.welcome')");
-      runOnMainSync(() -> main.finish());
-      waitForIdleSync();
+      Main old = main;
+      runOnMainSync(old::finish);
+      long deadline = SystemClock.elapsedRealtime() + 15_000;
+      while (!old.closed && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100);
+      if (!old.closed) throw new AssertionError("Old activity is still running");
       launch();
+      if (old == main) throw new AssertionError("Activity was reused");
       if (!pub.equals(eval("pub"))) throw new AssertionError("Device identity changed");
-      pass("Cold activity restart retains device identity");
+      pass("Activity recreation retains device identity");
       if (log.indexOf("FAIL ") < 0) status = Activity.RESULT_OK;
     } catch (Throwable t) {
       log.append("FAIL ").append(android.util.Log.getStackTraceString(t));

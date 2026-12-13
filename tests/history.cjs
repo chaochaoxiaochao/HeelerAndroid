@@ -13,6 +13,7 @@ const env = {
   SHELL: "/bin/sh",
   LC_ALL: "C.UTF-8",
   TERM: "xterm",
+  LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,
 };
 const run = (exe, ...args) =>
   execFileSync(exe, args, { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -87,6 +88,27 @@ let started = false;
   for (const r of rows) assert.equal((await ctx.previewHistory(host, r))[0].text, msg.content);
   assert(!fs.existsSync(dir + "/claude.args") && !fs.existsSync(dir + "/codex.args"));
   ok("Both previews parse messages without starting a program");
+  const alias = claude + "/" + a.toUpperCase() + ".jsonl";
+  fs.writeFileSync(alias, ca(a.toUpperCase()));
+  assert.deepEqual(Array.from(await ctx.listHistory(host), row => row.id), [b]);
+  fs.unlinkSync(alias);
+  ok("Ambiguous same-program UUIDs differing only by case are excluded");
+  // A preview that was closed can return after a new preview of the same
+  // record. Its stale directory identity must never replace the new one.
+  const send = ctx.Android.call;
+  let delayed;
+  ctx.Android.call = (n, op, text) => {
+    assert.equal(op, "exec");
+    const reply = JSON.parse(run("/bin/sh", "-c", JSON.parse(text).cmd));
+    reply.directory = ["1", "1"];
+    delayed = () => ctx.reply(n, JSON.stringify(reply), null);
+  };
+  const oldPreview = ctx.previewHistory(host, A);
+  ctx.Android.call = send;
+  await ctx.previewHistory(host, A);
+  delayed();
+  await assert.rejects(oldPreview, /预览已过期/);
+  ok("Late reply from an earlier preview cannot overwrite the new one");
   fs.appendFileSync(logA, "{}\n");
   await assert.rejects(ctx.launchHistory(host, A));
   fs.renameSync(logB, logB + ".bak");
