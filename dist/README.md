@@ -18,6 +18,10 @@
 
 ## 实测记录
 
-[对应源码](https://github.com/chaochaoxiaochao/HeelerAndroid/tree/ac0ad9fa8fa4532dbcd19b3339a802ccf38b3f4b) · [Android 与插件 CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49087390801) · [iOS 模拟器记录](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49078906128) · [已知差异](https://github.com/chaochaoxiaochao/HeelerAndroid/blob/ac0ad9fa8fa4532dbcd19b3339a802ccf38b3f4b/PARITY.md)
+[22 组双端模拟器原图](compare-0.2.11/README.md) · [Android 输入与主题](compare-0.2.11/android/README.md) · [侧栏、插件与用量](compare-0.2.11/cases/README.md) · [下载离线对照报告](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.11-compare.zip)
+
+解压对照报告后用浏览器打开 HTML，可离线翻页和放大原图。两端使用各自的演示数据。系统字形、首次输入模式和部分功能仍有差异。
+
+[对应源码](https://github.com/chaochaoxiaochao/HeelerAndroid/tree/ac0ad9fa8fa4532dbcd19b3339a802ccf38b3f4b) · [Android 与插件 CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49087390801) · [iOS 模拟器记录](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49087797500) · [已知差异](https://github.com/chaochaoxiaochao/HeelerAndroid/blob/ac0ad9fa8fa4532dbcd19b3339a802ccf38b3f4b/PARITY.md)
 
 [0.2.10 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.10.apk) · [0.2.10 对照](compare-0.2.10/README.md) · [0.2.9 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.9.apk) · [0.2.9 对照](compare-0.2.9/README.md) · [0.2.8 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.8.apk)
