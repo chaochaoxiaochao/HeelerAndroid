@@ -24,6 +24,31 @@ final class ScannerChecks {
     ("{\"addrs\":[\"192.0.2.12\"],\"port\":2207,\"user\":\"camera\"," +
      "\"fp\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}").getBytes(StandardCharsets.UTF_8));
 
+  // This path never calls the decoder, the Camera callback or the pairing bridge.
+  // The random ID arrives in a real preview from the AVD imagefile camera.
+  static void cameraFeed(DeviceChecks t, String id) throws Exception {
+    if (!("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE)) ||
+        !id.matches("[a-f0-9]{8}")) throw new AssertionError("AVD fixture required");
+    Main a=t.mainForTest();
+    t.getUiAutomation().grantRuntimePermission(a.getPackageName(),Manifest.permission.CAMERA);
+    for (int i=0; i<2; i++) {
+      Scanner old=ui(t, ()->a.scanner);
+      t.named("导入配对码");
+      t.named("扫描二维码");
+      t.waitFor("document.querySelector('select#addr')?.value==='192.0.2.35' && " +
+        "document.querySelector('#user')?.value==='avd"+id+"' && document.querySelector('#port')?.value==='2218' && "+
+        "overlay.innerText.includes('SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')");
+      ui(t, ()->{
+        if (a.scanner==null || a.scanner==old) throw new AssertionError("Scanner was not reopened");
+        assertClosed(a.scanner);
+        return null;
+      });
+      t.named("关闭");
+      t.waitFor("document.querySelector('.welcome') && !overlay.childElementCount && hosts.length===0");
+      t.pass("AVD camera feed decoded through Android preview, verified pairing fields and released camera "+(i+1));
+    }
+  }
+
   static void run(DeviceChecks t) throws Exception {
     if (!"ranchu".equals(Build.HARDWARE) && !"goldfish".equals(Build.HARDWARE))
       throw new AssertionError("Camera checks require a disposable emulator");
