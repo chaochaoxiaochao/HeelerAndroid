@@ -136,7 +136,7 @@ function settingsHome() {
         ),
     ) +
     settingGroup(
-      settingRow("版本", null, { symbol: "circle-help", value: "0.2.9" }) +
+      settingRow("版本", null, { symbol: "circle-help", value: "0.2.10" }) +
         settingRow("电脑端设置", setupGuide, { symbol: "book-open" }) +
         settingRow(
           "Heeler · GitHub",
@@ -223,6 +223,9 @@ function editAgentFields(h) {
       "名称始终显示。更改会立即保存在本机，适用于此主机的所有 Agent。",
     ) +
       settingGroup(
+        (h.online && !h.demo && h.backends?.includes("Herdr TUI")
+          ? settingRow("从 Heeler 插件导入", () => syncPluginFields(h, draw), { symbol: "blocks" })
+          : "") +
         settingRow(
           "恢复默认",
           () => {
@@ -410,30 +413,52 @@ function deviceKeySettings() {
   );
 }
 
-// Keep the two palettes independent, including on upgrades from a single saved theme.
+// The WebView's MediaQueryList can reflect a fixed Activity theme. Prefer the
+// device configuration when the native bridge supplies it.
 const systemLight = matchMedia("(prefers-color-scheme: light)");
+function initializeAppearance() {
+  // Older builds stored just the active palette. themeLight alone was written
+  // on every launch, so its presence doesn't imply a manual mode selection.
+  const legacy = localStorage.theme;
+  if (Object.prototype.hasOwnProperty.call(themes, legacy)) {
+    const light = localStorage.themeLight === "1";
+    if (!localStorage.lightPalette && !localStorage.darkPalette)
+      localStorage[light ? "lightPalette" : "darkPalette"] = legacy;
+    if (!localStorage.colorMode) localStorage.colorMode = light ? "light" : "dark";
+    localStorage.removeItem("theme");
+  }
+  updateColorMode();
+  systemLight.addEventListener("change", systemAppearanceChanged);
+}
 function colorMode() {
-  return ["light", "dark", "auto"].includes(localStorage.colorMode)
-    ? localStorage.colorMode
-    : localStorage.themeLight === "1"
-      ? "light"
-      : "dark";
+  return ["light", "dark"].includes(localStorage.colorMode) ? localStorage.colorMode : "auto";
+}
+function lightSlot(mode = colorMode()) {
+  return mode === "auto" ? (window.Android?.systemLight?.() ?? systemLight.matches) : mode === "light";
+}
+function syncSystemBars() {
+  if (!window.Android?.systemBars) return;
+  const color = main.classList.contains("detail")
+    ? theme().background
+    : getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+  window.Android.systemBars(color.replace(/^#(.)(.)(.)$/, "#$1$1$2$2$3$3"));
 }
 function updateColorMode() {
-  const mode = colorMode();
-  const light = mode === "light" || (mode === "auto" && systemLight.matches);
-  const previous = localStorage.themeLight === "1" ? "lightPalette" : "darkPalette";
-  if (localStorage.theme && !localStorage[previous]) localStorage[previous] = localStorage.theme;
-  localStorage.themeLight = light ? "1" : "0";
-  document.documentElement.classList.toggle("sLight", light);
-}
-updateColorMode();
-systemLight.addEventListener("change", () => {
-  if (colorMode() !== "auto") return;
-  updateColorMode();
+  localStorage.themeLight = lightSlot() ? "1" : "0";
+  // A dark palette may occupy the light slot. Follow the palette's actual
+  // brightness for chrome and controls, as in iOS chromeColorScheme(for:).
+  const palette = theme();
+  const [r, g, b] = palette.background.slice(1).match(/../g).map((hex) => parseInt(hex, 16));
+  document.documentElement.classList.toggle("sLight", .299 * r + .587 * g + .114 * b >= 128);
   if (current) applyTheme();
-  if (terminal) terminal.options.theme = theme();
-});
+  else syncSystemBars();
+  if (terminal) terminal.options.theme = palette;
+}
+function systemAppearanceChanged() {
+  if (colorMode() === "auto") updateColorMode();
+  const preview = $("#theme-light");
+  if (preview?.value === "auto") preview.oninput();
+}
 function swatch(name, light) {
   const t = theme(name, light);
   return (
@@ -456,7 +481,7 @@ function palettePicker(light) {
         name,
         () => {
           localStorage[light ? "lightPalette" : "darkPalette"] = name;
-          localStorage.theme = themeName();
+          updateColorMode();
           appearanceSettings();
         },
         { prefix: swatch(name, light), indicator: name === selected ? "check" : "" },
@@ -471,7 +496,7 @@ function palettePicker(light) {
   const active = main.querySelector(".sThemes .sArrow");
   if (active?.getBoundingClientRect().bottom > innerHeight - 112) active.scrollIntoView({ block: "center" });
 }
-function settingsPicker(label, title, options, value, apply) {
+function settingsPicker(label, title, options, value, apply, display = options[value]) {
   return settingRow(
     label,
     () =>
@@ -492,7 +517,7 @@ function settingsPicker(label, title, options, value, apply) {
             .join(""),
         ),
       ),
-    { value: options[value], indicator: "picker" },
+    { value: display, indicator: "picker" },
   );
 }
 function refreshAppearance() {
@@ -521,7 +546,7 @@ function appearanceSettings() {
   const faceLabels = Object.fromEntries(fontFaces.map((f) => [f, f === "monospace" ? "系统等宽" : f]));
   const chatLabels = Object.fromEntries(Object.entries(chatFamilies).map(([key, [name]]) => [key, name]));
   const offset = chatSizeOffset(localStorage.chatOffset);
-  const size = +localStorage.size || 8;
+  const size = terminalPointSize();
   settingsPage(
     "外观",
     settingGroup(
@@ -533,14 +558,14 @@ function appearanceSettings() {
         (key) => {
           localStorage.colorMode = key;
           updateColorMode();
-          localStorage.theme = themeName();
         },
+        colorMode() === "auto" ? "系统" : undefined,
       ) +
         [true, false]
           .map((light) => {
             const name = appearanceTheme(light);
             return settingRow(light ? "浅色模式" : "深色模式", () => palettePicker(light), {
-              value: name,
+              value: name === "Default" ? "默认" : name,
               prefix: swatch(name, light),
             });
           })
@@ -560,7 +585,7 @@ function appearanceSettings() {
           "字体",
           "对话字体",
           chatLabels,
-          localStorage.chatFace || "system",
+          chatFace(),
           (value) => (localStorage.chatFace = value),
         ) +
           sizeStepper(

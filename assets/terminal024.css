@@ -1,13 +1,25 @@
 /* Keep the terminal grid independent of the optional navigation title. */
-main.detail.agent-term {
-  --glass: #41424eaa;
-  --glass-edge: #ffffff30;
-  --cap: #26262a;
-  --bar-bg: #363844;
+main.detail:is(.agent-term, .chat-view) {
+  --glass: #161616e8;
+  --glass-edge: #ffffff17;
+  --bar-bg: #1e1e1e;
+  --switcher-fill: #303030;
+  --composer-bg: #1a1a1a;
+  --composer-ink: #fff;
+  --composer-hint: #939399;
+  --composer-control: #313131;
+  --composer-symbol: #c0c0c0;
+  --composer-strip: #282828;
+  --composer-active: #393939;
+  --send-bg: #fff;
+  --send-symbol: #000;
+  --shortcut-bg: #1c1c1e;
+  --shortcut-cap: #39393d;
+  --shortcut-ink: #fff;
 }
 .agent-term.detail .caption {
   position: absolute;
-  inset: 10px 12px auto;
+  inset: 4px 12px auto;
   padding: 0;
   z-index: 4;
   pointer-events: none;
@@ -15,37 +27,39 @@ main.detail.agent-term {
 .agent-term.detail .caption > * { pointer-events: auto }
 .agent-term:not(.header-open) .caption > button { display: none }
 .agent-term.detail .caption .bubble {
-  width: 81px;
+  width: 80px;
   height: 44px;
+  justify-content: center;
   padding: 0;
   margin-left: auto;
   gap: 0;
 }
 .agent-term.detail .caption .bubble button {
   min-width: 0;
-  width: 50%;
+  width: 36px;
   height: 42px;
 }
 .agent-term.detail .caption .bubble svg { width: 20px; height: 20px }
-main.agent-term .caption > *,
-.agent-term #termFloat button {
+main.agent-term .caption > :is(.bubble, .round, .grow),
+.detail #termFloat button {
   background: var(--glass);
+  color: var(--composer-ink);
   border: 1px solid var(--glass-edge);
   border-radius: 24px;
   backdrop-filter: blur(20px) saturate(1.45);
   box-shadow: inset 0 1px 1px #ffffff0d, 0 2px 10px #0003;
 }
-.agent-term #termFloat {
+.detail #termFloat {
   position: absolute;
   z-index: 3;
   top: 0;
   right: 0;
   width: 44px;
-  --drawer-y: max(56px, min(calc(73% - 109px), calc(59.5% - 43.5px)));
+  --drawer-y: max(52px, calc(50% - 34px));
   --jump-y: max(calc(var(--drawer-y) + 73px), calc(76% - 49px));
   pointer-events: none;
 }
-.agent-term #termFloat button {
+.detail #termFloat button {
   width: 30px;
   height: 44px;
   pointer-events: auto;
@@ -54,17 +68,19 @@ main.agent-term .caption > *,
   border-right: none;
   right: 0;
   top: var(--jump-y);
-  color: #ffffff88;
+  color: var(--terminal-ink);
   background: #ffffff09;
+  border-color: #ffffff30;
+  background: color-mix(in srgb, var(--terminal-ink) 4%, var(--surface));
+  border-color: color-mix(in srgb, var(--terminal-ink) 23%, transparent);
 }
-.agent-term #termFloat button:first-child {
-  width: 30px;
+.detail #termFloat button:first-child {
   height: 68px;
-  border-radius: 18px 0 0 18px;
   top: var(--drawer-y);
 }
-.agent-term #termFloat button:nth-child(3) { top: calc(var(--jump-y) + 48px) }
-.agent-term #termFloat svg { width: 18px; height: 18px; stroke-width: 2.4 }
+.detail #termFloat button:nth-child(3) { top: calc(var(--jump-y) + 48px) }
+.detail #termFloat svg { width: 18px; height: 18px; stroke-width: 2.4; opacity: .52 }
+.detail #termFloat button:after { position: absolute; content: ""; inset: 0 0 0 -14px }
 #overlay > .sheet.workspaceOverview {
   margin: 0 0 0 auto;
   width: min(86%, 390px);
@@ -76,139 +92,179 @@ main.agent-term .caption > *,
 @keyframes revealWorkspace { from { transform: translateX(100%) } }
 .agent-term .agentMeta {
   display: flex;
-  height: 30px;
   flex: none;
+  height: 27.33px;
+  padding: 1px 16px 0;
   align-items: center;
   justify-content: space-between;
+  gap: 5px;
   color: var(--terminal-ink);
-  font-size: 13px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
 }
-.agent-term .agentMeta button {
-  height: 100%;
-  padding: 0 16px;
-  gap: 6px;
-}
-.agent-term .agentState .dot { width: 8px; height: 8px }
+.agent-term .agentMeta button { height: 100%; gap: 4px }
+.agent-term .agentState { padding-right: 3px }
+/* Derive status accents from the active terminal ink. App and terminal
+   palettes can have opposite lightness. */
+.agent-term .agentMeta .chatChanges { color: color-mix(in srgb, #ad72ed 61%, var(--terminal-ink)) }
+.agent-term .agentMeta .chatChanges .green { color: color-mix(in srgb, #00c728 61%, var(--terminal-ink)) }
+.agent-term .agentMeta .chatChanges .red { color: color-mix(in srgb, #ff453a 61%, var(--terminal-ink)) }
+.agent-term .agentState .dot { width: 7px; height: 7px }
 .agent-term .agentLatency { opacity: .67; font-variant-numeric: tabular-nums }
+.agent-term .agentMeta :is(.agentLatency,.chatChanges) {
+  border: none;
+  position: relative;
+  padding-left: 6px;
+}
+.agent-term .agentMeta :is(.agentLatency,.chatChanges):before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 10px;
+  border-left: 1px solid currentColor;
+  opacity: .2;
+}
 .agent-term #inputCard:not(.inline) { padding: 0 0 min(42px, 5.2vh) }
 .agent-term #inputCard.raised:not(.inline) { padding-bottom: 8px }
 .agent-term .shortcuts {
-  background: #151517;
+  background: var(--shortcut-bg);
   border: none;
   height: 44px;
   margin-bottom: 6px;
 }
-.agent-term .quickScroll { padding-inline: 8px; gap: 4px }
-.agent-term .quickFixed { padding: 0 8px 0 4px; background: #151517 }
+.agent-term .quickScroll { height: 100%; padding-inline: 8px; gap: 4px }
+.agent-term .quickFixed { padding: 0 8px 0 4px; background: var(--shortcut-bg) }
 .agent-term .quickFixed:before { background: linear-gradient(90deg, transparent, #0009) }
 .agent-term .shortcuts button {
-  background: #3a3a3e;
-  color: white;
-  font-size: 14px;
-  font-weight: 600;
+  position: relative;
+  background: var(--shortcut-cap);
+  color: var(--shortcut-ink);
+  font-size: 12px;
+  font-weight: 500;
   width: 30px;
   height: 30px;
 }
+/* Retain a full-row hit target around the smaller visible keycap. */
+.agent-term .shortcuts button:after { position: absolute; content: ""; inset: -7px 0 }
 .agent-term .shortcuts button:is([aria-label="Esc"], [aria-label="Tab"]) { width: 38px }
 .agent-term .shortcuts button[aria-label="⇧Tab"] { width: 46px }
-.agent-term .shortcuts button[aria-label="⌫"] { width: 72px }
-.agent-term .shortcuts button[aria-label="Enter"] { width: 44px }
-.agent-term .shortcuts button[aria-label="⇧Enter"] { width: 56px }
+.agent-term .shortcuts button[aria-label="⌫"] { width: clamp(38px, calc(100vw - 370px), 72px) }
+.agent-term .shortcuts button[aria-label="Enter"] { width: 42px }
+.agent-term .shortcuts button[aria-label="⇧Enter"] { width: 54px }
 .agent-term .shortcuts button.key-down { background: #48484a }
-.agent-term.detail .strip { height: 44px; background: var(--bar-bg); border: 0 }
-.agent-term.detail .strip .switcher { padding: 8px; gap: 6px }
+.agent-term.detail .strip { height: 40px; background: var(--bar-bg); border: 0; color: var(--composer-ink) }
+.agent-term.detail .strip .switcher { padding: 6px 8px; gap: 6px }
 .agent-term.detail .strip .chip {
   display: block;
-  height: 30px;
-  line-height: 30px;
-  max-width: 166px;
-  font-weight: 500;
-  font-size: 14px;
+  height: 28px;
+  line-height: 28px;
+  max-width: 148px;
+  font-weight: 400;
+  font-size: 13px;
   padding: 0 10px;
   text-align: left;
 }
-.agent-term.detail .strip .chip.active { background: #ffffff1e }
+.agent-term.detail .strip .chip.active { background: var(--switcher-fill) }
 .agent-term.detail .strip .dot { margin-right: 6px; vertical-align: 1px }
 .agent-term.detail .strip .pinMark { margin-right: 5px }
-.agent-term #inputButtons button { width: 44px; height: 44px }
+.agent-term #inputButtons button { width: 44px; height: 44px; color: var(--composer-ink) }
 .agent-term #inputButtons button svg { width: 18px; height: 18px }
 .agent-term #inputButtons .kbd-hide svg + svg { width: 13px; height: 10px; margin-top: -3px }
 
 /* The composer grows upward for multiline drafts without replacing the input. */
 .agent-term.detail #inputCard.inline {
-  background: #31333ee6;
-  border-radius: 26px;
-  border: 1px solid var(--glass-edge);
+  background: var(--composer-bg);
+  color: var(--composer-ink);
+  border-radius: 24px;
+  border: none;
   margin: 0 12px min(42px, 5.2vh);
-  backdrop-filter: blur(24px);
-  box-shadow: inset 0 1px 2px #ffffff0a, 0 3px 14px #0002;
+}
+.detail:is(.agent-term, .chat-view) #inputCard.inline:after {
+  position: absolute;
+  content: "";
+  inset: 0;
+  border: 1px solid var(--glass-edge);
+  border-radius: inherit;
+  pointer-events: none;
 }
 .agent-term.detail #inputCard.inline.raised { margin-bottom: 8px }
 .agent-term.detail #inputCard.inline:before {
   content: "";
   display: block;
-  margin: 6px auto 0;
+  margin: 5px auto 0;
   width: 80px;
   height: 5px;
   border-radius: 4px;
-  background: #ffffff35;
+  background: #58585b;
 }
 .agent-term #inputCard .composer {
   display: grid;
-  grid-template-columns: 1fr 32px 32px;
+  grid-template-columns: minmax(0,1fr) 32px 32px;
   grid-template-rows: auto 32px;
-  gap: 20px;
-  padding: 8px 18px 11px;
+  gap: 19px 20px;
+  padding: 7px 18px 14px;
   align-items: center;
   justify-items: start;
 }
 .agent-term #inputCard .composer textarea {
   grid-row: 1;
   grid-column: 1 / -1;
-  padding: 2px 0;
-  width: calc(100% + 10px);
+  padding: 3px 0;
+  width: calc(100% + 12px);
   margin-left: -6px;
-  font-size: 18px;
-  line-height: 24px;
+  font-size: 17px;
+  line-height: 22px;
   resize: none;
 }
 .agent-term.detail #inputCard.inline:not(.raised):before { visibility: hidden }
-.agent-term #inputCard .composer textarea::placeholder { color: #ffffff68; font-weight: 550 }
-.agent-term #inputCard .composer .round {
+.detail #inputCard .composer textarea::placeholder { color: var(--composer-hint); font-weight: 400 }
+.detail #inputCard .composer .round {
   width: 32px;
   height: 32px;
-  background: #ffffff18;
-  border-color: #ffffff1a;
+  background: var(--composer-control);
+  color: var(--composer-symbol);
+  border: none;
   box-shadow: none;
 }
-.agent-term #inputCard .composer .round svg { width: 20px; height: 20px }
-.agent-term #inputCard .composer .send { background: #0a84ff }
-.agent-term #inputCard .composer .send:disabled { background: #ffffff12; color: #ffffff66 }
-.agent-term.detail #inputCard.inline .strip {
-  background: #ffffff0d;
-  border-top: 1px solid #ffffff14;
+.detail #inputCard .composer .round svg { width: 20px; height: 20px; stroke-width: 2.3 }
+.detail #inputCard .composer .send:enabled { background: var(--send-bg); color: var(--send-symbol) }
+.detail #inputCard .composer .send:enabled svg { stroke-width: 2.8 }
+.detail #inputCard .composer .send:disabled { background: var(--composer-control); color: var(--composer-hint) }
+.detail #inputCard .composer button.round.send.stopAgent:is(:enabled, :disabled) {
+  background: #ff4245;
+  color: #fff;
 }
+.detail #inputCard .composer .stopAgent svg { width: 18px; height: 18px }
+.agent-term.detail #inputCard.inline .strip {
+  background: var(--composer-strip);
+  box-shadow: inset 0 1px #ffffff0b;
+}
+.agent-term.detail #inputCard.inline .chip.active { background: var(--composer-active) }
 
 /* Six equally spaced rows and a bottom shelf reserved for the tool tabs. */
 main.detail #keyDock {
-  --cap: #26262a;
+  --cap: #262629;
   --key-gap: clamp(4px, calc(.5vw + 1px), 6px);
-  height: min(372px, 46vh);
+  height: min(336px, 46vh);
 }
 .detail #keyDock .terminal-pad { gap: 4px; padding-block: 4px 8px }
 .detail #keyDock .keyline button {
-  font: 600 14px/1 -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+  font-family: inherit;
+  font-weight: 500;
+  font-size: 13px;
   border-radius: 7px;
 }
 .detail #keyDock .keyline .glyph { font-size: 15px }
 .detail #keyDock .kbd-tabs {
-  height: min(80px, 10vh);
+  height: min(78px, 10vh);
   padding: 2px 10px min(36px, 4.5vh);
-  border-top: 1px solid #ffffff0e;
+  border: 0;
+  box-shadow: 0 -1px #ffffff19;
 }
-.detail #keyDock .kbd-tabs button { border-radius: 10px }
-.detail #keyDock .kbd-tabs button.selected { color: #0a91ff; background: #252529 }
-.detail #keyDock .kbd-tabs svg { height: 21px; width: 21px; stroke-width: 1.8 }
+.detail #keyDock .kbd-tabs button { border-radius: 8px; color: #8d8d93 }
+.detail #keyDock .kbd-tabs button.selected { color: #0091ff; background: var(--cap) }
+.detail #keyDock .kbd-tabs svg { height: 20px; width: 20px; stroke-width: 1.6 }
 .detail #keyDock .toolList { min-height: 0 }
 .emptyPhrases {
   display: flex;
@@ -217,21 +273,23 @@ main.detail #keyDock {
   justify-content: flex-start;
   text-align: center;
   min-height: 100%;
-  padding: 14px 0;
+  padding: 16px 0;
 }
-.emptyPhrases b { font-size: 17px }
-.emptyPhrases p { color: #98989f; max-width: 350px; line-height: 1.45; margin: 7px auto 9px }
+.emptyPhrases b { font-size: 15px; line-height: 18px }
+.emptyPhrases p { color: #8d8d93; max-width: 350px; font-size: 12px; line-height: 1.2; margin: 10px auto }
 .emptyPhrases .createPhrase {
-  min-height: 31px;
+  min-height: 28px;
   border-radius: 18px;
-  padding: 0 12px;
+  padding: 0 10px;
   color: white;
-  background: #008aff;
-  font-size: 16px;
-  font-weight: 600;
+  position: relative;
+  background: #0091ff;
+  font-size: 15px;
+  font-weight: 500;
   gap: 7px;
 }
-.emptyPhrases .createPhrase svg { width: 18px; height: 18px; stroke-width: 2.2 }
+.emptyPhrases .createPhrase svg { width: 16px; height: 16px; stroke-width: 2.2 }
+.emptyPhrases .createPhrase:after { content: ""; position: absolute; inset: -8px 0 }
 @media (max-width: 365px), (max-height: 550px) {
   .detail #keyDock .keyline button { font-size: 12px }
   .detail #keyDock .keyline .glyph { font-size: 14px }
@@ -242,6 +300,7 @@ main.detail #keyDock {
 @media (max-height: 420px) {
   .detail #keyDock .terminal-pad { padding-block: 3px; gap: 2px }
   .detail #keyDock .kbd-tabs { height: 32px; padding: 1px 8px }
+  .agent-term .shortcuts button:after { inset: -3px 0 }
   .agent-term .shortcuts { height: 36px; margin-bottom: 3px }
   .agent-term .agentMeta { height: 24px }
   .agent-term.detail .strip, .agent-term #inputButtons button { height: 37px }
@@ -250,7 +309,7 @@ main.detail #keyDock {
   .agent-term.with-dock #termFloat { display: none }
 }
 @media (max-height: 380px) {
-  .agent-term #termFloat { display: none }
+  .detail #termFloat { display: none }
   .agent-term.with-dock .agentMeta, .agent-term.with-dock .shortcuts { display: none }
   .detail #keyDock .keyline button { font-size: 11px; border-radius: 5px }
   .detail #keyDock .kbd-tabs { height: 26px }
@@ -258,37 +317,57 @@ main.detail #keyDock {
   .agent-term.detail #inputCard.inline:before,
   .agent-term.detail #inputCard.inline.raised .composerGrip { display: none }
 }
-main.detail.agent-term .caption > .bubble {
-  background: #494a59cf;
-  border-color: #ffffff29;
-  box-shadow: inset 0 1px 2px #ffffff0e, 0 2px 8px #0002;
+/* Keep draft paper and ink paired even for a light app with dark terminal output. */
+.sLight main.detail:is(.agent-term, .chat-view) {
+  --glass: #fafafae8;
+  --glass-edge: #17172120;
+  --composer-bg: #f8f8fb;
+  --composer-ink: var(--ink);
+  --composer-hint: #54545d;
+  --composer-control: #e8e8eb;
+  --composer-symbol: #54545d;
+  --composer-strip: #efeff2;
+  --composer-active: #dedee2;
+  --send-bg: #000;
+  --send-symbol: #fff;
+  --shortcut-bg: #e9e9ec;
+  --shortcut-cap: #fff;
+  --shortcut-ink: #111;
+  --bar-bg: #efeff2;
+  --switcher-fill: #dedee2;
 }
-.agent-term.detail #inputCard.inline { border-color: #ffffff14; }
-.agent-term.detail #inputCard .composer .round { background-color: #ffffff18; border: 0; color: #e4e4e7 }
-.agent-term.detail #inputCard .composer .send:enabled { background: #008aff; color: white }
-.agent-term.detail #inputCard .composer .send:disabled { background-color: #ffffff18; color: #ffffff78 }
-/* A light app can still have a dark terminal palette. Keep the draft's
-   paper and ink together regardless of the terminal showing through. */
-.sLight .agent-term.detail #inputCard.inline {
-  background: #f8f8fbf5;
-  border-color: #17172120;
+.sLight .detail #inputCard.inline.raised:before { background: #15151a38 }
+.sLight .detail #inputCard .strip { color: var(--ink); border-color: #11112214 }
+.sLight .detail #inputCard .strip .chip { color: var(--composer-hint) }
+.sLight .detail #inputCard .strip .chip.active, .sLight .detail #inputButtons button { color: var(--ink) }
+.sLight .detail #inputButtons:before { background: #11112222 }
+.sLight .detail #commandMenu { color: var(--ink); border-color: var(--line) }
+.sLight .detail #commandMenu :is(.commandTitle, .commandRow > small) { color: var(--composer-hint) }
+.sLight .agent-term .shortcuts button.key-down { background: #c7c7cd }
+.sLight .detail .caption small { color: var(--composer-hint) }
+.sLight main.detail #keyDock {
+  --cap: #fff;
+  --border: #11112222;
+  background: #e9e9ed;
   color: var(--ink);
-  --paper-muted: #54545d;
 }
-.sLight .agent-term.detail #inputCard.inline:before { background: #15151a38 }
-.sLight .agent-term #inputCard .composer textarea::placeholder { color: var(--paper-muted) }
-.sLight .agent-term.detail #inputCard .composer .round:not(.send),
-.sLight .agent-term.detail #inputCard .composer .send:disabled { background: #18182512; color: var(--paper-muted) }
-.sLight .agent-term.detail #inputCard.inline .strip { background: #1111220a; border-color: #11112214 }
-.sLight .agent-term .inline .strip .chip { color: var(--paper-muted) }
-.sLight .agent-term .inline .strip .chip.active { background: #11112212; color: var(--ink) }
-.sLight .agent-term .inline #inputButtons button { color: var(--ink) }
-.sLight .agent-term .inline #inputButtons:before { background: #11112222 }
-.sLight .agent-term #commandMenu { color: var(--ink); border-color: var(--line) }
-.sLight .agent-term #commandMenu :is(.commandTitle, .commandRow > small) { color: var(--paper-muted) }
-.agent-term .shortcuts .quickScroll { mask-image: linear-gradient(90deg, #000 calc(100% - 12px), transparent) }
-.emptyPhrases .createPhrase { padding-inline: 14px }
-@media (max-width: 390px) {
+.sLight .detail #keyDock .kbd-tabs { background: inherit; box-shadow: 0 -1px #11112219 }
+.sLight .detail #keyDock :is(.keyline, .chat-controls) button { color: var(--ink) }
+.sLight .detail #keyDock .keyline button.pressed { color: #fff }
+.sLight .detail #keyDock :is(.keyline, .chat-controls) button.key-down:not(.modifier) { background: #c7c7cd }
+.sLight .detail #keyDock .kbd-tabs button, .sLight .emptyPhrases p { color: #54545d }
+.sLight .detail #keyDock .kbd-tabs button.selected { color: #0065c0 }
+.sLight .detail #keyDock .padInfo button.active { color: var(--ink) }
+/* Leave Backspace entirely before the pinned 88px group on regular phones.
+   Grow the gaps first and then the cap as space increases. */
+.agent-term .shortcuts .quickScroll {
+  mask-image: linear-gradient(90deg, #000 calc(100% - 6px), transparent);
+  gap: clamp(2px, calc(10vw - 37px), 4px);
+}
+@media (max-width: 405px) {
+  .agent-term .shortcuts .quickScroll { padding-inline: 6px }
+}
+@media (max-width: 389px) {
   .agent-term .shortcuts .quickScroll { padding-inline: 6px; gap: 3px }
   .agent-term .shortcuts button:is([aria-label="Esc"], [aria-label="Tab"]) { width: 34px }
   .agent-term .shortcuts button[aria-label="⇧Tab"] { width: 42px }

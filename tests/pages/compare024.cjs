@@ -187,6 +187,12 @@ async function capture(browser, errors) {
   try {
     await p.goto("https://heeler.invalid/index.html");
     await btn("试用演示");
+    // The original phone screenshots were captured with custom preferences.
+    await p.evaluate(() => {
+      Object.assign(localStorage,{ darkPalette:"Dracula", lightPalette:"Vesper", colorMode:"dark",
+        chatOffset:"-1", groupAgents:"1" });
+      updateColorMode();
+    });
     await p.evaluate(fixtures);
     assert.equal(await p.locator("#rows button.row").count(),7);
     await shot(11);

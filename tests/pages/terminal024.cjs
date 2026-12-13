@@ -54,8 +54,8 @@ const assets = path.resolve(__dirname, "../../assets");
       const rect = keyboard.getBoundingClientRect();
       return pen.ariaLabel === "显示输入框" && keyboard.ariaLabel === "显示键盘" &&
         pen.getBoundingClientRect().right <= rect.x && innerWidth - rect.right <= 12 &&
-        rect.bottom === $(".strip").getBoundingClientRect().bottom &&
-        innerHeight - rect.bottom === parseFloat(getComputedStyle($("#inputCard")).paddingBottom);
+        Math.abs(rect.bottom - $(".strip").getBoundingClientRect().bottom - 2) < .1 &&
+        Math.abs(innerHeight - $(".strip").getBoundingClientRect().bottom - parseFloat(getComputedStyle($("#inputCard")).paddingBottom)) < .1;
     }), "Bottom-right keyboard button sits to the right of the pen");
     await tap("显示输入框");
     check(await page.evaluate(() => !directMode && softOpen && document.activeElement === $("#draft") &&
@@ -63,8 +63,8 @@ const assets = path.resolve(__dirname, "../../assets");
       "Pen opens and focuses the bottom draft card without forwarding keystrokes");
     await tap("收起键盘");
     let m = await shot("07-composer");
-    check(m[".caption .bubble"].join() === "301,10,81,44" && m["#screen"][1] === 0,"Floating navigation leaves the top terminal row visible");
-    check(m["#inputCard"][2]===370 && Math.abs(m["#inputCard"][3]-157)<2,"Integrated composer is 370 × 157");
+    check(m[".caption .bubble"].join() === "302,4,80,44" && m["#screen"][1] === 0,"Floating navigation leaves the top terminal row visible");
+    check(m["#inputCard"][2]===370 && Math.abs(m["#inputCard"][3]-150)<2,"Integrated composer is 370 × 150");
     await tap("显示键盘");
     await resize(457);
     await shot("04-composer-ime");
@@ -75,8 +75,8 @@ const assets = path.resolve(__dirname, "../../assets");
     await tap("终端键盘");
     await resize(811);
     m = await shot("03-keyboard");
-    check(m[".shortcuts"][3]===44 && m[".strip"][3]===44 && m[".agentMeta"][3]===30,"Status, shortcut and switcher heights are 30, 44 and 44");
-    check(m["#keyDock"][3]===372 && Math.abs(m[".keyline button"][3]-43)<1 && await page.locator(".keyline").count()===6,"Full keyboard has six rows of 43-point keycaps");
+    check(m[".shortcuts"][3]===44 && m[".strip"][3]===40 && Math.abs(m[".agentMeta"][3]-27.33)<.1,"Status, shortcut and switcher heights are 27.33, 44 and 40");
+    check(m["#keyDock"][3]===336 && Math.abs(m[".keyline button"][3]-37.6)<1 && await page.locator(".keyline").count()===6,"Full keyboard has six rows of 37.6-point keycaps");
     check(await page.locator(".kbd-tabs button").count()===4,"Four icon tabs available");
     await tap("常用片段");
     await shot("01-phrases");

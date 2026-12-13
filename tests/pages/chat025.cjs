@@ -31,6 +31,15 @@ async function check(browser,width,height) {
     });
     assert.deepEqual(layout.over,[]);
     assert(Math.abs(layout.end)<2,JSON.stringify(layout));
+    // At the iOS default 15pt, short threads can fit an entire tablet screen.
+    // Exercise the jump actions with a longer thread at the same viewport.
+    if (await page.evaluate(() => $("#screen").scrollHeight <= $("#screen").clientHeight + 2)) {
+      await page.evaluate(() => {
+        current.messages.push(...inventoryConversation);
+        $("#screen").innerHTML = demoChat(current);
+        $("#screen").scrollTop = $("#screen").scrollHeight;
+      });
+    }
     await tap("上一条消息");
     await page.waitForFunction(()=>!document.querySelector(".chatJump button:last-child").hidden);
     await shot("previous");

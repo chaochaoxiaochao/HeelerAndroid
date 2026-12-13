@@ -437,7 +437,10 @@ function render() {
                 dismiss(); $(".search").hidden=false; $("#query").focus();
               })+cell("list",compact?"显示详细信息":"精简列表",()=>{
                 compact=!compact; dismiss(); render();
-              })));
+              })+cell("server","按主机分组",()=>{
+                localStorage.groupAgents=localStorage.groupAgents==="1"?"0":"1";
+                dismiss();render();
+              },localStorage.groupAgents==="1"?icon("check"):"")));
             },
             "切换列表",
           ) +
@@ -445,7 +448,7 @@ function render() {
       ),
     () =>
       bubble(
-        ib("machine-list", () => {
+        choose + ib("machine-list", () => {
           sheet("终端分组",card(cell("server","按主机排列",()=>{byHost=true;dismiss();render()},byHost?icon("check"):"")+
             cell("folder","按工作区排列",()=>{byHost=false;dismiss();render()},!byHost?icon("check"):"")+
             cell("list-filter","筛选主机",chooseFilter)));
@@ -472,6 +475,9 @@ function render() {
   ];
   const bar =
     '<div class="bar">' +
+    (tab === 4 && hosts.length > 1 ? btn(
+      '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 21V3L2 8M7 3l5 5m5-5v18l-5-5m5 5 5-5"/></svg>',
+      sortHostsMenu, "round", "主机排序") : "") +
     (demo ? btn("演示 · 退出", boot, "sub") : "") +
     '<span class="grow"></span>' +
     tools[tab]() +
@@ -511,28 +517,37 @@ function agents() {
       (demo ? parseInt(a.key.slice(4)) - parseInt(b.key.slice(4)) : 0),
   );
   const visible=[];
+  const grouped=localStorage.groupAgents==="1";
   const byMachine=new Map();
   for (const p of rows) {
-    if (!byMachine.has(p.host)) byMachine.set(p.host,[]);
-    byMachine.get(p.host).push(p);
+    const machine=grouped?p.host:null;
+    if (!byMachine.has(machine)) byMachine.set(machine,[]);
+    byMachine.get(machine).push(p);
   }
   let html="";
-  for (const [host,items] of byMachine) {
-    const id = "agents:"+host.id;
-    html+=machineHeader(host,id);
-    if (collapsed.has(id) && !query) continue;
-    const fields=new Set(agentFields(host));
+  const config=new Map();
+  for (const [machine,items] of byMachine) {
+    if (machine) {
+      const id = "agents:"+machine.id;
+      html+=machineHeader(machine,id);
+      if (collapsed.has(id) && !query) continue;
+    }
     for(const p of items) {
+      const host=p.host;
+      if (!config.has(host)) config.set(host,new Set(agentFields(host)));
+      const fields=config.get(host);
       visible.push(p);
       const dir=p.cwd?.split("/").filter(Boolean).pop();
-      const work=[fields.has("group") && p.group,fields.has("cwd") && dir].filter(Boolean).join(" · ");
+      const work=[...new Set([fields.has("group") && p.group,fields.has("cwd") && dir].filter(Boolean))].join(" · ");
       const kind = p.kind==="pi" ? "π" : p.kind;
       const desc=[fields.has("kind") && kind,work,
         fields.has("backend") && p.backend,fields.has("status") && agentStatusTitle(p.status)].filter(Boolean).join(" - ");
-      const meta=(fields.has("host")?esc(host.name):"")+(fields.has("diff") && diff(p)?"　"+diff(p):"");
+      const delta=fields.has("diff")?diff(p):"";
+      const meta=(fields.has("host")?esc(host.name):"")+(compact && delta?"　"+delta:"");
       html+=listButton(p,btn(mark(p)+'<span class="grow clip agentText"><span class="agentHead"><b class="clip">'+
         pinMark(p)+esc(p.name)+'</b>'+(meta?'<span class="sub clip">'+meta+'</span>':'')+
-        '</span>'+(compact || !desc ? "" : '<small class="clip">'+esc(desc)+'</small>')+'</span>'+arrow,
+        '</span>'+(compact || (!desc && !delta) ? "" : '<span class="agentDetail"><small class="clip">'+esc(desc)+'</small>'+
+        (delta?'<span class="sub">'+delta+'</span>':"")+'</span>')+'</span>'+arrow,
         ()=>openPane(p),"row"));
     }
   }
@@ -578,15 +593,10 @@ function terminals() {
   for (const h of hosts.filter(hostVisible)) {
     const own=[...groups].filter(([,entry]) => entry.first.host===h);
     if (!own.length) continue;
-    const hid="terms:"+h.id;
-    if (!byHost) {
-      html+=machineHeader(h,hid);
-      if (collapsed.has(hid)) continue;
-    }
     for (const [id,{first,rows}] of own) {
       if (!collapsed.has(id)) displayed.push(...rows);
       const target = byHost ? {host:h,cwd:h.home} : rows[0] || first;
-      html += group(byHost?h.name:first.group,"",id,rows.map(p=>listButton(p,cell(
+      html += group(byHost?h.name:first.group,byHost?"":h.name,id,rows.map(p=>listButton(p,cell(
         "square-terminal", p.name, ()=>openPane(p), arrow, (byHost && p.backend ? p.backend+" · ":"") + p.cwd,
       ))).join("") + btn(icon("plus")+" 新建终端",()=>newPane(false,target),"cell muted"));
     }
@@ -603,12 +613,58 @@ function terminals() {
   );
   bindRows(displayed);
 }
+const hostOrderKey = () => (demo ? "demo." : "") + "hostOrder";
+function hostOrder() {
+  const key = hostOrderKey();
+  const mode = localStorage[key + ".mode"];
+  if (mode === "asc" || mode === "desc") return mode;
+  const raw = localStorage[key] || "[]";
+  try {
+    const order=JSON.parse(raw);
+    if (Array.isArray(order)) return order;
+  } catch { /* Ignore malformed preferences. */ }
+  return [];
+}
+function orderedHosts() {
+  const order=hostOrder();
+  const rows=hosts.slice();
+  if (Array.isArray(order)) {
+    const rank = h => order.includes(h.id) ? order.indexOf(h.id) : order.length;
+    return rows.sort((a,b)=>rank(a)-rank(b));
+  }
+  return rows.sort((a,b)=>(order==="asc"?1:-1)*a.name.localeCompare(b.name,"zh-CN",{numeric:true}));
+}
+function sortHostsMenu() {
+  const current=hostOrder();
+  function edit(rows) {
+    const move=(i,j)=>{
+      if (j<0 || j>=rows.length) return;
+      [rows[i],rows[j]]=[rows[j],rows[i]];
+      edit(rows);
+    };
+    sheet("重新排列主机",card(rows.map((h,i)=>'<div class="cell"><span class="grow clip">'+esc(h.name)+'</span>'+
+      (i?ib("arrow-up",()=>move(i,i-1),"上移 "+h.name):"")+
+      (i<rows.length-1?ib("arrow-down",()=>move(i,i+1),"下移 "+h.name):"")+'</div>').join(""))+
+      btn("完成",()=>{
+        localStorage[hostOrderKey()]=JSON.stringify(rows.map(h=>h.id));
+        localStorage.removeItem(hostOrderKey()+".mode");
+        dismiss();hostList();
+      },"primary"));
+  }
+  const option=(name,value)=>cell("",name,()=>{
+    if (value) localStorage[hostOrderKey()+".mode"]=value;
+    else localStorage.removeItem(hostOrderKey()+".mode");
+    dismiss();hostList();
+  },(value?current===value:Array.isArray(current))?icon("check"):"");
+  sheet("主机排序",card(option("手动","")+option("名称（A–Z）","asc")+option("名称（Z–A）","desc")+
+    cell("machine-list","重新排列主机",()=>edit(orderedHosts()))));
+}
 function hostList() {
   if (main.classList.contains("hostDetail024")) return refreshHostDetails();
   const displayed=[];
   let html = "";
   for (const online of [true, false]) {
-    const rows = hosts.filter((h) => !!h.online === online);
+    const rows = orderedHosts().filter((h) => !!h.online === online);
     if (!collapsed.has("host"+online)) displayed.push(...rows);
     if (rows.length)
       html += group(online ? "已连接" : "未连接", rows.length, "host" + online,
@@ -1130,7 +1186,14 @@ function shell(host, cwd) {
 setInterval(async () => {
   if (demo || document.hidden || (!current && nav.hidden)) return;
   await Promise.all(hosts.map(inventory));
-  if (current) updateComposerAction(current);
+  if (current) {
+    updateComposerAction(current);
+    const meta = $(".agentMeta");
+    if (meta) {
+      const latest = currentAgentRecord(current);
+      if (latest) mount(meta,liveStatusControls(latest));
+    }
+  }
   updateAgentStatus();
   refresh();
 }, 5500);

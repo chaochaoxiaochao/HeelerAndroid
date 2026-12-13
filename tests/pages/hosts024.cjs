@@ -50,7 +50,7 @@ fs.mkdirSync(out,{recursive:true});
       const row = page.locator(".hostOverview024 .cell");
       await shot("01-hosts");
       const box = await row.boundingBox();
-      if (width === 394) { assert.equal(box.height,81); assert.equal(box.y,158); }
+      if (width === 394) { assert.ok(Math.abs(box.height-73.67)<.5); assert.ok(Math.abs(box.y-150)<.5); }
       await page.locator(".hostOverview024 .group").click();
       assert.equal(await row.count(),0);
       await page.locator(".hostOverview024 .group").click();
@@ -58,7 +58,8 @@ fs.mkdirSync(out,{recursive:true});
       await shot("02-detail");
       if (width === 394) {
         const first = await page.locator(".hostDetail024 .card").first().boundingBox();
-        assert.deepEqual(first,{x:16,y:125,width:362,height:317});
+        assert.equal(first.x,16); assert.equal(first.width,362);
+        assert.ok(Math.abs(first.y-118)<.5 && Math.abs(first.height-300.33)<.5);
         console.log("List",box,"Detail",await page.locator(".hostDetail024 .card").first().boundingBox(),
           "Route",await page.locator(".hostRoute").boundingBox());
       }

@@ -58,7 +58,7 @@ fs.mkdirSync(output, { recursive: true });
     await snap("04-appearance");
     assert.deepEqual(
       await p.evaluate(() => [themeName(), appearanceTheme(true), getComputedStyle($(".sSample")).fontSize]),
-      ["Dracula", "Vesper", "16px"],
+      ["Vesper", "Default", "15px"],
     );
     await click("增大终端字号");
     await click("增大对话字号");
@@ -70,12 +70,12 @@ fs.mkdirSync(output, { recursive: true });
     await click("模式");
     await click("浅色", "#overlay");
     await snap("06-light");
-    assert.deepEqual(await p.evaluate(() => [themeName(), appearanceTheme(false)]), ["Vesper", "Solarized"]);
+    assert.deepEqual(await p.evaluate(() => [themeName(), appearanceTheme(false)]), ["Default", "Solarized"]);
     await click("模式");
     await click("跟随系统", "#overlay");
     assert.equal(await p.evaluate(() => themeName()), "Solarized");
     await p.emulateMedia({ colorScheme: "light" });
-    await p.waitForFunction(() => themeName() === "Vesper");
+    await p.waitForFunction(() => themeName() === "Default");
     await click("返回");
     await click("语音输入");
     await click("系统语音识别");
@@ -107,7 +107,7 @@ fs.mkdirSync(output, { recursive: true });
         themeName(),
         appearanceTheme(false),
       ]),
-      [["diff", "group", "cwd", "kind"], "IBM Plex Mono", 9, "0", "1", "1", "Vesper", "Solarized"],
+      [["diff", "group", "cwd", "kind"], "IBM Plex Mono", 9, "-1", "1", "1", "Default", "Solarized"],
     );
     await click("设置", "nav");
     await click("外观");
@@ -118,7 +118,7 @@ fs.mkdirSync(output, { recursive: true });
       .evaluate((el) => el.scrollIntoView({ block: "center" }));
     await click("恢复默认外观");
     await click("恢复默认", "#overlay");
-    assert.equal(await p.evaluate(() => themeName()), "Dracula");
+    assert.equal(await p.evaluate(() => themeName()), "Default");
     await click("返回");
     await click("Agent 列表字段");
     await click("Studio Mac");

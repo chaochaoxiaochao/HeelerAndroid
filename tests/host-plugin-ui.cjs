@@ -48,6 +48,7 @@ const fs = require("node:fs"),
           port: 22,
           user: "dev",
           online: true,
+          busy: true, // Keep the periodic discovery tick outside this deterministic bridge fixture.
           backends: ["Herdr TUI", "Herdr Core", "Tmux"],
           items: [],
           socket: "/tmp/mock",
@@ -68,20 +69,55 @@ const fs = require("node:fs"),
           call(id, op, json) {
             const { cmd, method } = JSON.parse(json);
             let result, error;
-            if (method === "plugin.list") result = { plugins: fake.installed ? [fake.installed] : [] };
+            if (method === "plugin.list") result = { plugins: [fake.installed, fake.legacy].filter(Boolean) };
+            else if (method === "plugin.log.list")
+              result = {
+                logs: [
+                  {
+                    plugin_id: "heeler",
+                    log_id: "pair-1",
+                    status: "failed",
+                    exit_code: 1,
+                    stderr: JSON.stringify({
+                      error: { code: "plugin_pane_open_failed", message: "no active workspace" },
+                    }),
+                  },
+                ],
+              };
             else if (method === "plugin.enable") {
               fake.mutations.push("enabled");
               fake.installed.enabled = true;
               result = {};
             } else if (cmd?.includes("command -v npm"))
               result = fake.toolchain + '\nmissing\nready\n{"version":"0.5.23"}';
-            else if (cmd?.includes("plugin install")) {
+            else if (cmd?.includes("FETCH_HEAD:herdr-plugin.toml")) result = 'version = "0.13.0"';
+            else if (cmd?.includes("sidebar.json"))
+              result = JSON.stringify({
+                v: 1,
+                sidebar: {
+                  agents: {
+                    rows: [
+                      [{ token: "workspace" }, { token: "agent" }],
+                      [{ token: "state_text" }, { token: "$custom" }],
+                    ],
+                    rows_by_agent: { pi: [] },
+                  },
+                },
+                diagnostics: fake.diagnostics || [],
+              });
+            else if (cmd?.includes("plugin uninstall herdr-mobile.pairing")) {
+              fake.mutations.push("cleanup");
+              fake.legacy = null;
+              result = "";
+            } else if (cmd?.includes("plugin install")) {
               fake.mutations.push("install");
               fake.installed.version = "0.13.0";
               result = "";
             } else if (cmd?.includes("invoke heeler.pair")) {
               fake.mutations.push("pair");
-              error = "主机连接已中断";
+              result = JSON.stringify({
+                result: { log: { plugin_id: "heeler", log_id: "pair-1", status: "running" } },
+              });
             } else error = "unexpected mock command";
             setTimeout(() => reply(id, result, error), 5);
           },
@@ -106,6 +142,7 @@ const fs = require("node:fs"),
       await click("在电脑上显示配对码");
       await click("在主机上执行");
       await p.getByText("命令未确认完成", { exact: true }).waitFor();
+      await p.getByText(/plugin_pane_open_failed/).waitFor();
       await shot("04-no-retry");
       assert.deepEqual(await p.evaluate(() => fake.mutations), ["install", "enabled", "pair"]);
       await p.evaluate(() => {
@@ -122,13 +159,60 @@ const fs = require("node:fs"),
       await click("重新检查");
       await p.getByRole("button", { name: "安装插件", exact: true }).waitFor();
       await shot("06-node-recovered");
+      await p.evaluate(() => {
+        fake.installed = { plugin_id: "heeler", version: "0.13.0", enabled: true, source: { kind: "local" } };
+        fake.legacy = { plugin_id: "herdr-mobile.pairing", version: "0.3.0", enabled: true };
+      });
+      await click("重新检查");
+      await p.getByText(/重复发送通知/).waitFor();
+      await shot("07-duplicate");
+      await click("移除旧版插件");
+      await p.getByText(/plugin uninstall herdr-mobile.pairing/).waitFor();
+      await shot("08-confirm-cleanup");
+      await click("在主机上执行");
+      await p.getByText("从插件同步列表字段", { exact: true }).waitFor();
+      assert.deepEqual(await p.evaluate(() => fake.mutations), ["install", "enabled", "pair", "cleanup"]);
+      await click("从插件同步列表字段");
+      await p.getByText("同步后", { exact: false }).waitFor();
+      await shot("09-sidebar-preview");
+      await click("取消");
+      assert.equal(await p.evaluate(() => localStorage.getItem(fieldKey(hosts[0]))), null);
+      await p.evaluate(() => editAgentFields(hosts[0]));
+      await click("从 Heeler 插件导入");
+      await click("应用到此主机");
+      await p.getByText("已同步列表字段", { exact: true }).waitFor();
+      assert.equal(await p.getByRole("switch", { name: "Agent 类型" }).getAttribute("aria-checked"), "true");
+      assert.deepEqual(await p.evaluate(() => agentFields(hosts[0])), [
+        "host",
+        "diff",
+        "group",
+        "cwd",
+        "kind",
+        "status",
+      ]);
+      await p.evaluate(() => {
+        fake.diagnostics = ["parse_error"];
+        return pluginSheet(hosts[0]);
+      });
+      await click("从插件同步列表字段");
+      await p.getByText(/检查 config.toml/).waitFor();
+      await shot("10-sidebar-error");
+      assert.equal(await p.getByRole("button", { name: "应用到此主机" }).count(), 0);
+      assert.deepEqual(await p.evaluate(() => agentFields(hosts[0])), [
+        "host",
+        "diff",
+        "group",
+        "cwd",
+        "kind",
+        "status",
+      ]);
       assert.deepEqual(errors, []);
       console.log(
         "PASS " +
           width +
           "x" +
           height +
-          " · Plugin status, cancel, confirmed update, pair failure, no retry, Node recovery; 6 Chromium screenshots",
+          " · Plugin status, cancel, confirmed update, async pair failure, no retry, Node recovery, legacy cleanup and sidebar preview/cancel/apply/error; 10 Chromium screenshots",
       );
       await p.close();
     }

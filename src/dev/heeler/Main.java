@@ -4,6 +4,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 import android.app.*;
 import android.content.*;
+import android.content.res.Configuration;
 import android.graphics.*;
 import android.net.Uri;
 import android.os.Bundle;
@@ -40,6 +41,13 @@ public class Main extends Activity {
   int picker;
   JSONObject pending;
   static final String ROOT = "https://heeler.invalid/";
+
+  @Override
+  public void onConfigurationChanged(Configuration config) {
+    super.onConfigurationChanged(config);
+    // Keep the current SSH session, terminal viewport and unsent draft alive.
+    if (!closed && web != null) web.evaluateJavascript("window.systemAppearanceChanged?.()", null);
+  }
 
   @Override
   public void onActionModeStarted(ActionMode mode) {
@@ -463,6 +471,21 @@ public class Main extends Activity {
   }
 
   public final class Bridge {
+
+    @JavascriptInterface
+    public boolean systemLight() {
+      return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+        != Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    @JavascriptInterface
+    public void systemBars(String hex) {
+      if (closed || hex == null || !hex.matches("#[A-Fa-f0-9]{6}")) return;
+      int background = Color.parseColor(hex);
+      runOnUiThread(() -> {
+        if (!closed && web != null) terminalWindow.applySurface(background);
+      });
+    }
 
     @JavascriptInterface
     public void call(int n, String op, String json) {

@@ -326,6 +326,7 @@ public final class DeviceChecks extends Instrumentation {
     touch(".caption [aria-label=实时终端]");
     waitFor("mode==='terminal' && document.querySelector('#draft').value==='test123'");
     capture("09-return");
+    if ("1".equals(args.getString("appearance"))) verifyAppearance();
     named("返回");
     touch("nav [aria-label=终端]");
     waitFor("tab===1 && document.querySelector('#content .group')");
@@ -353,6 +354,32 @@ public final class DeviceChecks extends Instrumentation {
     capture("15-fields");
     named("返回");
     pass("Working agent stop/send, draft preservation and all five tabs");
+  }
+
+  // Opt in only on a disposable emulator whose initial mode is forced dark.
+  void nightMode(boolean dark) throws IOException {
+    String command = "cmd uimode night " + (dark ? "yes" : "no");
+    try (InputStream output = new ParcelFileDescriptor.AutoCloseInputStream(
+        getUiAutomation().executeShellCommand(command))) {
+      while (output.read() != -1) { /* wait for the command */ }
+    }
+  }
+
+  void verifyAppearance() throws Exception {
+    String dark = "colorMode()==='auto' && !Android.systemLight() && themeName()==='Vesper'";
+    String same = " && terminal===window.appearanceTerm && document.querySelector('#draft')?.value==='test123'";
+    waitFor(dark);
+    eval("window.appearanceTerm=terminal;true");
+    try {
+      nightMode(false);
+      waitFor("Android.systemLight() && themeName()==='Default'" + same);
+      capture("09b-light");
+    } finally {
+      nightMode(true);
+    }
+    waitFor(dark + same);
+    eval("delete window.appearanceTerm");
+    pass("Live Android theme switch preserved terminal and draft");
   }
 
   void launch() throws Exception {

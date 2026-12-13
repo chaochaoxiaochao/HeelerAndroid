@@ -59,7 +59,7 @@ const dir = path.resolve(__dirname, "../../assets");
     console.log("PASS Keyboard button sends Latin and Chinese text directly, chip switching keeps direct focus");
     await click("对话");
     assert.ok(await p.locator("#screen.chat").isVisible());
-    assert.equal(await p.locator("#screen").evaluate((e) => getComputedStyle(e).fontSize), "16px");
+    assert.equal(await p.locator("#screen").evaluate((e) => getComputedStyle(e).fontSize), "15px");
     const initial = "先看这处改动\n确认再提交";
     await p.fill("#draft", initial);
     await click("实时终端");
@@ -67,13 +67,13 @@ const dir = path.resolve(__dirname, "../../assets");
     await click("显示输入框");
     assert.equal(await p.inputValue("#draft"), initial);
     assert.deepEqual(await p.evaluate(() => [themeName(), face(), terminal.options.fontSize]), [
-      "Dracula",
+      "Default",
       "JetBrains Mono",
       8 * 4 / 3,
     ]);
     assert.ok(await p.evaluate(async () => (await document.fonts.load('8pt "JetBrains Mono"')).length));
     console.log(
-      "PASS Chat uses 16px, terminal uses Dracula and JetBrains Mono 8pt, draft follows Chat to terminal",
+      "PASS Chat uses 15px, terminal uses Default and JetBrains Mono 8pt, draft follows Chat to terminal",
     );
     await click("工具");
     await click("先编辑再发送");

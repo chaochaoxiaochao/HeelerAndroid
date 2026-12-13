@@ -65,11 +65,12 @@ function pairing(code) {
     typeof user !== "string" ||
     !user ||
     /[\s@]/.test(user) ||
+    typeof fp !== "string" ||
     !/^SHA256:[A-Za-z0-9+/]{43}$/.test(fp)
   )
     throw Error("SSH 配置无效");
   if (seed !== undefined || exp !== undefined) {
-    if (typeof seed !== "string" || decode64(seed).length !== 32 || !Number.isInteger(exp) || exp <= 0)
+    if (typeof seed !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(seed) || !Number.isSafeInteger(exp) || exp <= 0)
       throw Error("配对码已过期或无效");
   }
   if (m[1] !== "2") sock = herdr = undefined;
@@ -257,7 +258,10 @@ async function inventory(h) {
     for (let p of items) {
       let old = h.items?.find((a) => a.key === p.key);
       if (old) {
-        p.diff = old.diff;
+        if (old.cwd === p.cwd) {
+          p.diff = old.diff;
+          p.branch = old.branch;
+        }
         if (p.agent && old.status !== p.status && ["blocked", "done", "error"].includes(p.status) && localStorage.notify === "1")
           call("notify", { id: p.key, text: p.name + " · " + agentStatusTitle(p.status) }).catch(showError);
       }
@@ -267,10 +271,14 @@ async function inventory(h) {
       h.lastGit = Date.now();
       for (let cwd of new Set(items.filter((p) => p.agent).map((p) => p.cwd))) {
         if (!h.online) break;
-        let diff = await git({ cwd, host: h }, "diff --no-ext-diff --shortstat HEAD --").catch(() => "");
+        const summary = await git({ cwd, host: h },
+          "branch --show-current && LC_ALL=C git --no-pager diff --no-ext-diff --shortstat HEAD --").catch(() => "");
+        const [branch, diff = ""] = summary.split("\n");
         for (let p of items)
-          if (p.cwd === cwd)
+          if (p.cwd === cwd) {
+            p.branch = branch;
             p.diff = [+(diff.match(/(\d+) insertion/)?.[1] || 0), +(diff.match(/(\d+) deletion/)?.[1] || 0)];
+          }
       }
     }
   } catch (e) {
@@ -297,7 +305,9 @@ async function tuiUsage(h, details = false) {
     quote(h.socket) +
     "; config=$(" +
     quote(h.herdr || "herdr") +
-    ' plugin config-dir heeler) && export HERDR_PLUGIN_CONFIG_DIR="$config" && node=$(cat "$config/runtime-node") && "$node" ' +
+    ' plugin config-dir heeler) && export HERDR_PLUGIN_CONFIG_DIR="$config" && ' +
+    '{ test -s "$config/runtime-node" || { echo "插件运行环境尚未初始化，请重新启动 Herdr 后重试" >&2; exit 1; }; } && ' +
+    'node=$(cat "$config/runtime-node") && "$node" ' +
     quote(plugin.plugin_root + "/src/usage-query.js") +
     " --tz " +
     quote(tz);

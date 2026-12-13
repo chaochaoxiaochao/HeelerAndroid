@@ -175,9 +175,8 @@ const colorNames =
     " ",
   );
 function appearanceTheme(light) {
-  const saved = localStorage[light ? "lightPalette" : "darkPalette"] ||
-    ((localStorage.themeLight === "1") === light && !localStorage.lightPalette && !localStorage.darkPalette ? localStorage.theme : "");
-  return Object.prototype.hasOwnProperty.call(themes, saved) ? saved : light ? "Vesper" : "Dracula";
+  const saved = localStorage[light ? "lightPalette" : "darkPalette"];
+  return Object.prototype.hasOwnProperty.call(themes, saved) ? saved : light ? "Default" : "Vesper";
 }
 const themeName = () => appearanceTheme(localStorage.themeLight === "1");
 function theme(name = themeName(), light = localStorage.themeLight === "1") {
@@ -186,6 +185,7 @@ function theme(name = themeName(), light = localStorage.themeLight === "1") {
 }
 const fontFaces = ["JetBrains Mono", "IBM Plex Mono", "monospace"];
 const face = () => (fontFaces.includes(localStorage.face) ? localStorage.face : fontFaces[0]);
+const terminalPointSize = (value = localStorage.size) => Math.round(Math.max(4, Math.min(32, +value || 8)));
 function setFace(t) {
   const family = face();
   t.options.fontFamily = family + ", monospace";
@@ -193,7 +193,7 @@ function setFace(t) {
   if (family === "monospace") return;
   Promise.all([400, 700].map((weight) => document.fonts.load(weight + " " + size + 'px "' + family + '"')))
     .then(() => {
-      if (t !== terminal) return;
+      if (t !== terminal || face() !== family) return;
       t.options.fontFamily = '"' + family + '", monospace';
       fit.fit();
       t.refresh(0, t.rows - 1);
@@ -202,17 +202,19 @@ function setFace(t) {
 }
 function appearance() {
   const names = Object.keys(themes);
+  const modes = { auto: "auto", 0: "dark", 1: "light" };
+  const edits = new Map();
+  let light;
   sheet(
     "终端外观",
     '<div id="theme-preview"></div>' +
       '<label class="field">配色<select id="theme">' +
       names
-        .map((n) => "<option " + (themeName() === n ? "selected" : "") + ">" + esc(n) + "</option>")
+        .map((n) => '<option value="' + esc(n) + '">' + esc(n === "Default" ? "默认" : n) + "</option>")
         .join("") +
       "</select></label>" +
-      '<label class="field">外观<select id="theme-light"><option value="0">深色</option><option value="1" ' +
-      (localStorage.themeLight === "1" ? "selected" : "") +
-      ">浅色</option></select></label>" +
+      '<label class="field">外观<select id="theme-light"><option value="auto">系统</option>' +
+      '<option value="1">浅色</option><option value="0">深色</option></select></label>' +
       '<label class="field">字体<select id="fontFace">' +
       fontFaces
         .map(
@@ -227,20 +229,17 @@ function appearance() {
         )
         .join("") +
       "</select></label>" +
-      field("字号（4–32）", "size", localStorage.size || 8, "number") +
+      field("字号（4–32）", "size", terminalPointSize(), "number") +
       btn(
         "完成",
         () => {
           localStorage.face = $("#fontFace").value;
-          localStorage.theme = $("#theme").value;
-          localStorage.themeLight = $("#theme-light").value;
-          localStorage[localStorage.themeLight === "1" ? "lightPalette" : "darkPalette"] = localStorage.theme;
-          localStorage.colorMode = localStorage.themeLight === "1" ? "light" : "dark";
-          if (typeof updateColorMode === "function") updateColorMode();
-          localStorage.size = Math.round(Math.max(4, Math.min(32, +$("#size").value || 8)));
-          applyTheme();
+          for (const [slot, value] of edits)
+            localStorage[slot ? "lightPalette" : "darkPalette"] = value;
+          localStorage.colorMode = modes[$("#theme-light").value];
+          localStorage.size = terminalPointSize($("#size").value);
+          updateColorMode();
           if (terminal) {
-            terminal.options.theme = theme();
             terminal.options.fontSize = terminalPixels(+localStorage.size);
             setFace(terminal);
             fit.fit();
@@ -253,15 +252,15 @@ function appearance() {
   const preview = () => {
     $("#theme-preview").style.setProperty("--previewFont", $("#fontFace").value);
     const name = $("#theme").value;
-    const t = theme(name, $("#theme-light").value === "1");
-    
+    const t = theme(name, light);
+
     $("#theme-preview").innerHTML =
       '<div class="sample" style="background:' +
       t.background +
       ";color:" +
       t.foreground +
       ";font-size:" +
-      Math.max(4, Math.min(32, +$("#size").value || 8)) +
+      terminalPointSize($("#size").value) +
       'pt"><span style="color:' +
       t.green +
       '">❯ </span>git status<br>On branch <span style="color:' +
@@ -273,19 +272,24 @@ function appearance() {
         .join("") +
       "</div>";
   };
+  $("#theme-light").value = Object.keys(modes).find((key) => modes[key] === colorMode());
   $("#theme-light").oninput = () => {
-    $("#theme").value = appearanceTheme($("#theme-light").value === "1");
+    light = lightSlot(modes[$("#theme-light").value]);
+    $("#theme").value = edits.get(light) || appearanceTheme(light);
     preview();
   };
-  for (const sel of ["#theme", "#size", "#fontFace"]) $(sel).oninput = preview;
-  preview();
+  $("#theme").oninput = () => {
+    edits.set(light, $("#theme").value);
+    preview();
+  };
+  $("#size").oninput = $("#fontFace").oninput = preview;
+  $("#theme-light").oninput();
 }
 function applyTheme() {
-  // Chat uses the neutral reading surface until a palette is chosen explicitly.
-  const t = mode === "chat" && localStorage.themeLight !== "1" && !localStorage.darkPalette && !localStorage.theme
-    ? theme("Vesper", false) : theme();
+  const t = theme();
   main.style.setProperty("--surface", t.background);
   main.style.setProperty("--terminal-ink", t.foreground);
+  syncSystemBars();
 }
 function snippets(insert) {
   let list = JSON.parse(localStorage.snips || "[]");
@@ -389,7 +393,7 @@ function openPane(p, view, takeover = false) {
   main.classList.toggle("shell-view", !p.agent);
   const live = !chat && p.agent;
   main.classList.toggle("agent-term", !!live);
-  main.classList.toggle("header-open", live && localStorage.agentHeader === "open");
+  main.classList.toggle("header-open", !!p.agent && localStorage.agentHeader === "open");
   directMode = !chat && (!p.agent || agentPreference("inputMode") !== "composer");
   const switcher = switcherItems(p);
   mount(
@@ -422,10 +426,10 @@ function openPane(p, view, takeover = false) {
       (chat ? '<div class="chatJump"><div hidden>' +
         '<button hidden aria-label="上一条消息" title="长按回到开头">' + icon("chevron-up") + '</button>' +
         '<button hidden aria-label="下一条消息" title="长按跳到最新">' + icon("chevron-down") + '</button></div></div>' : "") +
-      (live ? '<aside id="termFloat">' +
+      (p.agent ? '<aside id="termFloat">' +
         ib("chevron-left", () => workspaceOverview(p), "工作区终端") +
-        ib("chevron-up", () => scrollTerm(-1), "上一条输出") +
-        ib("chevron-down", () => scrollTerm(1), "下一条输出") + '</aside>' : "") +
+        (live ? ib("chevron-up", () => scrollTerm(-1), "上一条输出") +
+          ib("chevron-down", () => scrollTerm(1), "下一条输出") : "") + '</aside>' : "") +
       '<div id="blocked"></div>' +
       (live ? liveStatus(p) : '') +
       '<section id="inputCard"><div class="composerGrip" aria-hidden="true"></div>' +
@@ -454,15 +458,16 @@ function openPane(p, view, takeover = false) {
   $(".chip.active")?.scrollIntoView({ block: "nearest", inline: "center" });
   return true;
 }
-function chatStatus(p) {
-  const labels = {idle:"空闲",running:"运行中",working:"运行中",blocked:"等待回应",done:"已完成",error:"错误"};
+function changeSummary(p) {
   const branch = p.branch || (demo ? "main" : "");
   const location = branch || p.group || p.cwd || p.host.name;
-  return '<span class="chatState" style="color:' + color(p) + '">' + dot(p) +
-    esc(labels[p.status] || "未知") + '</span>' +
+  return btn('<span class="grow clip">' + icon(branch ? "git-branch" : "folder") + esc(location) + '</span>' +
+    diff(p), () => changes(p), "chatChanges", "更改");
+}
+function chatStatus(p) {
+  return btn(dot(p) + esc(agentStatusTitle(p.status) || "未知"), leave, "chatState", "返回") +
     (p.permissionMode ? '<span class="chatMode clip">' + esc(p.permissionMode) + '</span>' : "") +
-    btn('<span class="grow clip">' + icon(branch ? "git-branch" : "folder") + esc(location) + '</span>' +
-      diff(p), () => changes(p), "chatChanges", "更改") +
+    changeSummary(p) +
     '<span class="chatLatency">' + esc(p.host.ms ?? "—") + ' ms</span>';
 }
 function terminalIcon(name) {
@@ -476,11 +481,11 @@ function terminalIcon(name) {
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">' + shapes[name] + '</svg>';
 }
 function liveStatus(p) {
-  const labels = {idle:"空闲",running:"运行中",working:"运行中",blocked:"等待回应",done:"已完成",error:"错误"};
-  const label = labels[p.status] || "状态未知";
-  return '<div class="agentMeta">' +
-    btn(dot(p) + label, leave, "agentState", "返回") +
-    btn(esc(p.host.ms ?? "—") + " ms", () => changes(p), "agentLatency", "更改") + "</div>";
+  return '<div class="agentMeta">' + liveStatusControls(p) + '</div>';
+}
+function liveStatusControls(p) {
+  return btn(dot(p) + esc(agentStatusTitle(p.status) || "状态未知"), leave, "agentState", "返回") +
+    changeSummary(p) + '<span class="agentLatency">' + esc(p.host.ms ?? "—") + ' ms</span>';
 }
 function workspaceOverview(p) {
   const panes = (p.host.items || []).filter(x => sameCreationGroup(p,x) && (p.workspace != null || x.group === p.group));
@@ -512,7 +517,7 @@ function menu(p) {
   sheet(
     p.name,
     card(
-      (main.classList.contains("agent-term") ?
+      (p.agent ?
         cell("chevron-left","返回列表",leave) +
         cell("maximize-2", main.classList.contains("header-open") ? "收起标题栏" : "展开标题栏", () => {
           localStorage.agentHeader = main.classList.toggle("header-open") ? "open" : "closed";
@@ -1269,6 +1274,11 @@ function chatNavigation(el, pages = {}) {
   // keyboard height only when the reader was already at the bottom.
   watch = new ResizeObserver(() => {
     if (following) el.scrollTop = el.scrollHeight;
+    const side = $("#termFloat");
+    if (side && el.isConnected) {
+      side.style.height = el.clientHeight + "px";
+      side.hidden = el.clientHeight < 173;
+    }
     sync();
   });
   watch.observe(el);
@@ -1803,11 +1813,12 @@ const chatFamilies = {
   mono: ["等宽", "'JetBrains Mono', monospace"],
 };
 const chatPointSizes = [14, 15, 16, 17, 19, 21, 23];
-const chatSizeOffset = (offset) => Number.isInteger(+offset) && Math.abs(+offset) <= 3 ? +offset : -1;
+const defaultChatOffset = -2;
+const chatSizeOffset = (offset) => /^-?[0-3]$/.test(offset) ? +offset : defaultChatOffset;
+const chatFace = (font = localStorage.chatFace) => Object.prototype.hasOwnProperty.call(chatFamilies, font) ? font : "system";
 function applyChatType(el, font = localStorage.chatFace, offset = localStorage.chatOffset) {
   const step = chatSizeOffset(offset);
-  const face = Object.prototype.hasOwnProperty.call(chatFamilies, font) ? font : "system";
-  el.style.setProperty("--chatFont", chatFamilies[face][1]);
+  el.style.setProperty("--chatFont", chatFamilies[chatFace(font)][1]);
   el.style.setProperty("--chatSize", chatPointSizes[step + 3] + "px");
 }
 function chatTypeSettings() {
@@ -1842,7 +1853,7 @@ function chatTypeSettings() {
         "恢复默认",
         () => {
           $("#chatFace").value = "system";
-          $("#chatStep").value = "-1";
+          $("#chatStep").value = defaultChatOffset;
           sample();
         },
         "plain",
@@ -1853,7 +1864,7 @@ function chatTypeSettings() {
     $("#stepValue").textContent = chatPointSizes[step + 3] + " pt";
     applyChatType($(".chatSample"), $("#chatFace").value, step);
   };
-  $("#chatStep").value = localStorage.chatOffset ?? "-1";
+  $("#chatStep").value = chatSizeOffset(localStorage.chatOffset);
   $("#chatStep").oninput = $("#chatFace").onchange = sample;
   sample();
 }
@@ -2442,7 +2453,7 @@ async function openTerminal(p, takeover) {
   terminal = new Terminal({
     fontFamily: face() + ", monospace",
     lineHeight: 1.1,
-    fontSize: terminalPixels(+localStorage.size || 8),
+    fontSize: terminalPixels(terminalPointSize()),
     theme: theme(),
     scrollback: 7000,
     cursorBlink: true,
@@ -2461,6 +2472,7 @@ async function openTerminal(p, takeover) {
     const sync = () => {
       if (term !== terminal) return;
       const b = term.buffer.active;
+      next.previousElementSibling.hidden = b.viewportY === 0;
       next.hidden = b.viewportY >= b.baseY;
       const side = $("#termFloat");
       side.style.height = el.clientHeight + "px";
@@ -2507,9 +2519,9 @@ async function openTerminal(p, takeover) {
     ])
       lines.push(
         (line.startsWith("+")
-          ? "\x1b[42;30m"
+          ? "\x1b[42;38;2;0;0;0m"
           : line.startsWith("-")
-            ? "\x1b[41;37m"
+            ? "\x1b[41;38;2;0;0;0m"
             : line.includes("PASS")
               ? "\x1b[32m"
               : "") +
@@ -2811,4 +2823,6 @@ async function previewFile(h, path, backList) {
       "</pre>",
   );
 }
+initializeAppearance();
+new MutationObserver(() => syncSystemBars()).observe(main, { attributes:true, attributeFilter:["class"] });
 boot().catch(showError);

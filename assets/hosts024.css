@@ -8,85 +8,82 @@
 }
 .hostOverview024 { display:flow-root; }
 .hostOverview024 .group {
-  margin:0;
-  height:48px;
-  padding-top:10px;
-  font-size:16px;
-  font-weight:650;
-  color:var(--host-muted);
+  margin:0; height:44px; padding-top:6px;
+  font-size:15px; font-weight:500; color:var(--host-muted);
 }
-.hostOverview024 .group .sub { color:#49494d; font-size:15px; font-weight:600; }
-.hostOverview024 .group svg { width:17px; height:17px; color:#525257; stroke-width:4; }
-.hostOverview024 .group svg:last-child { margin-right:-2px; }
-.hostOverview024 .card, .hostDetail024 .card { border-radius:26px; margin:0; }
-.hostOverview024 .card { padding:0 16px; }
-.hostOverview024 .paneRow + .paneRow { border-top:1px solid var(--host-line); }
-.hostOverview024 .cell { min-height:81px; padding:8px 0; gap:9px; }
-.hostOverview024 .hostGlyph { width:24px; position:relative; color:#98989d; flex:none; }
+.hostOverview024 .group b { font-weight:500; }
+.hostOverview024 .group .sub { color:var(--dim); font-size:13px; font-weight:400; }
+.hostOverview024 .group svg { width:18px; height:18px; color:var(--dim); stroke-width:2.2; margin-right:-3px; }
+.hostOverview024 .card, .hostDetail024 .card { border-radius:26px; margin:0; padding:0 16px; }
+.hostOverview024 .paneRow + .paneRow { border-top:0; }
+.hostOverview024 .paneRow + .paneRow .cell::before {
+  content:""; position:absolute; left:32px; top:0; right:0; height:1px; background:var(--host-line);
+}
+.hostOverview024 .cell { min-height:73.67px; padding:8px 0; gap:8px; }
+.hostOverview024 .hostGlyph { width:24px; position:relative; color:var(--host-muted); flex:none; align-self:flex-start; }
 .hostOverview024 .hostGlyph svg { display:block; width:22px; height:22px; }
 .hostOverview024 .hostGlyph i {
   width:12px; height:12px; border-radius:50%; border:2px solid var(--card);
-  background:currentColor; position:absolute; left:14px; bottom:-3px;
+  background:currentColor; position:absolute; left:14px; bottom:-1px;
 }
 .hostOverview024 .hostGlyph .green { color:#309f4e; }
-.hostOverview024 .hostText { display:flex; flex-direction:column; gap:2px; }
-.hostOverview024 .hostText b { line-height:20px; font-size:17px; font-weight:650; }
-.hostOverview024 .hostText small { font-size:14.5px; line-height:18px; margin:0; color:var(--host-muted); font-weight:500; }
+.hostOverview024 .hostText { display:flex; flex-direction:column; gap:1.5px; }
+.hostOverview024 .hostText b { line-height:18px; font-size:15px; font-weight:600; }
+.hostOverview024 .hostText small { font-size:13px; line-height:15.67px; margin:0; color:var(--host-muted); font-weight:400; }
 .hostOverview024 .hostText .red { color:var(--red); }
-.hostOverview024 .ms { color:#636368; font-size:13px; letter-spacing:0; font-weight:500; white-space:nowrap; }
-.hostOverview024 .arrow, .hostDetail024 .arrow { margin:0 0 0 -2px; color:#56565b; }
-.hostOverview024 .arrow svg, .hostDetail024 .arrow svg { width:18px; height:18px; stroke-width:3.3; }
-.hostTags { display:flex; gap:4px; flex-wrap:wrap; margin-top:1px; }
+.hostOverview024 .ms { color:var(--host-muted); font-size:11px; font-weight:400; white-space:nowrap; }
+.hostOverview024 .arrow, .hostDetail024 .arrow { display:flex; margin:0 -4px 0 -6px; color:#626267; }
+.hostOverview024 .arrow svg, .hostDetail024 .arrow svg { width:20px; height:20px; stroke-width:2.2; }
+.hostTags { display:flex; gap:4px; flex-wrap:wrap; margin-top:2.5px; }
 .hostTag {
-  padding:2px 7px; color:#30bc56; background:#30d15824;
-  font-size:13px; line-height:16px; border-radius:30px; font-weight:600; max-width:100%;
+  padding:2.5px 7px; color:#30bc56; background:#30d15824;
+  font-size:11px; line-height:13.33px; border-radius:30px; font-weight:500; max-width:100%;
 }
-.hostTags .muted { color:#96969d; background:#76768033; }
+.hostTags .muted { color:var(--host-muted); background:#76768033; }
 .hostTags .red, .hostRoute .red { background:#ff453a24; color:#ff5752; }
 main.hostDetail024 { padding:0 16px 125px; }
 .hostBar {
-  display:grid; align-items:center; grid-template-columns:72px minmax(0,1fr) 72px;
-  height:56px; position:sticky; top:0; z-index:3; background:linear-gradient(black,#000e 70%,transparent);
+  display:grid; align-items:center; grid-template-columns:66px minmax(0,1fr) 66px;
+  height:44px; margin-bottom:10px; position:sticky; top:0; z-index:3; background:var(--bg);
 }
-.hostBar h2 { text-align:center; font-size:18px; font-weight:650; margin:0; }
-.hostBar .round { width:44px; height:44px; font-size:18px; font-weight:600; }
-.hostBar .round:last-child { width:71px; justify-self:end; }
-.hostBar svg { width:28px; height:28px; stroke-width:4; margin-left:-2px; }
+.hostBar h2 { text-align:center; font-size:17px; font-weight:600; letter-spacing:0; margin:0; }
+.hostBar .round { width:44px; height:44px; font-size:17px; font-weight:400; }
+.hostBar .round:last-child { width:66px; justify-self:end; }
+.hostBar svg { width:32px; height:32px; stroke-width:2; margin-left:-2px; }
 .hostDetail024 .hostHeader {
   display:flex; justify-content:space-between; align-items:center; min-height:64px;
-  padding:0 21px; color:#8e8e93; font-size:18px; font-weight:650;
+  padding:0 16px; color:var(--host-muted); font-size:17px; font-weight:500;
 }
-.hostDetail024 .hostBar + .hostHeader { height:69px; padding-top:4px; }
-.hostDetail024 .hostHeader button { font-size:16px; height:44px; font-weight:500; }
+.hostDetail024 .card + .hostHeader { margin-top:17.67px; min-height:40.33px; }
+.hostDetail024 .hostHeader button { font-size:15px; height:44px; font-weight:400; }
 .hostDetail024 .blue { color:var(--host-blue); }
-.hostDetail024 .card { padding:0 20px 0 21px; }
-.hostDetail024 .card > * + * { border-top:1px solid var(--host-line); }
-.hostDetail024 .cell { font-size:18px; min-height:55px; line-height:1.3; padding:12px 0; }
-.hostDetail024 .cell small { color:var(--host-muted); font-size:16px; }
-.hostDetail024 .hostWarning { padding:16px 0 10px; min-height:110px; }
-.hostWarning .flex { align-items:flex-start; gap:11px; font-size:18px; line-height:25px; font-weight:650; }
-.hostWarning .flex svg { color:#ff9f35; width:23px; height:23px; }
-.hostWarning small, .hostWarning button { font-size:16px; color:var(--host-muted); font-weight:500; }
-.hostWarning small { margin:3px 0 2px; line-height:21px; }
-.hostWarning button { min-height:32px; gap:4px; }
-.hostWarning button svg { width:18px; height:18px; stroke-width:3.5; }
-.hostWarning p { color:var(--host-muted); font-size:14px; overflow-wrap:anywhere; }
-.hostService { display:flex; align-items:center; min-height:76px; gap:12px; }
-.hostService > .cell { width:auto; flex:1; min-width:0; font-weight:500; min-height:74px; }
+.hostDetail024 .card > * + * { box-shadow:inset 0 1px var(--host-line); }
+.hostDetail024 .cell { font-size:17px; min-height:52.33px; line-height:20.33px; padding:12px 0; }
+.hostDetail024 .cell:has(small), .hostService { min-height:70.33px; }
+.hostDetail024 .cell small { color:var(--host-muted); font-size:15px; line-height:18px; margin-top:2px; }
+.hostDetail024 .hostWarning { padding:16px 0 8px; }
+.hostWarning .flex { align-items:flex-start; gap:10px; font-size:17px; line-height:20.33px; font-weight:600; }
+.hostWarning .flex svg { color:#ff9f35; width:21px; height:21px; }
+.hostWarning small, .hostWarning button { font-size:15px; color:var(--host-muted); font-weight:400; }
+.hostWarning small { margin:3px 0 2px; line-height:18px; }
+.hostWarning button { min-height:40px; gap:4px; }
+.hostWarning button svg { width:18px; height:18px; stroke-width:2.2; }
+.hostWarning p { color:var(--host-muted); font-size:13px; overflow-wrap:anywhere; }
+.hostService { display:flex; align-items:center; gap:12px; }
+.hostService > .cell { width:auto; flex:1; min-width:0; }
 .hostService .cell > .grow { overflow-wrap:anywhere; }
-.hostService small { margin-top:2px; }
-.hostSwitch { width:64px; height:44px; position:relative; margin-right:-2px; }
+.hostSwitch { width:63px; height:44px; position:relative; margin-right:-2px; }
 .hostSwitch:before { content:""; position:absolute; inset:8px 0; background:#59595f; border-radius:20px; }
 .hostSwitch:after { content:""; position:absolute; left:2px; width:37px; height:24px; background:#fff; border-radius:20px; box-shadow:0 1px 4px #0002; }
 .hostSwitch[aria-checked=true]:before { background:var(--host-green); }
-.hostSwitch[aria-checked=true]:after { transform:translateX(23px); }
-.hostDetail024 .hostNote { font-size:15px; line-height:18px; font-weight:500; margin:9px 21px 6px; color:var(--host-muted); overflow-wrap:anywhere; }
-.hostDetail024 .hostRoute { min-height:74px; display:flex; align-items:center; gap:12px; padding:12px 0; }
-.hostRoute .hostNetwork { width:33px; height:33px; background:#083c624f; color:var(--host-blue); display:grid; place-items:center; border-radius:8px; }
-.hostRoute svg { width:23px; height:23px; stroke-width:3; }
-.hostRoute .grow { font:500 19px/24px monospace; overflow-wrap:anywhere; }
-.hostRoute small { font:500 15px/18px sans-serif; margin-top:2px; }
-.hostRoute .hostTag { flex:none; padding:4px 9px; font-weight:650; }
+.hostSwitch[aria-checked=true]:after { transform:translateX(22px); }
+.hostDetail024 .hostNote { font-size:13px; line-height:16px; font-weight:400; margin:0; padding:8px 16px 5.67px; color:var(--host-muted); overflow-wrap:anywhere; }
+.hostDetail024 .hostRoute { min-height:68px; display:flex; align-items:center; gap:12px; padding:12px 0; }
+.hostRoute .hostNetwork { width:30px; height:30px; background:#083c624f; color:var(--host-blue); display:grid; place-items:center; border-radius:8px; }
+.hostRoute svg { width:21px; height:21px; stroke-width:2.4; }
+.hostRoute .grow { font:400 17px/20.33px monospace; overflow-wrap:anywhere; }
+.hostRoute small { font:400 13px/15.67px sans-serif; margin-top:2px; }
+.hostRoute .hostTag { flex:none; padding:3px 8px; font-size:12px; line-height:14.33px; font-weight:500; }
 .hostDetail024 .hostAccount { font-size:17px; overflow-wrap:anywhere; }
 .hostDetail024 .hostAccount .sub { text-align:right; max-width:64%; font-size:16px; }
 .hostDetail024 .hostActions { margin-top:24px; }
@@ -95,17 +92,8 @@ main.hostDetail024 { padding:0 16px 125px; }
 .hostDetail024 .hostActions .red { color:var(--red); }
 .hostDetail024 button:focus-visible, .hostOverview024 button:focus-visible { outline:2px solid var(--host-blue); outline-offset:-3px; }
 @media(max-width:360px) {
-  .hostDetail024 .card { padding:0 16px; }
-  .hostDetail024 .hostHeader { padding:0 16px; }
-  .hostDetail024 .hostNote { margin-inline:16px; }
   .hostRoute .grow { font-size:16px; }
   .hostDetail024 .hostRoute { gap:7px; }
-}
-
-.hostOverview024 .hostText small, .hostOverview024 .ms, .hostDetail024 .hostNote,
-.hostDetail024 .hostHeader button, .hostDetail024 .hostService .cell, .hostDetail024 .hostWarning small,
-.hostDetail024 .hostWarning button, .hostDetail024 .hostRoute .grow, .hostDetail024 .cell.blue {
-  -webkit-text-stroke:.3px currentColor;
 }
 .hostDetail024 .hostRoute .hostTag.muted { color:var(--host-muted); background:#76768033; }
 

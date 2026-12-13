@@ -27,7 +27,8 @@ run_case protocol node tests/protocol.cjs
 run_case core node tests/core/test.cjs
 run_case widget node tests/pages/widget025.cjs
 run_case plugin node tests/host-plugin.cjs
-run_case plugin-ui node tests/host-plugin-ui.cjs
+run_case host-controls node tests/host-controls.cjs
+run_case plugin-ui node tests/host-plugin-ui.cjs "$out/plugin-ui"
 run_case openssh bash tests/test.sh
 run_case keyfeed bash tests/keyfeed/run.sh
 for test in session target; do
@@ -42,5 +43,11 @@ for test in input029 stop029 navigation029 contrast029 earlier029; do
   run_case "$test" node "tests/pages/$test.cjs"
 done
 run_case settings029 node tests/pages/settings029.cjs "$out/settings029"
+run_case hosts024 node tests/pages/hosts024.cjs "$out/hosts024"
+run_case home030 node tests/pages/home030.cjs
+run_case theme030 node tests/pages/theme030.cjs "$out/theme030"
+run_case layout030 node tests/pages/layout030.cjs "$out/layout030"
+export TERMINAL030_QA="$out/terminal030"
+run_case terminal030 node tests/pages/terminal030.cjs
 run_case usage node tests/pages/usage025.cjs "$out/usage"
 run_case pages node tests/pages/capture.cjs "$out/pages"

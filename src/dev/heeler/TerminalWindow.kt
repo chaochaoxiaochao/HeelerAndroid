@@ -7,6 +7,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.webkit.WebView
 import android.widget.FrameLayout
 
@@ -14,12 +15,15 @@ import android.widget.FrameLayout
 class TerminalWindow(private val owner: Main) {
     private var imeVisible = false
     private var selection: ActionMode? = null
+    private lateinit var root: FrameLayout
+    private var lastSurface: Int? = null
 
     fun attach(view: WebView) {
-        val root = FrameLayout(owner)
+        root = FrameLayout(owner)
         root.addView(view)
         view.setBackgroundColor(Color.BLACK)
         owner.setContentView(root)
+        applySurface(Color.BLACK)
         if (Build.VERSION.SDK_INT < 30) return // adjustResize on earlier releases
         owner.window.setDecorFitsSystemWindows(false)
         root.setOnApplyWindowInsetsListener { container, insets ->
@@ -32,6 +36,30 @@ class TerminalWindow(private val owner: Main) {
             WindowInsets.CONSUMED
         }
         root.requestApplyInsets()
+    }
+
+    @Suppress("DEPRECATION")
+    fun applySurface(background: Int) {
+        if (lastSurface == background) return
+        lastSurface = background
+        val window = owner.window
+        root.setBackgroundColor(background)
+        val light = Color.luminance(background) > 0.179f
+        if (Build.VERSION.SDK_INT >= 30) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (light) mask else 0, mask)
+            window.isNavigationBarContrastEnforced = false
+            // When drawing edge to edge, the inset area belongs to root.
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+        } else {
+            val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            val current = window.decorView.systemUiVisibility
+            window.decorView.systemUiVisibility = if (light) current or mask else current and mask.inv()
+            window.statusBarColor = background
+            window.navigationBarColor = background
+        }
     }
 
     private fun active(view: WebView) = !owner.closed && owner.web === view

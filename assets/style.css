@@ -459,6 +459,7 @@ nav .selected {
   }
 }
 #toast:not(:empty) {
+  color: #fff;
   pointer-events: none;
   position: fixed;
   z-index: 7;

@@ -2,7 +2,7 @@
    position used by the previous/next prompt controls. */
 .detail.chat-view {
   --chat-cap: 44px;
-  --chat-top: 10px;
+  --chat-top: 4px;
   --chat-gap: 12px;
   --chat-edge: 16px;
 }
@@ -11,9 +11,14 @@
   inset: var(--chat-top) 12px auto;
   padding: 0;
   display: grid;
-  grid-template-columns: 81px minmax(0,1fr) 81px;
+  grid-template-columns: 80px minmax(0,1fr) 80px;
   gap: 8px;
   pointer-events: none;
+}
+/* Collapse only when the status row supplies the Back action. */
+@media (min-height: 381px) {
+  .chat-view:not(.header-open):has(button.chatState) .caption > button { display: none }
+  .chat-view:not(.header-open):has(button.chatState) .caption .bubble { grid-column: 3 }
 }
 .chat-view .caption:before {
   content: "";
@@ -24,17 +29,17 @@
 }
 .chat-view .caption > :is(.bubble,.grow,.round), .chatJump > div {
   height: var(--chat-cap);
-  background: linear-gradient(165deg,#494949db,#323233d6);
-  border: 1px solid #ffffff24;
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
   box-shadow: inset 0 1px 1px #ffffff14, 0 1px 4px #0004;
   backdrop-filter: blur(13px) saturate(1.15);
-  color: white;
+  color: var(--composer-ink);
   pointer-events: auto;
 }
 .chat-view .caption > .round { width: var(--chat-cap); min-width: 0 }
 .chat-view .caption > .grow { width: 100%; justify-self: center }
 .chat-view .caption .clip { max-width: 100% }
-.chat-view .caption .bubble { padding: 0 3px }
+.chat-view .caption .bubble { padding: 0 3px; justify-content: center }
 .chat-view .caption .bubble button { width: 50%; min-width: 0; height: 100% }
 .chat-view .caption svg { width: 20px; height: 20px; stroke-width: 2 }
 .chat-view .caption .round svg { width: 24px; height: 24px; stroke-width: 2.3 }
@@ -53,7 +58,7 @@
   max-width: 960px;
   padding: calc(var(--chat-top) + var(--chat-cap) + var(--chat-gap)) var(--chat-edge) 56px;
   scroll-padding-top: calc(var(--chat-top) + var(--chat-cap) + var(--chat-gap));
-  line-height: 1.32;
+  line-height: 1.35;
   overscroll-behavior: contain;
   border-radius: 0;
   scrollbar-width: none;
@@ -64,8 +69,8 @@
   line-height: inherit;
   padding: 10px 14px;
   border-radius: 18px;
-  margin: 18px 0 18px auto;
-  background: #78788040;
+  margin: 18px 18px 18px auto;
+  background: #78788052;
 }
 .chat-view #screen.chat .me:first-child { margin-top: 0 }
 .chat-view #screen.chat .chat-answer { margin-right: 18px }
@@ -105,9 +110,9 @@
   right: calc(var(--chat-edge) - 4px);
   display: grid;
   height: auto;
-  background: #303031e6;
+  background: var(--glass);
   border-radius: 24px;
-  border-color: #ffffff12;
+  border-color: var(--glass-edge);
   margin: 4px;
 }
 .chatJump button { width: 34px; height: 34px; position: relative; touch-action: none }
@@ -124,24 +129,27 @@
 .chat-view #blocked .answer { max-width: 930px; border-radius: 20px; padding-inline: 14px }
 .chat-view #inputCard.inline {
   max-width: 936px;
-  border-radius: 27px;
-  background: #151516;
+  border-radius: 24px;
+  background: var(--composer-bg);
+  border: none;
   margin: 4px 12px max(min(42px,5.2vh),env(safe-area-inset-bottom));
   box-shadow: inset 0 1px 1px #ffffff0e, 0 3px 16px #0002;
-  color: white;
+  color: var(--composer-ink);
 }
 .chat-view #inputCard.inline.raised { margin-bottom: 8px }
 .chat-view #inputCard.inline .status {
-  padding: 13px 15px 0;
-  gap: 6px;
-  line-height: 18px;
+  padding: 8px 16px 0;
+  min-height: 27px;
+  color: var(--composer-ink);
+  gap: 5px;
+  line-height: 14px;
   font-weight: 500;
-  font-size: 11.5px;
+  font-size: 11px;
   background: none;
   border-radius: 0;
   white-space: nowrap;
 }
-.chatState, .chatChanges { display: flex; gap: 5px; align-items: center }
+.chatState, .chatChanges { display: flex; gap: 4px; align-items: center }
 .chatState .dot { background-color: currentColor }
 .chatMode { color: #b68aff; max-width: 32% }
 .chatChanges { flex: 1; min-width: 0; text-align: left; color: #cda1ff }
@@ -150,18 +158,31 @@
 .chatChanges .red { color: #ff918a }
 .chatMode, .chatLatency, .chatChanges { border-left: 1px solid #ffffff22; padding-left: 6px }
 .chatLatency { color: #a2a2a8; font-variant-numeric: tabular-nums }
-.chat-view #inputCard .composer { padding: 16px 17px 12px; gap: 14px }
+main.detail.chat-view {
+  --composer-bg: #161616;
+  --composer-control: #2d2d2d;
+  --composer-strip: #242424;
+  --composer-active: #353535;
+}
+.chat-view #inputCard .composer { padding: 6px 18px 12px; gap: 14px }
 .chat-view #inputCard .composer .send { margin-left: 6px }
-.chat-view #inputCard .composer .round { border: none; box-shadow: none; color: #ccc }
-.chat-view #inputCard .composer .send:enabled { color: #fff }
-.chat-view #inputCard .composer .round svg { width: 20px; height: 20px; stroke-width: 2.3 }
 .chat-view #inputCard .composer textarea { resize: none }
-.chat-view .strip .chip { padding: 0 10px; height: 28px; color: #a2a2a8 }
-.chat-view .strip .chip.active { background: #343435; color: white }
+.chat-view .inline .strip { background: var(--composer-strip); border-top: 0; box-shadow: inset 0 1px #ffffff0b }
+.chat-view .strip .chip { padding: 0 10px; height: 28px; color: #a2a2a8; max-width: 148px }
+.chat-view .strip .chip.active { background: var(--composer-active); color: var(--composer-ink) }
 .chat-view .strip .switcher { gap: 6px; padding-block: 6px }
-.chat-view #inputButtons { padding-right: 10px }
+.chat-view #inputButtons { padding-right: 8px }
+.chat-view #inputButtons button { width: 44px }
+.chat-view #inputButtons button svg { width: 18px; height: 18px }
+.sLight .chat-view .chatChanges, .sLight .chat-view .chatMode { color: #743ba2 }
+.sLight .chat-view .chatChanges .green { color: #167036 }
+.sLight .chat-view .chatChanges .red { color: #b72c28 }
+.sLight .chat-view .chatLatency { color: var(--composer-hint) }
+.sLight .chat-view :is(.chatChanges, .chatLatency, .chatMode) { border-color: #17172122 }
+.sLight .chat-view #screen.chat .me { background: #78788026 }
 @media (max-width: 370px) {
   .chat-view .caption { grid-template-columns: 50px minmax(0,1fr) 76px; gap: 4px }
+  .chat-view #inputButtons button { width: 36px }
   .chat-view #inputCard .composer { padding-inline: 10px; gap: 8px }
   .chat-view #inputCard .composer .send { margin: 0 }
   .chat-view #inputCard.inline .status { padding-inline: 10px; gap: 4px; font-size: 11px }
@@ -184,7 +205,7 @@
   .detail.chat-view { --chat-cap: 34px; --chat-top: 3px; --chat-gap: 6px }
   .chat-view #inputCard.inline, .chat-view #inputCard.inline.raised { margin-block: 2px; border-radius: 20px }
   .chat-view #inputCard .composer { padding-block: 4px }
-  .chat-view #inputCard.inline .status { padding-top: 2px }
+  .chat-view #inputCard.inline .status { padding-top: 2px; min-height: 18px }
   .chat-view #inputCard.inline.raised .composerGrip { height: 7px }
   .chat-view #blocked .answer { padding-block: 4px }
   .chat-view.with-dock .chatJump { display: none }

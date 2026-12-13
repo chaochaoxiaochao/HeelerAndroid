@@ -7,6 +7,7 @@ const helperDirectory =
 function setupGuide() {
   let steps = [
     ["Herdr TUI · 安装或更新", "herdr " + pluginInstall],
+    ["插件停用时 · 启用", "herdr " + pluginEnable],
     ["在电脑上显示配对码", "herdr " + pluginPair],
     ["无 Herdr TUI · 独立配对", "npx -y heeler-pair@latest"],
   ];
@@ -43,7 +44,7 @@ const usageReads = new WeakMap();
 const pluginOperations = new Set();
 const bundledPluginVersion = "0.13.0";
 const pluginEndpoint = (h) =>
-  JSON.stringify([h.id, h.user, h.addr, h.port, h.fp, h.socket, h.herdr, h.coreSession]);
+  JSON.stringify([h.id, h.user, h.addr, h.port, h.fp, h.socket, h.herdr, h.coreSession, h.jump]);
 function helperTarget(h, backend) {
   if (backend === "Herdr Core") {
     const name = coreSession(h);
@@ -126,7 +127,8 @@ async function backendUsage(h, tuiReader) {
 
 // Source and manifest rules follow HeelerPluginInstallation.isReplaceableByInstall.
 function pluginVersion(raw) {
-  const v = String(raw || "").split(/[-+]/, 1)[0];
+  if (typeof raw !== "string") return null;
+  const v = raw.split(/[-+]/, 1)[0];
   if (!/^\d+\.\d+(?:\.\d+)?$/.test(v)) return null;
   const parts = v.split(".").map(Number);
   if (!parts.every(Number.isSafeInteger)) return null;
@@ -139,20 +141,262 @@ function pluginUpdate(found) {
   if (source?.kind === "local") return { notice: "本地链接，请在电脑上更新源目录。" };
   if (
     source?.kind !== "github" ||
+    typeof source.owner !== "string" ||
+    typeof source.repo !== "string" ||
     String(source.owner + "/" + source.repo).toLowerCase() !== "zingerlittlebee/heeler"
   )
     return { notice: "无法确认是官方仓库安装，请在电脑上检查插件来源。" };
   const v = pluginVersion(found.version);
+  if (!v || pluginManifestWarning(found)) return { notice: "插件清单或版本不明，请先在电脑上检查。" };
+  return { install: pluginCompare(v, pluginVersion(bundledPluginVersion)) < 0 };
+}
+const legacyPluginID = "herdr-mobile.pairing";
+const pluginCleanup = "plugin uninstall " + legacyPluginID;
+function guardPluginHost(h, endpoint) {
   if (
-    !v ||
-    (found.warnings != null &&
-      (!Array.isArray(found.warnings) ||
-        found.warnings.some((w) => String(w).startsWith("manifest unavailable"))))
+    h.online === false ||
+    h.demo ||
+    !h.backends?.includes("Herdr TUI") ||
+    (typeof hosts !== "undefined" && !hosts.includes(h)) ||
+    pluginEndpoint(h) !== endpoint
   )
-    return { notice: "插件清单或版本不明，请先在电脑上检查。" };
-  const target = pluginVersion(bundledPluginVersion);
-  const first = target.findIndex((part, i) => v[i] !== part);
-  return { install: first >= 0 && v[first] < target[first] };
+    throw Error("主机已改变，请重新检查");
+}
+function pluginCompare(v, target) {
+  const i = target.findIndex((part, i) => v[i] !== part);
+  return i < 0 ? 0 : v[i] - target[i];
+}
+function pluginManifestWarning(entry) {
+  return (
+    entry?.warnings != null &&
+    (!Array.isArray(entry.warnings) ||
+      entry.warnings.some((w) => typeof w !== "string" || w.startsWith("manifest unavailable")))
+  );
+}
+async function pluginEntries(h) {
+  const { plugins } = await rpc(h, "plugin.list");
+  if (!Array.isArray(plugins) || plugins.some((p) => typeof p?.plugin_id !== "string"))
+    throw Error("Herdr 插件列表格式异常");
+  function read(id) {
+    const list = plugins.filter((p) => p.plugin_id === id);
+    const p = list[0];
+    if (
+      list.length > 1 ||
+      (p?.enabled != null && typeof p.enabled !== "boolean") ||
+      (p?.version != null && typeof p.version !== "string")
+    )
+      throw Error("无法确认插件状态，请在电脑上检查");
+    return p;
+  }
+  const found = read("heeler"),
+    old = read(legacyPluginID);
+  return { found, legacy: old?.enabled === false ? undefined : old, legacyInstalled: !!old };
+}
+function pluginIdentity(p) {
+  return (
+    p && [
+      p.plugin_id,
+      p.version,
+      p.plugin_root,
+      p.source?.kind,
+      p.source?.owner,
+      p.source?.repo,
+      pluginManifestWarning(p),
+    ]
+  );
+}
+function pluginState({ found, legacy }) {
+  return JSON.stringify([pluginIdentity(found), found?.enabled !== false, pluginIdentity(legacy)]);
+}
+
+// The app's target version need not be published yet. Read the same Git branch
+// Herdr installs before replacing an existing copy and refuse a downgrade.
+async function publishedPluginVersion(h) {
+  const check = [
+    "export GIT_TERMINAL_PROMPT=0",
+    "d=$(mktemp -d) || exit 1",
+    "trap 'rm -rf -- \"$d\"' EXIT",
+    'git init -q --bare "$d" && git -C "$d" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch -q --depth=1 https://github.com/ZingerLittleBee/Heeler.git plugin && git -C "$d" show FETCH_HEAD:herdr-plugin.toml',
+  ].join("; ");
+  let manifest;
+  try {
+    manifest = await exec(h, "/bin/sh -c " + quote(check));
+  } catch {
+    throw Error("无法读取官方插件版本，请检查电脑上的 Git 和 GitHub 连接。未执行更新。");
+  }
+  for (const line of manifest.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break;
+    const match = /^\s*version\s*=\s*"([^"]+)"\s*(?:#.*)?$/.exec(line);
+    if (match && pluginVersion(match[1])) return match[1];
+  }
+  throw Error("无法确认官方插件版本。未执行更新。");
+}
+
+// The pairing CLI can return while the action is still running. Never invoke
+// it twice. Correlate by log_id, ignoring even newer logs from other actions.
+async function pairOutcome(h, output, guard) {
+  let log;
+  try {
+    const response = JSON.parse(output);
+    log = (response.result || response).log;
+  } catch {}
+  const requested = "已请求配对，请在电脑上确认";
+  for (const delay of [0, 150, 350, 800, 1200]) {
+    if (delay) {
+      if (typeof setTimeout !== "undefined") await new Promise((resolve) => setTimeout(resolve, delay));
+      guard();
+      let logs;
+      try {
+        ({ logs } = await rpc(h, "plugin.log.list", { plugin_id: "heeler", limit: 20 }));
+      } catch {
+        return requested;
+      }
+      guard();
+      const match =
+        Array.isArray(logs) && logs.find((l) => l?.log_id === log.log_id && l.plugin_id === "heeler");
+      if (match) log = match;
+    }
+    if (!log || (log.plugin_id && log.plugin_id !== "heeler")) return requested;
+    if (log.status === "failed" || (log.exit_code != null && log.exit_code !== 0)) {
+      let reason = log.error || log.stderr || "";
+      try {
+        const err = JSON.parse(log.stderr).error;
+        reason = [err.code, err.message].filter(Boolean).join(" · ");
+      } catch {}
+      throw Error(
+        (/no active workspace/i.test(reason)
+          ? "请先在电脑的 Herdr TUI 打开工作区，再请求配对。"
+          : "配对窗口打开失败。") +
+          "\n" +
+          String(reason).slice(0, 500),
+      );
+    }
+    if (log.status === "succeeded") return "请在电脑上查看配对窗口";
+    if (!log.log_id || log.status !== "running") break;
+  }
+  return requested;
+}
+
+// Import only the first two default rows, as the Swift console does. The
+// Android field editor has one set of toggles per host. Preserve Android-only
+// fields and explicitly name any unsupported snapshot features in the preview.
+const sidebarFields = new Map([
+  ["workspace", "group"],
+  ["agent", "kind"],
+  ["state_text", "status"],
+]);
+function pluginSidebar(raw) {
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {}
+  if (data?.v !== 1) throw Error("无法读取 sidebar.json v1，请检查插件版本或重启 Herdr 会话。");
+  if (data.diagnostics != null && (!Array.isArray(data.diagnostics) || data.diagnostics.length))
+    throw Error("插件未能读取 Herdr 配置。请先在电脑上检查 config.toml。");
+  const agents = data.sidebar?.agents,
+    rows = agents?.rows,
+    byAgent = agents?.rows_by_agent ?? {};
+  const fields = new Set(),
+    skipped = new Set();
+  const invalid = () => {
+    throw Error("插件的侧栏字段格式无效");
+  };
+  if (!Array.isArray(rows) || rows.length > 16 || typeof byAgent !== "object" || Array.isArray(byAgent))
+    invalid();
+  rows.forEach((row, i) => {
+    if (!Array.isArray(row) || row.length > 16) invalid();
+    for (const item of row) {
+      const token = item?.token;
+      if (
+        typeof token !== "string" ||
+        !/^(?:state_icon|state_text|machine|workspace|tab|pane|agent|terminal_title(?:_stripped)?|\$[A-Za-z0-9_-]{1,32})$/.test(
+          token,
+        )
+      )
+        invalid();
+      if (i >= 2) continue;
+      if (sidebarFields.has(token)) fields.add(sidebarFields.get(token));
+      else if (!["state_icon", "terminal_title", "terminal_title_stripped"].includes(token))
+        skipped.add(token);
+    }
+  });
+  return { fields: [...fields], skipped: [...skipped], overrides: Object.keys(byAgent).length };
+}
+async function readPluginFields(h) {
+  const endpoint = pluginEndpoint(h);
+  const check = () => guardPluginHost(h, endpoint);
+  check();
+  const { found } = await pluginEntries(h);
+  check();
+  if (!found || found.enabled === false) throw Error("请先安装并启用 Heeler 插件。");
+  const v = pluginVersion(found.version);
+  if (pluginManifestWarning(found) || !v || pluginCompare(v, [0, 4, 0]) < 0)
+    throw Error("同步需要 Heeler 插件 0.4.0 以上版本，请检查插件清单。");
+  const script =
+    "config=$(" +
+    herdr(h) +
+    "plugin config-dir heeler) || exit 1; " +
+    'case "$config" in /*) ;; *) echo "无法读取插件配置目录" >&2; exit 1;; esac; ' +
+    'file="$config/sidebar.json"; if [ ! -f "$file" ] || [ -L "$file" ]; then echo "尚未生成 sidebar.json，请重启 Herdr 会话后再试。" >&2; exit 1; fi; ' +
+    'head -c 524289 "$file"';
+  const raw = await exec(h, "/bin/sh -c " + quote(script));
+  check();
+  if (new TextEncoder().encode(raw).length > 524288) throw Error("侧栏文件过大，无法同步");
+  return pluginSidebar(raw);
+}
+async function syncPluginFields(h, onDone) {
+  const endpoint = pluginEndpoint(h);
+  sheet("从插件同步", "<p>正在读取 " + esc(h.name) + " 的侧栏字段…</p>");
+  const panel = $(".sheet");
+  try {
+    const { fields, skipped, overrides } = await readPluginFields(h);
+    if (!panel.isConnected) return;
+    const current = agentFields(h),
+      key = fieldKey(h);
+    const next = Object.keys(agentFieldLabels).filter((k) =>
+      [...sidebarFields.values()].includes(k) ? fields.includes(k) : current.includes(k),
+    );
+    const describe = (title, values) =>
+      '<div class="cell"><span class="grow">' +
+      title +
+      "<small>" +
+      esc(["名称", ...values.map((k) => agentFieldLabels[k])].join(" · ")) +
+      "</small></span></div>";
+    const before = JSON.stringify(current);
+    sheet(
+      "从插件同步",
+      "<h3>" +
+        esc(h.name) +
+        "</h3>" +
+        card(describe("当前字段", current) + describe("同步后", next)) +
+        "<p>从 Herdr 默认布局的前两行同步工作区、Agent 类型和状态。其他字段保留。仅更改本机显示。</p>" +
+        '<p class="muted">不导入样式、排序' +
+        (overrides ? "、各 Agent 的独立布局" : "") +
+        (skipped.length ? "、" + esc(skipped.join("、")) : "") +
+        "。</p>" +
+        (before === JSON.stringify(next)
+          ? "<p>字段已一致。</p>"
+          : btn(
+              "应用到此主机",
+              () => {
+                guardPluginHost(h, endpoint);
+                if (JSON.stringify(agentFields(h)) !== before) throw Error("字段已改变，请重新同步");
+                localStorage[key] = JSON.stringify(next);
+                dismiss();
+                toast("已同步列表字段");
+                onDone?.();
+              },
+              "primary",
+            )) +
+        btn("取消", dismiss, "plain"),
+    );
+  } catch (e) {
+    if (panel.isConnected)
+      sheet(
+        "无法同步",
+        "<p>" + esc(e.message) + "</p>" + btn("重新读取", () => syncPluginFields(h, onDone), "primary"),
+      );
+  }
 }
 async function inspectPlugin(h) {
   const helpers = [...new Set(h.backends || [])].filter((s) => s === "Herdr Core" || s === "Tmux");
@@ -174,7 +418,7 @@ async function inspectPlugin(h) {
     runtime +
     'if test -f "$helper/app/version.json"; then cat "$helper/app/version.json"; fi';
   const raw = await exec(h, "/bin/sh -c " + quote(probe));
-  const [node, ...version] = raw.trim().split("\n");
+  const [node, ...version] = raw.trim().split(/\r?\n/);
   const npm = version[0] === "npm";
   if (npm || version[0] === "no-npm") version.shift();
   const helperStates = helpers.map((source) => ({ source, state: version.shift() }));
@@ -187,9 +431,7 @@ async function inspectPlugin(h) {
     error = "";
   if (h.backends?.includes("Herdr TUI")) {
     try {
-      const { plugins } = await rpc(h, "plugin.list");
-      found = plugins.find((p) => p.plugin_id === "heeler");
-      legacy = plugins.find((p) => p.plugin_id === "herdr-mobile.pairing" && p.enabled !== false);
+      ({ found, legacy } = await pluginEntries(h));
     } catch (e) {
       error = e.message || "无法查询 Herdr 插件";
     }
@@ -201,63 +443,105 @@ function pluginActions(info) {
   if (error) return [];
   const actions = [],
     active = found && found.enabled !== false;
-  const install = pluginUpdate(found).install && npm && Number(node.match(/^v(\d+)/)?.[1]) >= 20;
+  const install = pluginUpdate(found).install && npm && Number(node?.match(/^v(\d+)\./)?.[1]) >= 20;
   if (install && !legacy)
     actions.push({
       name: found ? (active ? "更新插件" : "更新并启用插件") : "安装插件",
       install: true,
       enable: !!found && !active,
     });
-  if (found && !active && !legacy) actions.push({ name: "启用插件", enable: true });
-  if (active) actions.push({ name: "在电脑上显示配对码", pair: true });
-  return actions;
+  if (found && !active && !legacy && !pluginManifestWarning(found))
+    actions.push({ name: "启用插件", enable: true });
+  if (active && !pluginManifestWarning(found)) {
+    if (legacy && pluginVersion(found.version)) actions.push({ name: "移除旧版插件", cleanup: true });
+    actions.push({ name: "在电脑上显示配对码", pair: true });
+  }
+  return actions.map((a) => ({ ...a, state: pluginState(info) }));
+}
+function verifyInstalled(next) {
+  if (!next) throw Error("没有找到已安装的 Heeler 插件");
+  const update = pluginUpdate(next);
+  if (update.notice) throw Error(update.notice);
+  if (update.install) throw Error("插件仍低于 " + bundledPluginVersion + "，请重新检查");
+}
+function verifyPluginChange(chosen, initial, state) {
+  const next = state.found;
+  if (!next || next.enabled === false) throw Error("未确认插件已启用，请重新检查");
+  if (chosen.install) verifyInstalled(next);
+  else if (JSON.stringify(pluginIdentity(next)) !== JSON.stringify(pluginIdentity(initial.found)))
+    throw Error("插件已改变，请重新检查");
+  if (chosen.cleanup && state.legacyInstalled) throw Error("旧版插件仍在安装列表中，请重新检查");
+  if (state.legacy) throw Error("旧版插件仍在运行，请重新检查");
 }
 async function runPluginAction(h, endpoint, action) {
-  if (pluginOperations.has(h.id)) throw Error("此主机已有插件操作正在执行");
-  pluginOperations.add(h.id);
-  const guard = () => {
-    if (
-      h.online === false ||
-      (typeof hosts !== "undefined" && !hosts.includes(h)) ||
-      pluginEndpoint(h) !== endpoint
-    )
-      throw Error("主机已改变，请重新检查");
+  const id = h.id;
+  if (pluginOperations.has(id)) throw Error("此主机已有插件操作正在执行");
+  pluginOperations.add(id);
+  const guard = () => guardPluginHost(h, endpoint);
+  const read = async () => {
+    guard();
+    const state = await pluginEntries(h);
+    guard();
+    return state;
   };
+  let changed = false;
   try {
     guard();
     const details = await inspectPlugin(h);
     guard();
-    const chosen = pluginActions(details).find((a) => a.name === action.name);
-    if (!chosen) throw Error("插件状态已改变，请重新检查");
-    if (chosen.install) await exec(h, herdr(h) + pluginInstall);
-    if (chosen.enable) {
-      guard();
-      await rpc(h, "plugin.enable", { plugin_id: "heeler" });
-    }
+    const chosen = pluginActions(details).find((a) => a.name === action.name && a.state === action.state);
+    if (!chosen) throw Error(details.error || "插件状态已改变，请重新检查");
     if (chosen.pair) {
-      await exec(h, herdr(h) + pluginPair);
-      return;
+      const output = await exec(h, herdr(h) + pluginPair);
+      guard();
+      return await pairOutcome(h, output, guard);
+    }
+    if (chosen.install && details.found) {
+      const published = await publishedPluginVersion(h);
+      guard();
+      if (pluginCompare(pluginVersion(published), pluginVersion(details.found.version)) < 0)
+        throw Error("已安装 " + details.found.version + " 高于官方发布的 " + published + "，已取消更新。");
+      if (pluginState(await read()) !== chosen.state) throw Error("插件状态已改变，请重新检查");
     }
     guard();
-    const installed = await rpc(h, "plugin.list");
-    const next = installed.plugins.find((p) => p.plugin_id === "heeler");
-    if (!next || next.enabled === false) throw Error("未确认插件已启用，请重新检查");
-    if (chosen.install) {
-      const update = pluginUpdate(next);
-      if (update.notice) throw Error(update.notice);
-      if (update.install) throw Error("插件仍低于 " + bundledPluginVersion + "，请重新检查");
+    changed = true;
+    try {
+      if (chosen.install) {
+        await exec(h, herdr(h) + pluginInstall);
+        if (chosen.enable) {
+          const state = await read();
+          verifyInstalled(state.found);
+          if (state.legacy) throw Error("发现旧版插件，未继续启用。");
+        }
+      }
+      if (chosen.enable) {
+        guard();
+        await rpc(h, "plugin.enable", { plugin_id: "heeler" });
+      }
+      if (chosen.cleanup) await exec(h, herdr(h) + pluginCleanup);
+    } catch (stepError) {
+      // A reply may have been lost after the host committed the change.
+      // Only read back the registry. Never retry a write or run a later step.
+      try {
+        verifyPluginChange(chosen, details, await read());
+      } catch {
+        throw stepError;
+      }
+      return "已重新检查并确认插件状态";
     }
+    verifyPluginChange(chosen, details, await read());
+    return chosen.cleanup ? "已移除旧版插件" : "插件已启用";
   } finally {
-    if (!action.pair) {
+    if (changed) {
       h.report = null;
       h.usageSource = "";
       h.usageRefreshing = false;
       usageReads.delete(h);
     }
-    pluginOperations.delete(h.id);
+    pluginOperations.delete(id);
   }
 }
-async function pluginSheet(h) {
+async function pluginSheet(h, newlyEnabled = false) {
   sheet("电脑端插件", "<p>正在检查 " + esc(h.name) + "…</p>");
   const panel = $(".sheet"),
     endpoint = pluginEndpoint(h);
@@ -270,6 +554,10 @@ async function pluginSheet(h) {
     return;
   }
   if (!panel.isConnected) return;
+  if (h.online === false || pluginEndpoint(h) !== endpoint || !hosts.includes(h)) {
+    sheet("检查失败", "<p>主机已改变，请重新连接并检查。</p>");
+    return;
+  }
   const { found, legacy, error, node, npm, helper, helperStates } = details;
   const row = (label, value) =>
     '<div class="cell"><b class="grow">' +
@@ -278,10 +566,15 @@ async function pluginSheet(h) {
     esc(value) +
     "</span></div>";
   const action = (a) =>
-    cell("play", a.name, () => {
-      const commands = [a.install && pluginInstall, a.enable && pluginEnable, a.pair && pluginPair]
+    cell(a.cleanup ? "trash-2" : "play", a.name, () => {
+      const commands = [
+        a.install && pluginInstall,
+        a.enable && pluginEnable,
+        a.cleanup && pluginCleanup,
+        a.pair && pluginPair,
+      ]
         .filter(Boolean)
-        .map((c) => (h.herdr || "herdr") + " " + c);
+        .map((c) => herdr(h) + c);
       question(
         a.name + "？",
         h.name +
@@ -291,6 +584,7 @@ async function pluginSheet(h) {
           h.addr +
           "\n" +
           (a.install ? "从 GitHub 下载官方插件，并在该主机执行 npm ci。\n" : "") +
+          (a.cleanup ? "将从此 Herdr 会话卸载旧版 herdr-mobile.pairing，保留已启用的 heeler。\n" : "") +
           commands.join("\n"),
         "在主机上执行",
         async () => {
@@ -300,10 +594,10 @@ async function pluginSheet(h) {
           );
           const job = $(".sheet");
           try {
-            await runPluginAction(h, endpoint, a);
+            const outcome = await runPluginAction(h, endpoint, a);
             if (job.isConnected) {
-              toast(a.pair ? "请在电脑上查看二维码" : "插件已启用");
-              await pluginSheet(h);
+              toast(outcome);
+              await pluginSheet(h, a.install || a.enable);
             }
           } catch (e) {
             if (job.isConnected)
@@ -322,7 +616,9 @@ async function pluginSheet(h) {
   const hint =
     error ||
     (legacy
-      ? "检测到已启用的旧版 herdr-mobile.pairing，请先在电脑上检查，避免重复运行。"
+      ? found && found.enabled !== false
+        ? "新旧插件同时启用，可能重复发送通知。确认新版正常后可移除旧版。"
+        : "旧版 herdr-mobile.pairing 正在运行。请先在电脑上检查并卸载旧版，再安装或启用 Heeler。"
       : update.notice ||
         (update.install && (!npm || !(Number(node.match(/^v(\d+)/)?.[1]) >= 20))
           ? "安装需要在 SSH 环境中找到 Node.js 20+ 和 npm。"
@@ -335,9 +631,19 @@ async function pluginSheet(h) {
     ready: "已找到运行记录",
   };
   const actions = pluginOperations.has(h.id) ? [] : pluginActions(details);
+  const version = !pluginManifestWarning(found) && pluginVersion(found?.version);
+  const sync =
+    !error &&
+    found?.enabled !== false &&
+    version &&
+    pluginCompare(version, [0, 4, 0]) >= 0 &&
+    !pluginOperations.has(h.id);
+  const older = version && pluginCompare(version, pluginVersion(bundledPluginVersion)) < 0;
   sheet(
     "电脑端插件",
-    "<h3>Herdr TUI</h3>" +
+    "<h3>" +
+      esc(h.name) +
+      " · Herdr TUI</h3>" +
       card(
         row("Node.js", node === "-" ? "未找到" : node) +
           row("npm", npm ? "已找到" : "未找到") +
@@ -348,10 +654,23 @@ async function pluginSheet(h) {
               : found
                 ? (found.version || "未知版本") + " · " + (found.enabled === false ? "已停用" : "已启用")
                 : "未安装",
-          ),
+          ) +
+          (legacy ? row(legacyPluginID, (legacy.version || "未知版本") + " · 已启用") : "") +
+          (older ? row("建议版本", bundledPluginVersion) : ""),
       ) +
       (hint ? '<p class="muted">' + esc(hint) + "</p>" : "") +
-      (actions.length ? card(actions.map(action).join("")) : "") +
+      (newlyEnabled
+        ? "<p>如果暂时无法同步字段或读取用量，请在电脑上重启 Herdr 会话，让插件完成初始化。</p>"
+        : "") +
+      (version && pluginCompare(version, [0, 7, 0]) < 0
+        ? "<small>读取用量需要插件 0.7.0 以上版本。</small>"
+        : "") +
+      (actions.length || sync
+        ? card(
+            actions.map(action).join("") +
+              (sync ? cell("refresh-cw", "从插件同步列表字段", () => syncPluginFields(h)) : ""),
+          )
+        : "") +
       (pluginOperations.has(h.id) ? "<p>此主机的插件操作正在执行。</p>" : "") +
       "<h3>Host Helper</h3>" +
       card(

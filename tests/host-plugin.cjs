@@ -168,6 +168,7 @@ const old = { ...current, version: "0.12.0", enabled: false };
         installed = [current];
         return {};
       }
+      if (op === "exec" && b.cmd.includes("FETCH_HEAD:herdr-plugin.toml")) return 'version = "0.13.0"';
       if (op === "exec" && b.cmd.includes("plugin install")) {
         mutations.push("install");
         installed = [{ ...current, enabled: false }];
@@ -201,18 +202,174 @@ const old = { ...current, version: "0.12.0", enabled: false };
     };
     await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /lost/);
     assert.deepEqual(mutations, ["install"]);
+    // The real preflight script, pointed exclusively at a local branch.
+    const repo = path.join(home, "source");
+    fs.mkdirSync(repo);
+    fs.writeFileSync(
+      path.join(repo, "herdr-plugin.toml"),
+      'id = "heeler"\nversion = "0.13.0"\n[info]\nversion = "0.2"',
+    );
+    local(
+      "cd source && git init -q -b plugin && git add herdr-plugin.toml && git -c user.name=Test -c user.email=test@example.invalid commit -qm fixture",
+    );
+    bridge = (op, b) => {
+      assert.equal(op, "exec");
+      const url = "https://github.com/ZingerLittleBee/Heeler.git";
+      assert.ok(b.cmd.includes(url));
+      return local(b.cmd.replace(url, "file://" + repo));
+    };
+    assert.equal(await ctx.publishedPluginVersion(h), "0.13.0");
+    passed(
+      "Official branch preflight shell reads a local Git manifest without confusing nested version keys",
+    );
+    for (const manifest of [
+      '[section]\nversion = "9.9.9"',
+      'version = "0.11.5"',
+      'version = "not-a-version"',
+      null,
+    ]) {
+      bridge = (op, b) => {
+        if (b.cmd?.includes("FETCH_HEAD:herdr-plugin.toml")) {
+          if (!manifest) throw Error("offline");
+          return manifest;
+        }
+        return command(op, b);
+      };
+      await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /未执行更新|已取消更新/);
+    }
+    assert.deepEqual(mutations, ["install"]);
+    passed("Unreadable, malformed or older published manifests cannot trigger updates");
+    bridge = (op, b) => {
+      if (b.cmd?.includes("FETCH_HEAD:herdr-plugin.toml")) installed = [{ ...old, version: "0.11.0" }];
+      return command(op, b);
+    };
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /状态已改变/);
+    assert.deepEqual(mutations, ["install"]);
+    installed = [old];
+    bridge = (op, b) => {
+      if (b.cmd?.includes("plugin install")) {
+        installed = [{ ...current, enabled: false, source: { kind: "local" } }];
+        return "";
+      }
+      return command(op, b);
+    };
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /本地链接/);
+    assert.deepEqual(mutations, ["install"]);
+    passed(
+      "Registry rechecked after branch lookup and before enable, even when the new version number matches",
+    );
+    installed = [old];
+    bridge = (op, b) => {
+      if (b.method === "plugin.enable") {
+        installed = [current];
+        mutations.push("enable");
+        throw Error("lost response");
+      }
+      return command(op, b);
+    };
+    assert.match(await ctx.runPluginAction(h, endpoint(), update), /已重新检查/);
+    assert.deepEqual(mutations, ["install", "install", "enable"]);
+    passed("Lost reply reconciled by registry read without a duplicate enable");
+    const legacy = { plugin_id: "herdr-mobile.pairing", version: "0.3.0", enabled: true };
+    assert.deepEqual(actions({ found: old, legacy }), []);
+    assert.deepEqual(actions({ found: current, legacy }), ["移除旧版插件", "在电脑上显示配对码"]);
+    installed = [current, legacy];
+    bridge = (op, b) => {
+      if (b.cmd?.includes("plugin uninstall")) {
+        assert.ok(b.cmd.endsWith("plugin uninstall herdr-mobile.pairing"));
+        mutations.push("remove");
+        installed = [current];
+        return "";
+      }
+      return command(op, b);
+    };
+    const cleanup = ctx.pluginActions(await ctx.inspectPlugin(h)).find((a) => a.cleanup);
+    await ctx.runPluginAction(h, endpoint(), cleanup);
+    assert.equal(mutations.at(-1), "remove");
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), cleanup), /状态已改变/);
+    installed = [current, { ...current }];
+    assert.match((await ctx.inspectPlugin(h)).error, /无法确认/);
+    passed("Legacy cleanup requires a verified enabled replacement; stale or ambiguous registries rejected");
+    installed = [current];
+    const pair = ctx.pluginActions(await ctx.inspectPlugin(h)).find((a) => a.pair);
+    const log = { plugin_id: "heeler", log_id: "pairID", status: "running" };
+    let finished = {
+      ...log,
+      status: "failed",
+      exit_code: 1,
+      stderr: JSON.stringify({ error: { code: "plugin_pane_open_failed", message: "no active workspace" } }),
+    };
+    let invokes = 0;
+    bridge = (op, b) => {
+      if (b.cmd?.includes("invoke heeler.pair")) {
+        invokes++;
+        return JSON.stringify({ result: { log } });
+      }
+      if (b.method === "plugin.log.list")
+        return { logs: [{ ...log, log_id: "unrelated", status: "succeeded" }, finished] };
+      return command(op, b);
+    };
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), pair), /工作区.*\nplugin_pane_open_failed/);
+    finished = { ...log, status: "succeeded" };
+    assert.match(await ctx.runPluginAction(h, endpoint(), pair), /配对窗口/);
+    finished = log;
+    assert.match(await ctx.runPluginAction(h, endpoint(), pair), /已请求配对/);
+    assert.equal(invokes, 3);
+    passed(
+      "Asynchronous pairing failure, success and pending states follow the exact invocation log without retries",
+    );
+    const sidebar = {
+      v: 1,
+      sidebar: {
+        agents: {
+          rows: [
+            [{ token: "state_icon" }, { token: "workspace" }, { token: "tab" }],
+            [{ token: "agent" }],
+            [{ token: "state_text" }],
+          ],
+          rows_by_agent: { pi: [] },
+        },
+      },
+      diagnostics: [],
+    };
+    const file = path.join(home, "sidebar.json");
+    fs.writeFileSync(file, JSON.stringify(sidebar));
+    const cli = path.join(home, "Herdr fixture's CLI");
+    fs.writeFileSync(cli, '#!/bin/sh\ntest "$*" = "plugin config-dir heeler" && echo "$HOME"\n', {
+      mode: 0o700,
+    });
+    const fieldHost = { ...h, herdr: cli };
+    bridge = (op, b) => (op === "exec" ? local(b.cmd) : command(op, b));
+    const resultFields = await ctx.readPluginFields(fieldHost);
+    assert.deepEqual(Array.from(resultFields.fields), ["group", "kind"]);
+    assert.deepEqual(Array.from(resultFields.skipped), ["tab"]);
+    assert.equal(resultFields.overrides, 1);
+    for (const broken of [
+      { ...sidebar, v: 2 },
+      { ...sidebar, diagnostics: ["parse_error"] },
+      { v: 1, sidebar: { agents: { rows: [Array(17).fill({ token: "agent" })] } } },
+    ]) {
+      fs.writeFileSync(file, JSON.stringify(broken));
+      await assert.rejects(ctx.readPluginFields(fieldHost), /无法读取|配置|无效/);
+    }
+    installed = [{ ...current, version: "0.3.9" }];
+    await assert.rejects(ctx.readPluginFields(fieldHost), /0.4.0/);
+    passed(
+      "Sidebar v1 read from a quoted CLI path, two default rows only; diagnostics, oversized rows, unknown schema and old plugin blocked",
+    );
+    installed = [old];
     ctx.hosts = [h];
     bridge = (op, b) => {
       if (b.method === "plugin.list") ctx.hosts = [{ ...h, user: "other" }];
       return command(op, b);
     };
     await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /已改变/);
-    assert.deepEqual(mutations, ["install"]);
+    assert.equal(mutations.at(-1), "remove");
     ctx.hosts = [h];
     const before = endpoint();
     h.socket = "/changed";
     await assert.rejects(ctx.runPluginAction(h, before, update), /已改变/);
-    assert.deepEqual(mutations, ["install"]);
+    assert.equal(mutations.at(-1), "remove");
     passed("Uncertain install is neither retried nor followed by enable; changed endpoint refused");
     console.log(checks + " checks passed");
   } finally {

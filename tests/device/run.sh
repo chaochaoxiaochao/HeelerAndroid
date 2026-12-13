@@ -30,7 +30,8 @@ adb install --no-streaming -r "$mainApk"
 adb install --no-streaming -r -t "$testApk"
 adb shell dumpsys webviewupdate > "$out/webview.txt"
 adb shell getprop ro.build.fingerprint > "$out/android.txt"
-adb shell am instrument -w -r -e ime "${TEST_IME:-0}" -e pages "${TEST_PAGES:-0}" -e direct "${TEST_DIRECT:-0}" "$runner" | tee "$out/instrumentation.log"
+adb shell am instrument -w -r -e ime "${TEST_IME:-0}" -e pages "${TEST_PAGES:-0}" -e direct "${TEST_DIRECT:-0}" \
+  -e appearance "${TEST_APPEARANCE:-0}" "$runner" | tee "$out/instrumentation.log"
 # Export only this run's captured states, never a stale failure from an earlier test.
 while IFS= read -r file; do
   case "$file" in
@@ -50,9 +51,14 @@ if [[ "${TEST_DIRECT:-0}" = 1 ]]; then
   grep -q 'PASS Direct input checks complete' "$out/instrumentation.log"
   for name in 01-default 02-direct-ime 03-composer-ime 04-draft 04b-confirm 05-draft-down \
     01-agents 02-agent 04-keyboard 05-draft 06-text 07-dismiss 08-chat 09-return \
-    10-terminals 11-usage 12-hosts 13-settings 14-appearance 15-fields; do
+    10-terminals 11-usage 12-hosts 13-settings 14-appearance 15-fields \
+    03-direct 16-keypad 17-snippets 18-skills 19-host-detail; do
     test -s "$out/$name.png" || { echo "Missing screenshot $name" >&2; exit 1; }
   done
+  if [[ "${TEST_APPEARANCE:-0}" = 1 ]]; then
+    grep -q 'PASS Live Android theme switch' "$out/instrumentation.log"
+    test -s "$out/09b-light.png"
+  fi
   exit 0
 fi
 if [[ "${TEST_PAGES:-0}" = 1 ]]; then

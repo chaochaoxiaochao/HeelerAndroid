@@ -19,6 +19,52 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plugin:
+    name: Herdr plugin and pairing over SSH
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ZingerLittleBee/Heeler
+          ref: f9e383386fcfe94de1288caad96f97a770f0655e
+          path: upstream
+          sparse-checkout: plugin
+          persist-credentials: false
+      - name: Prepare pinned plugin, Herdr and test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openssh-server
+          sudo install -d -m 0755 /run/sshd
+          bash ci/deps.sh
+          curl -fsSL --retry 3 --max-time 90 https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64 -o "$RUNNER_TEMP/herdr"
+          echo "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d  $RUNNER_TEMP/herdr" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/herdr"
+          npm ci --prefix "$PWD/upstream/plugin" --ignore-scripts --omit=dev --no-audit --no-fund --cache "$RUNNER_TEMP/kit-cache"
+          ln -s plugin upstream/heeler-pair
+      - name: Install plugin, verify events and usage, test v1–v3 codes and real expiry
+        run: |
+          export HEELER_HOST_KIT="$PWD/upstream" JSON_JAR="$PWD/build/host/json-20250517.jar"
+          export PATH="$RUNNER_TEMP:/usr/sbin:$PATH"
+          # Keep OpenSSH sockets within Unix path limits. Never archive the test home.
+          short="$(mktemp -d "$HOME/heeler.XXXXXX")"
+          cp -R assets tests src libs "$short/"
+          cd "$short"
+          PLUGIN_OFFLINE_CACHE="$RUNNER_TEMP/kit-cache" bash tests/functional/plugine2e.sh
+          python3 tests/functional/pairing030.py --expiry
+
   android:
     name: Test and package APK
     runs-on: ubuntu-24.04
