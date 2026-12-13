@@ -41,8 +41,12 @@ jobs:
           repository: ZingerLittleBee/Heeler
           ref: f9e383386fcfe94de1288caad96f97a770f0655e
           path: upstream
-          sparse-checkout: plugin
+          sparse-checkout: |
+            plugin
+            Sources/Heeler/Settings
           persist-credentials: false
+      - name: Compare all 30 terminal themes to the pinned iOS catalog
+        run: node tests/pages/catalog030.cjs upstream
       - name: Prepare pinned plugin, Herdr and test dependencies
         run: |
           sudo apt-get update -qq

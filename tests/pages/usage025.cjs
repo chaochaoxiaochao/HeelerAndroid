@@ -43,6 +43,7 @@ fs.mkdirSync(out, { recursive: true });
     await click("用量");
     for (const [width, height] of [
       [440, 956],
+      [402, 812],
       [390, 844],
       [320, 640],
       [844, 390],
@@ -54,15 +55,16 @@ fs.mkdirSync(out, { recursive: true });
       assert.equal(await p.locator(".week button").count(), 30);
       assert.equal(await p.locator(".usage-area").count(), 3);
       assert.equal(await p.locator(".usage-line").count(), 3);
-      if (width === 440) {
+      if (width === 440 || width === 402) {
         // The Android WebView begins below the status bar. Compare logical
-        // content positions after removing the iOS top inset.
+        // content positions to iPhone 17 after removing its 62 pt top inset.
         for (const [selector, y, height] of [
-          [".usage-switch", 120, 32],
-          [".usage-summary", 152, 117],
-          [".usage-chips", 343, 56],
-          [".chart", 411, 229],
-          [".calendar", 656],
+          ["main > h1", 56, 40.67],
+          [".usage-switch", 126.33, 32],
+          [".usage-summary", 158.33, 117],
+          [".usage-chips", 349.33, 56],
+          [".chart", 417.33, 229],
+          [".calendar", 662.33],
         ]) {
           const box = await p.locator(selector).boundingBox();
           console.log(selector, box);

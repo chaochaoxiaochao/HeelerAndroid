@@ -13,7 +13,7 @@
 }
 .hostOverview024 .group b { font-weight:500; }
 .hostOverview024 .group .sub { color:var(--dim); font-size:13px; font-weight:400; }
-.hostOverview024 .group svg { width:18px; height:18px; color:var(--dim); stroke-width:2.2; margin-right:-3px; }
+.hostOverview024 .group svg { width:18px; height:18px; color:var(--dim); stroke-width:2.2; }
 .hostOverview024 .card, .hostDetail024 .card { border-radius:26px; margin:0; padding:0 16px; }
 .hostOverview024 .paneRow + .paneRow { border-top:0; }
 .hostOverview024 .paneRow + .paneRow .cell::before {
@@ -32,7 +32,7 @@
 .hostOverview024 .hostText small { font-size:13px; line-height:15.67px; margin:0; color:var(--host-muted); font-weight:400; }
 .hostOverview024 .hostText .red { color:var(--red); }
 .hostOverview024 .ms { color:var(--host-muted); font-size:11px; font-weight:400; white-space:nowrap; }
-.hostOverview024 .arrow, .hostDetail024 .arrow { display:flex; margin:0 -4px 0 -6px; color:#626267; }
+.hostOverview024 .arrow, .hostDetail024 .arrow { display:flex; margin:0 0 0 -6px; color:#626267; }
 .hostOverview024 .arrow svg, .hostDetail024 .arrow svg { width:20px; height:20px; stroke-width:2.2; }
 .hostTags { display:flex; gap:4px; flex-wrap:wrap; margin-top:2.5px; }
 .hostTag {

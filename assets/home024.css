@@ -26,7 +26,7 @@ main.sPage > h1 { letter-spacing:-.55px; }
 .machineHeader > .machineIcon { position:relative; display:flex; margin-left:2px; color:var(--muted); }
 .machineHeader > .machineIcon svg { width:17px; height:17px; }
 .machineHeader .machineIcon i { width:8px; height:8px; position:absolute; right:-4px; bottom:-4px; background:#248c45; border-radius:50%; box-shadow:0 0 0 2px var(--bg); }
-.machineHeader > svg, .home024.tab1 .group > svg { width:20px; height:20px; margin-right:-4px; stroke-width:2.1; color:var(--muted); }
+.machineHeader > svg, .home024.tab1 .group > svg { width:20px; height:20px; stroke-width:2.1; color:var(--muted); }
 .home024 #rows .row { gap:12px; min-height:56.67px; padding:8px 0; }
 .home024 #rows .ring { width:34px; height:34px; padding:2px; }
 .home024 #rows .mark { background:#191a1e; border-width:2px; }
@@ -39,7 +39,7 @@ main.sPage > h1 { letter-spacing:-.55px; }
 .agentDetail { margin-top:6px; }
 .agentDetail small { flex:1; margin:0; }
 .agentDetail .sub { margin-left:auto; white-space:nowrap; font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; }
-.home024 #rows .arrow, .home024.tab1 .cell .arrow { margin:0 -4px 0 -6px; display:flex; color:#565659; }
+.home024 #rows .arrow, .home024.tab1 .cell .arrow { margin:0 0 0 -6px; display:flex; color:#565659; }
 .home024 #rows .arrow svg, .home024.tab1 .cell .arrow svg { stroke-width:2.2; width:20px; height:20px; }
 .home024.tab1 .group { margin:0; height:50px; font-size:15px; }
 .home024.tab1 .group .sub { font-size:15px; }
