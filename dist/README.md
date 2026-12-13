@@ -1,10 +1,19 @@
-# Heeler Android 0.2.14 测试版
+# Heeler Android 0.2.15 测试版
 
-**[安卓手机直接下载 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.14.apk)** · **[iPhone 下载 ZIP](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.14.zip)** · [SHA-256 校验值](SHA256SUMS)
+**[安卓手机直接下载 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.15.apk)** · **[iPhone 下载 ZIP](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.15.zip)** · [SHA-256 校验值](SHA256SUMS)
 
 支持 Android 9 及以上，需 Android System WebView 92 或更高版本。ZIP 只包含同一个 APK。在 iPhone 上可将 ZIP 存入「文件」并转发给安卓手机，在安卓手机解压安装。
 
-下载版沿用 0.2.13 的调试签名，可直接升级。GitHub Actions 每次构建的临时签名可能不同。若手机提示签名冲突，请先保存配置和密钥，卸载会清除本机数据。
+下载版沿用 0.2.14 的调试签名，可直接升级。GitHub Actions 每次构建的临时签名可能不同。若手机提示签名冲突，请先保存配置和密钥，卸载会清除本机数据。
+
+## 0.2.15 更新
+
+- 点单条通知直达对应 Agent 的对话。打开前会重新确认主机、服务、窗格、终端及可用的会话标识。身份不符或旧记录缺少标识时会提示重新选择。不会接管终端、发送文字或自动批准操作。
+- SSH 通知超出主机最近 128 条保留范围时，会在系统通知和「设置 → 通知」显示无法补发的条数。在设置中点提示可确认。一次离线补收超过 8 条时合并显示。已被主机淘汰的内容无法找回。
+- 复测跨设备会话恢复。两版 tmux 上每组 4 个独立 SSH 客户端共发出 8 次请求，只启动一次。两端均应升级并使用同一账号、同一 tmux 服务器。
+- 本次 Android 15 回归包括打开两个同类型 Agent、草稿恢复、失效通知拦截、冷启动定位，以及 129 条离线变更的模拟。原生测试在模拟器上完成。
+
+[对应源码](https://github.com/chaochaoxiaochao/HeelerAndroid/tree/69c90573467d1facfd53dfb37a0236f496b8078b) · [完整 CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49123913779) · [缺失提醒示例](gap-0.2.15.png) · [确认提示示例](gap-dialog-0.2.15.png)
 
 ## 0.2.14 更新
 
