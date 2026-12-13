@@ -1,0 +1,53 @@
+<!doctype html><html lang="zh-Hans"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark"><title>Heeler · 双端实测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101114;color:#e9eaed;font:15px/1.6 system-ui,-apple-system,sans-serif}main{margin:0 auto;max-width:1180px;padding:22px 26px 32px}
+header,.bar,.sides,figure div,.bottom{display:flex;align-items:center;justify-content:space-between;gap:13px} header{padding-bottom:16px;border-bottom:1px solid #303238}
+h1{margin:0;font-weight:680;font-size:21px;letter-spacing:-.3px}header em{font-style:normal;color:#76ded0;margin-right:9px}
+small,figcaption,footer,.note{color:#aaafbe;font-size:13px}a{color:#91c2ff}a:focus,button:focus-visible,select:focus-visible{outline:2px solid #7aeecc}
+button,select{border-radius:11px;border:1px solid #393d46;background:#23252b;color:#fff;font:inherit;min-height:44px;padding:8px 14px;cursor:pointer}
+button:hover{background:#373b47}.bar{margin:18px 0 5px}.bar select{flex:1;max-width:430px}p{margin:6px 0 9px}figure{margin:0;width:50%;min-width:0}
+figure div{margin-bottom:10px;flex-wrap:wrap-reverse;gap:2px}strong{font-size:16px;font-weight:640}figure img{width:100%;display:block;max-height:73vh;object-fit:contain;object-position:top center;cursor:zoom-in;border-radius:9px}
+.sides{align-items:flex-start;max-width:880px;margin:19px auto 25px;gap:24px}
+.bottom{justify-content:center}.bottom button{min-width:102px}footer{border-top:1px solid #303238;margin-top:23px;padding-top:14px}
+dialog{background:#16171b;color:#fff;border:none;padding:10px;max-width:99vw;max-height:98vh}dialog::backdrop{background:#000b}dialog img{display:block;max-width:98vw;width:auto}dialog button{position:fixed;right:10px;top:12px;z-index:1}
+@media(max-width:620px){main{padding:15px 12px 24px}.sides{gap:10px}h1{font-size:18px}figure div{display:block}strong,small{display:block}header small{font-size:12px}figure img{max-height:unset}figure small{font-size:11px} .bar select{width:70%}.bar{gap:5px}button,select{padding:8px 10px}}
+</style>
+<main>
+<header><h1><em>Heeler</em>双端实测</h1><small>Android 0.2.10</small></header>
+<div class="bar"><select id="choose" aria-label="对照状态"></select><span id="num"></span></div>
+<p id="caption" aria-live="polite"></p>
+<small id="measured" style="color:#76ded0"></small>
+<div class="sides">
+<figure><div><strong>iOS 26.5</strong><small></small></div><img tabindex="0" role="button" alt="iOS 实测图"></figure>
+<figure><div><strong>Android 15</strong><small></small></div><img tabindex="0" role="button" alt="Android 实测图"></figure>
+</div>
+<div class="bottom"><button id="prev">← 上一项</button><button id="next">下一项 →</button></div>
+<footer>
+<p>点图可查看大图。两端使用各自的演示会话，屏幕比例、机型和示例内容不同。按操作后状态配对，图片等比展示。%%MISSING%%</p>
+<p>尺寸按屏幕宽度 394 等比换算，标为宽 × 高。测量原图上连续同色背景的外接矩形，抗锯齿边缘会带来少量误差。未测量点击热区。</p>
+<p>iPhone 17 模拟器使用 <a href="https://github.com/ZingerLittleBee/Heeler/tree/f9e383386fcfe94de1288caad96f97a770f0655e">Heeler f9e3833</a> 的模拟器演示入口，附带 Xcode 26 编译兼容修改。Android 取自 CI 安装后的全屏截图。下载版与 CI 测试包来自同一提交，已核对 59 项界面资源。两者独立构建、分别签名。未连接真实远端账号，真机中文九宫格、动画和触感仍待验证。</p>
+<a href="https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/%%IRUN%%">iOS 运行记录</a>　<a href="https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/%%ARUN%%">Android 运行记录</a>　<a href="https://github.com/chaochaoxiaochao/HeelerAndroid/blob/main/PARITY.md">已知差异</a>
+</footer>
+</main>
+<dialog><button id="close">关闭</button><img alt="放大原图"></dialog>
+<script>
+const report=%%DATA%%;
+const q=s=>document.querySelector(s), states=report.states, sel=q("#choose"), modal=q('dialog'), views=[...document.querySelectorAll("figure img")];
+states.forEach((s,i)=>sel.add(new Option(String(i+1).padStart(2,"0")+"　"+s[0],i)));
+let i=0;
+function show(n){
+ i=(n+states.length)%states.length;sel.selectedIndex=i;
+ const s=states[i];q("#caption").textContent=s[1];q("#num").textContent=(i+1)+" / "+states.length;
+ q("#measured").textContent=report.sizes[s[2]]||"";
+ views.forEach((el,j)=>{
+   const info=report.images[s[2+j]];el.src=info.src;el.alt=(j?"Android ":"iOS ")+s[0]+"，点按放大";
+   el.parentNode.querySelector("small").textContent=info.pixels;
+ })
+}
+views.forEach(el=>{el.onclick=()=>{q("dialog img").src=el.src;modal.showModal();modal.scrollTop=0};el.onkeydown=e=>{if(e.key==="Enter")el.click()}});
+q("#close").onclick=()=>modal.close();sel.onchange=()=>show(sel.selectedIndex);
+q("#prev").onclick=()=>show(i-1);q("#next").onclick=()=>show(i+1);
+document.onkeydown=e=>{if(e.target===sel||modal.open)return;if(e.key==="ArrowLeft")show(i-1);if(e.key==="ArrowRight")show(i+1)};
+show(1);
+</script></html>
