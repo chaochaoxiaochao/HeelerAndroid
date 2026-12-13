@@ -1,10 +1,18 @@
-# Heeler Android 0.2.11 测试版
+# Heeler Android 0.2.12 测试版
 
-**[安卓手机直接下载 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.11.apk)** · **[iPhone 下载 ZIP](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.11.zip)** · [SHA-256 校验值](SHA256SUMS)
+**[安卓手机直接下载 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.12.apk)** · **[iPhone 下载 ZIP](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.12.zip)** · [SHA-256 校验值](SHA256SUMS)
 
 支持 Android 9 及以上，需 Android System WebView 92 或更高版本。ZIP 只包含同一个 APK。在 iPhone 上可将 ZIP 存入「文件」并转发给安卓手机，在安卓手机解压安装。
 
-下载版沿用 0.2.10 的调试签名，可直接升级。GitHub Actions 每次构建的临时签名可能不同。若手机提示签名冲突，请先保存配置和密钥，卸载会清除本机数据。
+下载版沿用 0.2.11 的调试签名，可直接升级。GitHub Actions 每次构建的临时签名可能不同。若手机提示签名冲突，请先保存配置和密钥，卸载会清除本机数据。
+
+## 0.2.12 更新
+
+修复部分审批菜单的选项识别、重复点击和已过期请求的处理，调整扫码取消和相机释放。可在演示中打开 Storefront，点右上角气泡进入对话，再点「等待回应」。无法确认选项时，请在实时终端手动处理。
+
+**Android 仍仅支持前台状态提醒。** 切到后台可能漏掉中间状态。实体手机扫码尚待验收。
+
+[对应源码](https://github.com/chaochaoxiaochao/HeelerAndroid/tree/d97709e46936fe4c5e2aba127790c48b0b4c8e7b) · [Android 与插件 CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49094242674) · [虚拟相机与系统通知](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49094628776) · [Swift 测试](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49092541736)
 
 ## 试用新版
 
@@ -16,9 +24,9 @@
 5. 在「用量」页点右上角的「所有主机」，选中 Build Server，再切回全部查看汇总。
 6. 在「设置 → Agent 列表字段」选中自己的主机，从已启用的插件预览字段配置。确认后回到 Agent 列表查看效果。
 
-## 实测记录
+## 0.2.11 历史记录
 
-[22 组双端模拟器原图](compare-0.2.11/README.md) · [Android 输入与主题](compare-0.2.11/android/README.md) · [侧栏、插件与用量](compare-0.2.11/cases/README.md) · [下载离线对照报告](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.11-compare.zip)
+[旧版 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.11.apk) · [旧版 ZIP](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.11.zip) · [22 组双端模拟器原图](compare-0.2.11/README.md) · [Android 输入与主题](compare-0.2.11/android/README.md) · [侧栏、插件与用量](compare-0.2.11/cases/README.md) · [下载离线对照报告](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.11-compare.zip)
 
 解压对照报告后用浏览器打开 HTML，可离线翻页和放大原图。两端使用各自的演示数据。系统字形、首次输入模式和部分功能仍有差异。
 
