@@ -42,26 +42,29 @@ final class PushChecks {
     waitFor("pinned subscription online", () -> "online".equals(PushService.state(t.mainForTest(),ID)));
     t.waitFor("!pushBusy.size && document.querySelector('[aria-label=\"SSH fixture\"] .sValue')?.textContent==='已连接'");
   }
-  private static void approve(DeviceChecks t, Remote r, boolean allow) throws Exception {
-    String name = allow ? "write-allow" : "write-reject";
+  private static void approve(DeviceChecks t, Remote r, String kind, String tool, boolean allow) throws Exception {
+    boolean omp = kind.equals("omp");
+    String cli = omp ? "OMP" : "OpenCode";
+    String name = tool + (omp ? (allow ? "-once" : "-deny") : (allow ? "-allow" : "-reject"));
+    String target = omp ? (tool.equals("write") ? "result.txt" : "input.txt") : "demo.txt";
     String marker = "\"$HOME/mobile/" + name + ".";
     r.exec("touch " + marker + "start\" && until test -f " + marker + "ready\";do sleep .2;done");
     t.eval("window.testOpened=false;(async()=>{const h=hosts[0];"
         + "while(h.busy)await new Promise(resolve=>setTimeout(resolve,100));"
-        + "await setHostService(h,'Tmux',true);const p=h.items.find(p=>p.kind==='opencode' && p.backend==='tmux');"
+        + "await setHostService(h,'Tmux',true);const p=h.items.find(p=>p.kind==='"+kind+"' && p.backend==='tmux');"
         + "if(p?.status==='blocked'){openPane(p,'chat');testOpened=true}})();true");
     t.waitFor("window.testOpened && document.querySelector('#blocked .answer')");
     t.touch("#blocked .answer");
-    t.waitFor("document.querySelectorAll('.approval .cell').length===2 && document.querySelector('.approval').innerText.includes('demo.txt')");
+    t.waitFor("document.querySelectorAll('.approval .cell').length===2 && document.querySelector('.approval').innerText.includes('" + target + "')");
     String selector = ".approval .cell:" + (allow ? "first-child" : "last-child");
     t.waitFor("document.querySelector('" + selector + "').innerText.includes('" + (allow ? "仅允许这一次" : "拒绝") + "')");
     t.touch(selector);
     t.waitFor("!overlay.childElementCount && !approvalWrites.size");
     // Only the CLI fixture can mark verification complete after checking
-    // the SQLite receipt, no persistent grant, helper status and file bytes.
+    // the actual tool result, helper status and file bytes.
     r.exec("until test -f " + marker + "verified\";do sleep .2;done");
     t.eval("leave()");
-    t.pass("Android and SSH OpenCode " + name + " checked against CLI result and filesystem");
+    t.pass("Android and SSH " + cli + " " + name + " checked against CLI result and filesystem");
   }
   static void run(DeviceChecks t,Bundle args) throws Exception {
     Main m=t.mainForTest();
@@ -125,8 +128,12 @@ final class PushChecks {
       if (r.exec("herdr plugin list --json").contains("heeler-android-push") ||
           count(manager,"Heeler · codex","等待回应")!=0) throw new AssertionError("Remote or local residue");
       t.pass("Remote notification reopened app, unsubscribe removed plugin and local notifications");
-      approve(t, r, true);
-      approve(t, r, false);
+      for (String kind : new String[]{"opencode","omp"}) {
+        for (String tool : new String[]{"read","write"}) {
+          approve(t,r,kind,tool,true);
+          approve(t,r,kind,tool,false);
+        }
+      }
     } finally {
       PushService.invalidate(m,ID,true);
       m.disconnect(ID);
