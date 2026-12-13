@@ -74,6 +74,12 @@
 }
 .chat-view #screen.chat .me:first-child { margin-top: 0 }
 .chat-view #screen.chat .chat-answer { margin-right: 18px }
+.chat-view #screen.chat .chatSteps { border-bottom: 1px solid var(--line); }
+.chat-view #screen.chat .chatSteps summary {
+  font-size: .93em; min-height: 44px; padding: 12px 2px; cursor: pointer;
+  color: var(--terminal-ink); opacity: .82;
+}
+.chat-view #screen.chat .chatSteps .chat-answer { margin-block: 12px 16px; }
 .chat-view #screen.chat .chat-answer > * + * { margin-top: 14px }
 .chat-view #screen.chat .chat-answer hr {
   margin: 9px 0;

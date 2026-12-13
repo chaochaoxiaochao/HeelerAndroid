@@ -116,7 +116,7 @@ const assert = require("node:assert");
             window.sent = params;
             result = {};
           } else if (method === "plugin.list")
-            result = { plugins: [{ plugin_id: "heeler", plugin_root: "/test" }] };
+            result = { plugins: [{ plugin_id: "heeler", enabled: true, plugin_root: "/test" }] };
           setTimeout(() => window.reply(n, result, null), 1);
         },
       };

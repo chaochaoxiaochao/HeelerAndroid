@@ -689,12 +689,16 @@ function refresh() {
 async function reconnect(h) {
   if (h.connecting) return;
   h.connecting = true;
+  invalidateUsage(h);
   refresh();
   try {
-    Object.assign(h, await call("connect", { id: h.id }), { online: true, warning: "" });
+    const connection = await call("connect", { id: h.id });
+    invalidateUsage(h);
+    Object.assign(h, connection, { online: true, warning: "" });
     await inventory(h);
   } catch (e) {
     h.online = false;
+    invalidateUsage(h);
     h.warning = e.message;
   } finally {
     h.connecting = false;

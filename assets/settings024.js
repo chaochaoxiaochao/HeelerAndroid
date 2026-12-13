@@ -596,9 +596,15 @@ function appearanceSettings() {
             chatPointSizes[offset + 3],
             (n) => (localStorage.chatOffset = n),
           ) +
-          '<div class="sText sSample">Agent 在此处的回复效果与在对话中相同。</div>',
+          '<div class="sText sSample">Agent 在此处的回复效果与在对话中相同。</div>' +
+          settingRow("折叠已结束的轮次", () => {
+            const position = main.scrollTop;
+            localStorage.foldFinishedTurns = foldFinishedTurns() ? "0" : "1";
+            appearanceSettings();
+            main.scrollTop = position;
+          }, { on: foldFinishedTurns() }),
         "对话",
-        "代码始终使用等宽字体。",
+        "代码保持等宽字体。已结束轮次的中间回复折叠在最终回答上方，轻点即可展开。正在运行的轮次保持展开。",
       ) +
       settingGroup(
         settingRow(
@@ -615,6 +621,7 @@ function appearanceSettings() {
                 "face",
                 "chatFace",
                 "chatOffset",
+                "foldFinishedTurns",
               ])
                 localStorage.removeItem(key);
               updateColorMode();

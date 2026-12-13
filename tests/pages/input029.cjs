@@ -150,6 +150,57 @@ const assets = path.resolve(__dirname, "../../assets");
     assert.deepEqual(await writes(), ["你好", "\r"]);
     console.log("PASS same-turn compositionend and toolbar Enter always deliver Chinese first");
 
+    const compose = () => cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+    for (const action of ["显示输入框", "收起键盘", "终端键盘", "imeDismissed"]) {
+      await open();
+      await compose();
+      await p.evaluate(action => {
+        document.activeElement.addEventListener("compositionend", () => {
+          if (action === "imeDismissed") imeDismissed();
+          else document.querySelector('#inputButtons [aria-label="' + action + '"]').click();
+        }, {once: true});
+      }, action);
+      await type("你好");
+      await p.waitForFunction(action => action === "显示输入框" ? document.activeElement.id === "draft" :
+        action === "终端键盘" ? more : !softOpen, action);
+      assert.deepEqual(await writes(), ["你好"], action);
+      if (action === "显示输入框") assert.equal(await p.inputValue("#draft"), "");
+      await open();
+      await compose();
+      if (action === "imeDismissed") await p.evaluate(() => imeDismissed());
+      else await tap(action);
+      await p.evaluate(() => new Promise(resolve => setTimeout(resolve, 25)));
+      assert.deepEqual(await writes(), [], "uncommitted candidate on " + action);
+    }
+    console.log("PASS same-turn keyboard and composer transitions retain only committed IME text");
+
+    await open();
+    await compose();
+    await type("你好\n再见");
+    assert.equal(await p.inputValue("#termText"), "你好\n再见");
+    assert.deepEqual(await writes(), []);
+    await tap("关闭", dialog);
+    console.log("PASS multiline IME composition commits require review before terminal input");
+
+    await open();
+    await tap("显示输入框");
+    await p.fill("#draft", "待发送");
+    await p.evaluate(() => {
+      verifyPane = x => new Promise(resolve => { window.resumeCheck = () => resolve(x); });
+    });
+    await tap("发送");
+    await tap("终端键盘");
+    await tap("终端全键盘");
+    await tap("a", p.locator("#keyDock"));
+    await p.evaluate(() => resumeCheck());
+    await p.waitForFunction(() => !dispatchingDraft.size);
+    assert.deepEqual(await writes(), ["a"]);
+    assert.deepEqual(await prompts(), []);
+    assert.equal(await p.inputValue("#draft"), "待发送");
+    await tap("发送");
+    await tap("取消", dialog);
+    console.log("PASS new terminal input during verification prevents an unconfirmed merge");
+
     await open();
     await type("第一行");
     await p.waitForFunction(() => writes.length === 1);

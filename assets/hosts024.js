@@ -68,9 +68,7 @@ function setHostService(h, kind, enabled) {
   if (enabled) on.add(kind);
   else on.delete(kind);
   persistHostServices(h);
-  h.report = null;
-  h.usageSource = "";
-  usageReads.delete(h);
+  invalidateUsage(h);
   h.items = filterHostServices(h, h.detected || h.backends || [], h.items || []);
   refresh();
   if (enabled && h.online) return inventory(h).then(refresh);
@@ -124,8 +122,13 @@ function hostNamedService(h) {
         keepPassword:!!h.hasPassword,password:""};
       if (kind === "Herdr Core") values.coreSession = name || "default";
       else {
-        if (name && !h.home) throw Error("请先连接主机以读取主目录");
-        values.sock = name ? h.home + "/.config/herdr/sessions/" + name + "/herdr.sock" : "";
+        // Paired v2 launchers and sockets belong to the same Herdr configuration.
+        const root = h.sock?.match(/^(.*?\/herdr)(?:\/sessions\/[^/]+)?\/herdr\.sock$/)?.[1];
+        if (h.herdr && !root) throw Error("无法确认配对的 Herdr 配置目录，请先检查 Socket 路径");
+        if (name && !root && !h.home) throw Error("请先连接主机以读取主目录");
+        values.sock = root || name
+          ? (root || h.home + "/.config/herdr") + (name ? "/sessions/" + name : "") + "/herdr.sock"
+          : "";
         if (values.sock && !validSocket(values.sock)) throw Error("会话 Socket 路径过长");
       }
       const panel = $(".sheet");
@@ -211,6 +214,7 @@ function refreshHostDetails() {
         if (h.connecting || h.removing) return;
         await call("disconnect",{id:h.id});
         h.online = false;
+        invalidateUsage(h);
         h.warning = h.scanWarning = "";
         h.items = [];
         h.detected = [];

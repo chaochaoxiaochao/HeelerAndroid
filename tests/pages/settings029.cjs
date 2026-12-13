@@ -160,10 +160,16 @@ if (out) fs.mkdirSync(out, { recursive: true });
             const sum = { estimatedCostUSD: amount, tokens: { total: amount * 100 } };
             const totals = { today: sum, last7Days: sum, last30Days: sum };
             const daily = [{ date: new Date().toISOString().slice(0, 10), ...sum }];
+            const programs = [{ program: "codex", tokenUsage: { totals, daily } }];
+            if (window.failUsage) {
+              if (window.failUsage === "all") programs.length = 0;
+              for (const program of ["claude", "<img src=x>"])
+                programs.push({ program, tokenUsage: { state: "error" } });
+            }
             response = JSON.stringify({
               version: 1,
               refreshing: pending,
-              programs: [{ program: "codex", tokenUsage: { totals, daily } }],
+              programs,
             });
           } else if (op === "exec") response = data.cmd.includes("tmux list-panes") ? "tmux\n" : "";
           else if (op === "usageWidget") widgets.push([data.id, data.cost]);
@@ -198,14 +204,52 @@ if (out) fs.mkdirSync(out, { recursive: true });
     await tap("Host B", "#overlay");
     assert.equal(await header(), "Host B");
     assert.equal(await cost(), "$22.00");
+    assert.match(await p.locator("#content [role=status]").innerText(), /正在刷新/);
+    assert.ok(await p.evaluate(() => widgets.every(([id]) => id === "A")));
     await p.evaluate(() => {
-      hosts[1].reportReadAt -= 60000;
+      hosts[1].reportReadAt -= 4000;
       refresh();
     });
     await p.waitForFunction(() => document.querySelector(".metric")?.innerText === "$33.00");
     assert.deepEqual(await p.evaluate(() => reads), ["A", "B", "B"]);
     assert.deepEqual(await p.evaluate(() => widgets.at(-1)), ["B", 33]);
     await shot("05-refreshed-B");
+    const written = await p.evaluate(() => widgets.length);
+    await p.evaluate(async () => {
+      window.failUsage = "all";
+      await usage(true);
+    });
+    assert.match(await p.locator("#content").innerText(), /所有程序的用量读取失败/);
+    await p.evaluate(() => { window.failUsage = "partial"; });
+    await tap("重试");
+    assert.match(await p.locator("#content [role=status]").innerText(), /未计入.*claude/);
+    assert.equal(await p.locator("#content [role=status] img").count(), 0);
+    assert.equal(await p.evaluate(() => widgets.length), written);
+    await p.evaluate(async () => {
+      const h = hosts[1];
+      window.failUsage = "";
+      h.usageIncomplete = [];
+      h.report[0].tokenUsage.daily[0].date = "2024-02-29";
+      await usage();
+    });
+    assert.equal(await p.locator(".calendar .today").count(), 0);
+    assert.equal(await p.evaluate(() => widgets.length), written);
+    await p.evaluate(() => {
+      hosts[1].reportReadAt -= 61000;
+      refresh();
+    });
+    await p.waitForFunction(() => reads.length === 6 && !!document.querySelector(".week button.today"));
+    assert.equal(await p.locator("#content [role=status]").count(), 0);
+    await nav("主机");
+    await p.evaluate(() => { hosts[1].reportDay = "2024-02-29"; });
+    await nav("用量");
+    assert.equal(await p.evaluate(() => reads.length), 7);
+    await p.evaluate(() => {
+      hosts[1].reportZone = "Asia/Shanghai";
+      refresh();
+    });
+    await p.waitForFunction(() => reads.length === 8 && hosts[1].reportZone === "UTC");
+    console.log("PASS stale cache, local date and zone changes trigger reads, incomplete reports never reach widget");
     await p.evaluate(() => {
       hosts[1].online = false;
       refresh();

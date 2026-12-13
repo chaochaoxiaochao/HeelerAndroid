@@ -371,6 +371,7 @@ function agentPreference(key, value) {
   } catch { return null; }
 }
 function showAgentSurface(p, view) {
+  if (afterDirectCommit(() => showAgentSurface(p, view))) return;
   if (openPane(p, view)) agentPreference("surface", view);
 }
 function openPane(p, view, takeover = false) {
@@ -1153,14 +1154,33 @@ function formatChat(text) {
 // Keep the original message outside the DOM. A selection menu issued for one
 // render may never copy the next conversation, even if row indices coincide.
 const chatSources = new WeakMap();
+const foldFinishedTurns = () => localStorage.foldFinishedTurns !== "0";
+const expandedSteps = new WeakSet();
 let chatRender = 0;
-function chatRows(el, rows) {
+function chatRows(el, rows, finished = false) {
   const token = ++chatRender;
   chatSources.set(el, { token, rows, target: targetID(current), cwd: current.cwd });
-  return rows.map(({ role, text }, i) =>
+  const messages = rows.map(({ role, text }, i) =>
     '<div data-message="' + i + '" class="' + (role === "user" ? "me" : "chat-answer") + '">' +
     (role === "user" ? esc(text) : formatChat(text)) + "</div>",
-  ).join("");
+  );
+  // Fold only an unbroken run of assistant replies with a visible prompt
+  // and a confirmed end. Page fragments and the final answer stay visible.
+  if (foldFinishedTurns()) {
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].role !== "user") continue;
+      const start = i + 1;
+      let next = start;
+      while (rows[next]?.role === "assistant") next++;
+      const count = next - start - 1;
+      if (count < 1 || (next === rows.length && !finished)) continue;
+      const open = expandedSteps.has(rows[start]) ? " open" : "";
+      messages[start] = '<details class="chatSteps" data-step="' + start + '"' + open +
+        '><summary>' + count + " 条中间回复</summary>" + messages[start];
+      messages[next - 2] += "</details>";
+    }
+  }
+  return messages.join("");
 }
 function selectedChatText() {
   const sel = window.getSelection(), el = $("#screen.chat");
@@ -1168,7 +1188,7 @@ function selectedChatText() {
   if (!source || !sel?.rangeCount || sel.isCollapsed || overlay.childElementCount || document.hidden ||
       document.activeElement?.matches("textarea, input") || !current || source.target !== targetID(current)) return;
   const row = sel.anchorNode?.parentElement?.closest("[data-message]");
-  if (!row || row.parentElement !== el || !row.contains(sel.focusNode)) return;
+  if (!row || !el.contains(row) || !row.contains(sel.focusNode)) return;
   const i = Number(row.dataset.message);
   const message = source.rows[i]?.text;
   if (!message) return;
@@ -1290,6 +1310,15 @@ function loadChat(p) {
     last;
   const pages = {}, state = {};
   const sync = chatNavigation(el, pages);
+  el.addEventListener("toggle", (event) => {
+    const group = event.target;
+    if (!group.matches("details.chatSteps") || !el.contains(group)) return;
+    const first = chatSources.get(el)?.rows[Number(group.dataset.step)];
+    if (!first) return;
+    if (group.open) expandedSteps.add(first);
+    else expandedSteps.delete(first);
+    sync();
+  }, true);
   let statusKey;
   el.addEventListener("click", (e) => {
     const link = e.target.closest(".chat-file");
@@ -1326,7 +1355,7 @@ function loadChat(p) {
     el.innerHTML =
       (first || state.offset ? '<button class="chat-earlier">加载更早的消息</button>' : "") +
       (!first && state.incomplete ? '<small>部分超长记录无法显示</small>' : "") +
-      chatRows(el, visible) +
+      chatRows(el, visible, end === rows.length && live()?.status === "done") +
       (pages.newer ? '<button class="chat-newer">加载更新的消息</button>' : "");
     if (!direction) el.scrollTop = el.scrollHeight;
     else if (anchor) {
@@ -1389,7 +1418,9 @@ function loadChat(p) {
         mount($(".status"), chatStatus(latest));
       }
       const text = history || output;
-      if (text === last || selectedChatText()) return;
+      const finished = latest.status === "done";
+      if ((text === last && (!history || state.finished === finished)) || selectedChatText()) return;
+      state.finished = finished;
       const bottom = last === undefined || (!pages.newer && el.scrollHeight - el.clientHeight - el.scrollTop < 64);
       const sameStart = history && Array.isArray(last) && history[first] === last[first];
       last = text;
@@ -1492,6 +1523,9 @@ async function send(p, confirmed = false) {
     } else {
       const latest = await verifyPane(p);
       if (current !== p || !d.isConnected || targetID(p) !== key) return;
+      // The terminal keypad remains available while the host is being checked.
+      if (pendingDirect.has(key) && pendingDirect.get(key) !== pending)
+        throw Error("终端输入已变化，请检查后再发送");
       await deliverDraft(p, text, () => promptAgent(latest, text));
     }
     if (confirmed && pendingDirect.get(key) === pending) pendingDirect.delete(key);
@@ -1558,6 +1592,7 @@ function shiftedChar(k) {
 }
 function switchTarget(x, view) {
   if (current && targetID(x) === targetID(current)) return;
+  if (afterDirectCommit(() => switchTarget(x, view))) return;
   const dock = more,
     soft = softOpen;
   if (!openPane(x, view)) return;
@@ -1575,12 +1610,27 @@ function focusInput() {
   else editor?.focus();
   if (editor && editor === document.activeElement) updateSoft(true);
 }
+// xterm reads committed text on the next timer. Blurring the textarea
+// clears it, and changing input modes disables the outgoing data handler.
+// Wait only for an actual commit. Never flush a candidate still being edited.
+function afterDirectCommit(run) {
+  const helper = $(".xterm-helper-textarea");
+  if (!directMode || more || !helper?.committing || helper.composing) return false;
+  const term = terminal, session = tid, revision = modalRevision;
+  setTimeout(() => {
+    if (helper.isConnected && !helper.composing && term === terminal && session === tid &&
+        revision === modalRevision && directMode && !more) run();
+  }, 0);
+  return true;
+}
 function hideInput() {
+  if (afterDirectCommit(hideInput)) return;
   document.activeElement?.blur();
   if (current) setTools(current, false);
 }
 function setDirect(p, enabled, focus = true) {
   if (current !== p || mode !== "terminal") return;
+  if (afterDirectCommit(() => setDirect(p, enabled, focus))) return;
   directMode = enabled || !p.agent;
   if (p.agent) agentPreference("inputMode", directMode ? "direct" : "composer");
   more = false;
@@ -1590,6 +1640,7 @@ function setDirect(p, enabled, focus = true) {
 }
 function setTools(p, show) {
   if (p !== current) return;
+  if (show && afterDirectCommit(() => setTools(p, show))) return;
   more = show;
   if (show) document.activeElement?.blur();
   resetModifiers();
@@ -1603,6 +1654,7 @@ function updateSoft(focused) {
 // On Android the system Back gesture can hide the IME without a DOM blur.
 function imeDismissed() {
   if (!current || more || overlay.childElementCount) return;
+  if (afterDirectCommit(imeDismissed)) return;
   const active = document.activeElement;
   if (active?.matches("#draft,.xterm-helper-textarea")) active.blur();
   updateSoft(false);
@@ -1682,16 +1734,7 @@ function terminalKey(data) {
   // Return would submit the line before xterm receives the committed text.
   const helper = $(".xterm-helper-textarea");
   if (helper?.composing) return toast("请先完成输入法选词");
-  if (helper?.committing) {
-    // xterm flushes compositionend on its next timer. Preserve the ordering
-    // for a toolbar tap in the same turn without replaying to a new session.
-    const session = tid, revision = modalRevision;
-    setTimeout(() => {
-      if (helper.isConnected && !helper.composing && directMode && !more &&
-          session === tid && revision === modalRevision) input(data);
-    }, 0);
-    return;
-  }
+  if (afterDirectCommit(() => terminalKey(data))) return;
   input(data);
 }
 function shortcutStrip(p) {
@@ -2446,6 +2489,7 @@ function bindDirectInput(el, term, p) {
     if (event.inputType === "insertFromPaste" ||
         (event.inputType === "insertText" && event.data?.length > 1)) paste(event);
   }, true);
+  return helper;
 }
 async function openTerminal(p, takeover) {
   attachedIdentity = targetID(p);
@@ -2464,7 +2508,7 @@ async function openTerminal(p, takeover) {
   terminal.open(el);
   setFace(terminal);
   const term = terminal;
-  bindDirectInput(el, term, p);
+  const helper = bindDirectInput(el, term, p);
   bindZoom(el, term);
   bindTerminalTaps(el, term, p);
   if (main.classList.contains("agent-term")) {
@@ -2484,7 +2528,12 @@ async function openTerminal(p, takeover) {
   }
   fit.fit();
   terminal.onData((s) => {
-    if (terminal === term && directMode && !more && !overlay.childElementCount) input(s);
+    if (terminal !== term || !directMode || more || overlay.childElementCount) return;
+    // insertCompositionText is not cancelable. Review a multiline IME commit
+    // at xterm's output boundary before any newline can reach the PTY.
+    if (helper.committing && s.length > 1 && /[\r\n\u2028\u2029]/.test(s))
+      return composeTerminal(p, s, true);
+    input(s);
   });
   terminal.onResize(({ cols, rows }) => {
     if (term === terminal && tid) call("resize", { tid, cols, rows }).catch(showError);

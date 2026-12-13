@@ -35,7 +35,11 @@ fs.mkdirSync(out,{recursive:true});
           const {cmd,method} = JSON.parse(json);
           trace024.push(method || op);
           let result = "", error;
-          if (op === "connect") result = {socket:host.socket,home:host.home};
+          if (op === "connect") {
+            const params = JSON.parse(json);
+            result = params.addr ? {...params,socket:params.sock || host.home+"/.config/herdr/herdr.sock",home:host.home} :
+              {socket:host.socket,home:host.home};
+          }
           else if (method === "plugin.list") result = {plugins:[]};
           else if (method === "session.snapshot") result = {snapshot:{agents:[],workspaces:[],panes:[{pane_id:"p1",title:"Workspace"}]}};
           else if (cmd?.includes("tmux list-panes")) result = "__HERDR__\n";
@@ -86,6 +90,10 @@ fs.mkdirSync(out,{recursive:true});
       assert.equal(await page.evaluate(()=>all().length),0);
       await page.evaluate(async()=>{delete hosts[0].servicePrefs;await inventory(hosts[0]);refresh()});
       assert.equal(await page.evaluate(()=>all().length),0);
+      await click("电脑端插件");
+      await page.getByText(/已检测到 Herdr TUI，请在主机详情中打开该服务/).waitFor();
+      assert.equal(await page.evaluate(()=>trace024.includes("plugin.list")),false);
+      await click("关闭");
       await tui.click();
       await page.waitForFunction(()=>all().length===1);
       await click("Herdr TUI");
@@ -104,6 +112,21 @@ fs.mkdirSync(out,{recursive:true});
       await page.waitForFunction(()=>!hosts[0].online);
       await click("连接");
       await page.waitForFunction(()=>hosts[0].online && !hosts[0].scanning);
+      await page.evaluate(()=>{
+        const h = hosts[0];
+        h.herdr = "/tmp/xdg/herdr/plugins/config/heeler/launcher";
+        h.socket = h.sock = "/tmp/xdg/herdr/sessions/qa/herdr.sock";
+      });
+      for (const name of ["qa", "herdr", "", "other"]) {
+        await click("按名称添加…");
+        await page.fill("#hostSessionName",name);
+        await click("开启");
+        await page.waitForFunction(()=>!!document.querySelector(".hostOverview024") && !hosts[0].busy);
+        const expected = "/tmp/xdg/herdr/" + (name ? "sessions/"+name+"/" : "") + "herdr.sock";
+        assert.deepEqual(await page.evaluate(()=>[hosts[0].sock,hosts[0].socket,hosts[0].herdr]),
+          [expected,expected,"/tmp/xdg/herdr/plugins/config/heeler/launcher"]);
+        await row.click();
+      }
       await click("返回");
       await row.click();
       await click("删除主机");
@@ -113,7 +136,7 @@ fs.mkdirSync(out,{recursive:true});
       await click("删除");
       await page.waitForFunction(()=>hosts.length===0 && !!document.querySelector(".hostOverview024"));
       assert.deepEqual(errors,[]);
-      console.log("PASS",width,height,"list, details, SSH, switches, edit, name validation, plugin, Helper, delete");
+      console.log("PASS",width,height,"list, details, SSH, switches, edit, name validation, relocated v2 session, disabled TUI, plugin, Helper, delete");
       await page.close();
     }
   } finally { await browser.close(); }

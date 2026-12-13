@@ -41,6 +41,12 @@
   font-size: 14px;
   padding: 8px;
 }
+/* Keep the prompt legible over the conversation and the compact header. */
+.sLight .detail #blocked .answer {
+  color: #804700;
+  background: #fff1d9;
+  border-color: #dca357;
+}
 @font-face {
   font-family: "JetBrains Mono";
   src: url("JetBrainsMono-Regular.ttf");

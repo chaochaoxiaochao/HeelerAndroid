@@ -56,11 +56,17 @@ if (out) fs.mkdirSync(out, { recursive: true });
       ["系统", "默认", "Vesper", "JetBrains Mono", "8 pt", "系统", "15 pt"]);
     assert.equal(await p.locator(".sSample").evaluate((el) => getComputedStyle(el).fontSize), "15px");
     await shot("01-dark");
+    const folded = p.getByRole("switch", {name:"折叠已结束的轮次"});
+    assert.equal(await folded.getAttribute("aria-checked"),"true");
+    await folded.evaluate(el=>el.scrollIntoView({block:"center"}));
+    await folded.tap();
+    assert.equal(await folded.getAttribute("aria-checked"),"false");
     await p.emulateMedia({ colorScheme: "light" });
     await p.waitForFunction(() => themeName() === "Default");
     await shot("02-light");
     await p.reload();
     assert.deepEqual(await state(), ["auto", "Default", "Default", "Vesper", "JetBrains Mono", 8, "system", -2, true]);
+    assert.equal(await p.evaluate(()=>foldFinishedTurns()),false);
     console.log("PASS System mode and independent iOS defaults survive relaunch");
 
     await tap("试用演示");
@@ -100,6 +106,36 @@ if (out) fs.mkdirSync(out, { recursive: true });
     await tap("完成", "#overlay");
     assert.equal(await chatSize(), "15px");
     console.log("PASS live terminal and chat, font changes retain system mode, chat sheet restores 15 pt");
+
+    // Use the production transcript decoder, with a completed prior turn
+    // and an ongoing turn, each containing an intermediate assistant reply.
+    const steps = p.locator("#screen .chatSteps");
+    await p.evaluate(()=>{
+      const data = ["问题一","正在检查","结论一","问题二","正在运行","尚未结束"].map((text,i)=>
+        JSON.stringify({type:"response_item",payload:{type:"message",
+          role:i%3?"assistant":"user",content:[{type:"output_text",text}]}})).join("\n");
+      window.foldRows = transcriptMessages(data,true);
+      const el = $("#screen");
+      el.innerHTML = chatRows(el, foldRows);
+    });
+    assert.equal(await steps.count(),0);
+    await p.evaluate(()=>{
+      localStorage.removeItem("foldFinishedTurns");
+      $("#screen").innerHTML=chatRows($("#screen"),foldRows);
+    });
+    assert.equal(await steps.count(),1);
+    assert.equal(await p.getByText("正在检查",{exact:true}).isVisible(),false);
+    for(const text of ["结论一","正在运行","尚未结束"])
+      assert.ok(await p.getByText(text,{exact:true}).isVisible());
+    await steps.locator("summary").tap();
+    await p.waitForFunction(()=>expandedSteps.has(foldRows[1]));
+    await p.evaluate(()=>$("#screen").innerHTML=chatRows($("#screen"),foldRows,true));
+    assert.equal(await steps.count(),2);
+    assert.ok(await p.getByText("正在检查",{exact:true}).isVisible());
+    assert.equal(await p.getByText("正在运行",{exact:true}).isVisible(),false);
+    assert.ok(await p.getByText("尚未结束",{exact:true}).isVisible());
+    await shot("04-finished-turns");
+    console.log("PASS Completed turn steps fold and reopen, current work and final answers remain visible");
 
     // Synthetic Android callback takes priority over WebView media emulation.
     assert.deepEqual(await p.evaluate(() => {

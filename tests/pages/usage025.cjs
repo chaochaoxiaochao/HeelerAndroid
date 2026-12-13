@@ -124,6 +124,12 @@ fs.mkdirSync(out, { recursive: true });
     }, require("../usage-fixture.cjs").programs);
     await shot("plugin");
     assert.equal(await p.locator(".week button").count(), 30);
+    assert.equal(await p.locator(".calendar .today").count(), 0);
+    assert.match(await p.locator("#content [role=status]").innerText(), /2024-02-29/);
+    await click("今天");
+    assert.match(await p.locator(".usage-summary").innerText(), /2024-02-29/);
+    assert.doesNotMatch(await p.locator(".usage-summary").innerText(), /今天/);
+    await click("30 天");
     await p.evaluate(() => {
       const h = usageHost();
       const mk = (program, amount, usedPercent, expired) => {
@@ -165,7 +171,7 @@ fs.mkdirSync(out, { recursive: true });
     assert.ok(Math.abs(firstY - chartBox.y - 132) < 0.5, "curve on baseline");
     assert.deepEqual(errors, []);
     console.log(
-      "PASS · usage layout, controls, per-day selection, plugin data, stacked totals and expired limits",
+      "PASS · usage layout, controls, per-day selection, historical dates, stacked totals and expired limits",
     );
   } finally {
     await browser.close();

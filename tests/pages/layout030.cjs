@@ -111,6 +111,7 @@ async function check(browser, width, height, deviceScaleFactor) {
     ".sStep": { x:width-126, width:94, height:32 },
     ".sPage .sNote": { height:29.67, size:13 },
     ".sSample": { y:620, height:58.33, size:15, weight:400 },
+    ".sSample + .sRow": { y:678.33, height:52.33 },
   } : {});
   await tap("返回");
   await tap("Agent 列表字段");

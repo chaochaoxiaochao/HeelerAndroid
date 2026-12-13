@@ -59,6 +59,9 @@ const fs = require("node:fs"),
           installed: {
             version: "0.12.0",
             plugin_id: "heeler",
+            name: "heeler",
+            plugin_root: "/test",
+            manifest_path: "/test/herdr-plugin.toml",
             enabled: false,
             source: { kind: "github", owner: "ZingerLittleBee", repo: "Heeler" },
           },
@@ -145,6 +148,11 @@ const fs = require("node:fs"),
       await p.getByText(/plugin_pane_open_failed/).waitFor();
       await shot("04-no-retry");
       assert.deepEqual(await p.evaluate(() => fake.mutations), ["install", "enabled", "pair"]);
+      await p.evaluate(() => { delete fake.installed.enabled; });
+      await click("重新检查");
+      await p.getByText(/无法确认插件状态/).waitFor();
+      assert.equal(await p.getByRole("button", { name: "在电脑上显示配对码", exact: true }).count(), 0);
+      assert.equal(await p.getByText(/0\.13\.0 · 已启用/).count(), 0);
       await p.evaluate(() => {
         fake.installed = null;
         fake.toolchain = "-\nno-npm";
@@ -160,8 +168,10 @@ const fs = require("node:fs"),
       await p.getByRole("button", { name: "安装插件", exact: true }).waitFor();
       await shot("06-node-recovered");
       await p.evaluate(() => {
-        fake.installed = { plugin_id: "heeler", version: "0.13.0", enabled: true, source: { kind: "local" } };
-        fake.legacy = { plugin_id: "herdr-mobile.pairing", version: "0.3.0", enabled: true };
+        fake.installed = { plugin_id: "heeler", name: "heeler", version: "0.13.0", enabled: true,
+          plugin_root: "/test", manifest_path: "/test/herdr-plugin.toml", source: { kind: "local" } };
+        fake.legacy = { plugin_id: "herdr-mobile.pairing", name: "Pairing", version: "0.3.0", enabled: true,
+          plugin_root: "/legacy", manifest_path: "/legacy/herdr-plugin.toml" };
       });
       await click("重新检查");
       await p.getByText(/重复发送通知/).waitFor();

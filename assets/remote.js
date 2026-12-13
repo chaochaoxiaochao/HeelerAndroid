@@ -64,7 +64,7 @@ function pairing(code) {
     port > 65535 ||
     typeof user !== "string" ||
     !user ||
-    /[\s@]/.test(user) ||
+    /[\s\p{Cc}]/u.test(user) ||
     typeof fp !== "string" ||
     !/^SHA256:[A-Za-z0-9+/]{43}$/.test(fp)
   )
@@ -283,6 +283,7 @@ async function inventory(h) {
     }
   } catch (e) {
     h.online = false;
+    if (typeof invalidateUsage === "function") invalidateUsage(h);
     h.warning = e.message;
     h.items = [];
   } finally {
@@ -297,7 +298,7 @@ async function tuiUsage(h, details = false) {
   if (h.backends?.length && !h.backends.includes("Herdr TUI") && typeof helperUsage === "function")
     return helperUsage(h, Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   let list = await rpc(h, "plugin.list");
-  let plugin = list.plugins.find((p) => p.plugin_id === "heeler" && p.enabled !== false);
+  let plugin = list.plugins.find((p) => p.plugin_id === "heeler" && p.enabled === true);
   if (!plugin?.plugin_root) throw Error("需要安装并启用 Heeler 插件");
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   let cmd =

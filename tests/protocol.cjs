@@ -13,6 +13,11 @@ vm.runInContext(fs.readFileSync("assets/remote.js", "utf8"), ctx);
 let n = 0;
 for (let v of [1, 2, 3]) {
   let data = require("./pairing-code-v" + v + ".json");
+  const envelope = JSON.parse(Buffer.from(data.valid[0].code.split(":")[2], "base64url"));
+  const withUser = user => "HERDR-PAIR:" + v + ":" +
+    Buffer.from(JSON.stringify({ ...envelope, user })).toString("base64url");
+  assert.equal(ctx.pairing(withUser("dev@example.org")).user, "dev@example.org");
+  assert.throws(() => ctx.pairing(withUser("dev\0name")));
   for (let t of data.valid) {
     let p = ctx.pairing(t.code);
     assert.equal(p.user, t.payload.username, t.name);

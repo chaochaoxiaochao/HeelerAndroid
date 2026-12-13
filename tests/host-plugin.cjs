@@ -45,6 +45,9 @@ const h = {
 const endpoint = () => vm.runInContext("pluginEndpoint(h)", Object.assign(ctx, { h }));
 const current = {
   plugin_id: "heeler",
+  name: "heeler",
+  enabled: true,
+  manifest_path: "/test/herdr-plugin.toml",
   version: "0.13.0",
   plugin_root: "/test",
   source: { kind: "github", owner: "ZingerLittleBee", repo: "Heeler" },
@@ -120,6 +123,28 @@ const old = { ...current, version: "0.12.0", enabled: false };
     assert.equal((await run({ [core]: program("pending", true) }))[0].program, "pending");
     assert.equal(h.usageRefreshing, true);
     passed("Ready Helper outranks refreshing plugin; only available refreshing reading retained");
+    const failed = { program: "codex", tokenUsage: { state: "error", reason: "worker failed" } };
+    const broken = JSON.stringify({ version: 1, programs: [failed] });
+    const partial = JSON.stringify({ version: 1, programs: [failed, { program: "claude", tokenUsage: { state: "ok" } }] });
+    for (const report of [broken, partial]) {
+      assert.equal((await run({ [tui]: report, [core]: program("complete") }))[0].program, "complete");
+      assert.equal(h.usageSource, core);
+      assert.deepEqual(Array.from(h.usageIncomplete), []);
+    }
+    await assert.rejects(run({ [tui]: broken }), /所有程序的用量读取失败/);
+    assert.equal((await run({ [tui]: partial })).length, 2);
+    assert.deepEqual(Array.from(h.usageIncomplete), ["codex"]);
+    passed("Worker errors fall back to a complete source and flag partial readings without merging");
+    let finish;
+    const stale = ctx.backendUsage(h, () => new Promise(resolve => { finish = resolve; }));
+    h.report = [{program:"previous"}];
+    ctx.invalidateUsage(h);
+    finish({ programs: [{program:"old"}] });
+    await assert.rejects(stale, /已改变/);
+    assert.equal(h.report, null);
+    assert.equal(h.usageSource, "");
+    assert.deepEqual(Array.from(h.usageIncomplete), []);
+    passed("Reconnect invalidates cached usage and outstanding reads for the same endpoint");
     assert.equal(
       (
         await run({
@@ -180,6 +205,27 @@ const old = { ...current, version: "0.12.0", enabled: false };
     };
     bridge = command;
     const update = ctx.pluginActions(await ctx.inspectPlugin(h))[0];
+    for (const enabled of [undefined, null, "true"]) {
+      installed = [{ ...current, enabled }];
+      const state = await ctx.inspectPlugin(h);
+      assert.match(state.error, /无法确认/);
+      assert.deepEqual(actions(state), []);
+      assert.throws(() => ctx.verifyPluginChange(update, { found: old }, { found: installed[0] }), /未确认/);
+    }
+    installed = [old];
+    bridge = (op, b) => {
+      if (b.method === "plugin.enable") {
+        installed = [{ ...current, enabled: undefined }];
+        return {};
+      }
+      return command(op, b);
+    };
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /无法确认/);
+    assert.deepEqual(mutations, ["install"]);
+    passed("Missing or invalid enabled flag cannot confirm an update, show pairing or offer further actions");
+    mutations = [];
+    installed = [old];
+    bridge = command;
     h.report = ["stale"];
     const job = ctx.runPluginAction(h, endpoint(), update);
     await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /正在执行/);
@@ -270,7 +316,8 @@ const old = { ...current, version: "0.12.0", enabled: false };
     assert.match(await ctx.runPluginAction(h, endpoint(), update), /已重新检查/);
     assert.deepEqual(mutations, ["install", "install", "enable"]);
     passed("Lost reply reconciled by registry read without a duplicate enable");
-    const legacy = { plugin_id: "herdr-mobile.pairing", version: "0.3.0", enabled: true };
+    const legacy = { plugin_id: "herdr-mobile.pairing", name: "Pairing", version: "0.3.0", enabled: true,
+      plugin_root: "/legacy", manifest_path: "/legacy/herdr-plugin.toml" };
     assert.deepEqual(actions({ found: old, legacy }), []);
     assert.deepEqual(actions({ found: current, legacy }), ["移除旧版插件", "在电脑上显示配对码"]);
     installed = [current, legacy];

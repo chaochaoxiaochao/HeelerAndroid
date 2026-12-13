@@ -43,6 +43,34 @@ function luminance(rgb) {
       await document.fonts.ready;
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
     });
+    // Read a clear patch of rendered background, including translucent layers.
+    async function checkContrast(name, png, selector) {
+      const colors = await p.evaluate(async ({ base64, selector }) => {
+        const image = new Image();
+        image.src = "data:image/png;base64," + base64;
+        await image.decode();
+        const ctx = document.createElement("canvas").getContext("2d");
+        const el = document.querySelector(selector);
+        const rect = el.getBoundingClientRect();
+        const draft = el.matches("#draft");
+        // Stay clear of the short draft, or the prompt's icons and centered label.
+        const x = Math.floor((draft ? rect.right - 24 : rect.left + rect.width / 4) * devicePixelRatio);
+        const y = Math.floor((rect.top + rect.height / 2) * devicePixelRatio);
+        ctx.drawImage(image, x, y, 1, 1, 0, 0, 1, 1);
+        const rgb = (v) => v.match(/\d+/g).slice(0, 3).map(Number);
+        return {
+          paper: [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3),
+          ink: rgb(getComputedStyle(el).color),
+          hint: draft ? rgb(getComputedStyle(el, "::placeholder").color) : null,
+        };
+      }, { base64: png.toString("base64"), selector });
+      for (const part of colors.hint ? ["ink", "hint"] : ["ink"]) {
+        const a = luminance(colors[part]), b = luminance(colors.paper);
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        assert.ok(ratio >= 4.5, name + " " + part + " contrast " + ratio);
+        console.log("PASS", name, part, "contrast", ratio.toFixed(2));
+      }
+    }
     await p.goto("https://heeler.invalid/index.html");
     await tap("试用演示");
     // Fingerprint of all 52 catalog rows checked against the packed Swift values
@@ -69,31 +97,7 @@ function luminance(rgb) {
       await p.fill("#draft", "检查草稿文字 0123");
       await settle();
       assert.deepEqual(await p.evaluate(() => [colorMode(), themeName()]), ["light", palette]);
-      const png = await capture("draft-" + palette);
-      // Sample the actual rendered paper at the unused end of this single line.
-      const colors = await p.evaluate(async (base64) => {
-        const image = new Image();
-        image.src = "data:image/png;base64," + base64;
-        await image.decode();
-        const ctx = document.createElement("canvas").getContext("2d");
-        const el = document.querySelector("#draft");
-        const rect = el.getBoundingClientRect();
-        const x = Math.floor((rect.right - 24) * devicePixelRatio);
-        const y = Math.floor((rect.top + rect.height / 2) * devicePixelRatio);
-        ctx.drawImage(image, x, y, 1, 1, 0, 0, 1, 1);
-        const rgb = (v) => v.match(/\d+/g).slice(0, 3).map(Number);
-        return {
-          paper: [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3),
-          ink: rgb(getComputedStyle(el).color),
-          hint: rgb(getComputedStyle(el, "::placeholder").color),
-        };
-      }, png.toString("base64"));
-      for (const part of ["ink", "hint"]) {
-        const a = luminance(colors[part]), b = luminance(colors.paper);
-        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-        assert.ok(ratio >= 4.5, palette + " " + part + " contrast " + ratio);
-        console.log("PASS", palette, part, "contrast", ratio.toFixed(2));
-      }
+      await checkContrast(palette, await capture("draft-" + palette), "#draft");
       await tap("收起键盘");
       if (palette === "Vesper") await tap("返回");
     }
@@ -138,7 +142,8 @@ function luminance(rgb) {
         }, { commands: text === "/", blocked: !!blocked });
         assert.deepEqual(problems, [], size + " controls " + problems.join(", "));
       }
-      if (out) await capture("commands-" + size);
+      if (blocked) await checkContrast(size, await capture("commands-" + size), "#blocked .answer");
+      else if (out) await capture("commands-" + size);
       await tap("收起建议");
       assert.equal(await p.locator("#commandMenu").isVisible(), false);
       assert.equal(await p.inputValue("#draft"), "/");

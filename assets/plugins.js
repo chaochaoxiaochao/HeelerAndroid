@@ -41,6 +41,14 @@ function setupGuide() {
 // report in discovery order and never sum two views of one host's usage.
 const usageBackends = ["Herdr TUI", "Herdr Core", "Tmux"];
 const usageReads = new WeakMap();
+function invalidateUsage(h) {
+  h.report = null;
+  h.reportReadAt = 0;
+  h.usageSource = "";
+  h.usageRefreshing = false;
+  h.usageIncomplete = [];
+  usageReads.delete(h);
+}
 const pluginOperations = new Set();
 const bundledPluginVersion = "0.13.0";
 const pluginEndpoint = (h) =>
@@ -111,9 +119,16 @@ async function backendUsage(h, tuiReader) {
       if ((data?.version != null && data.version !== 1) || !Array.isArray(data?.programs))
         throw Error("报告格式不支持");
       if (typeof validateUsage === "function") validateUsage(data.programs);
-      const reading = { programs: data.programs, source, refreshing: data.refreshing === true };
-      if (!selected || !reading.refreshing) selected = reading;
-      if (!selected.refreshing) break;
+      // Official workers can return an otherwise valid envelope when reading
+      // one or more transcripts failed. Never count those failures as zero.
+      const failed = data.programs.filter(p => p.tokenUsage?.state === "error").map(p => p.program);
+      if (failed.length && failed.length === data.programs.length)
+        throw Error("所有程序的用量读取失败");
+      const refreshing = data.refreshing === true;
+      const rank = (failed.length ? 0 : 2) + (refreshing ? 0 : 1);
+      if (!selected || rank > selected.rank)
+        selected = { programs: data.programs, source, refreshing, failed, rank };
+      if (rank === 3) break;
     } catch (e) {
       errors.push(source + " · " + String(e.message).slice(0, 180));
     }
@@ -122,6 +137,7 @@ async function backendUsage(h, tuiReader) {
   if (!selected) throw Error(errors.join("；"));
   h.usageSource = selected.source;
   h.usageRefreshing = selected.refreshing;
+  h.usageIncomplete = selected.failed;
   return selected.programs;
 }
 
@@ -182,7 +198,7 @@ async function pluginEntries(h) {
     const p = list[0];
     if (
       list.length > 1 ||
-      (p?.enabled != null && typeof p.enabled !== "boolean") ||
+      (p && typeof p.enabled !== "boolean") ||
       (p?.version != null && typeof p.version !== "string")
     )
       throw Error("无法确认插件状态，请在电脑上检查");
@@ -190,7 +206,7 @@ async function pluginEntries(h) {
   }
   const found = read("heeler"),
     old = read(legacyPluginID);
-  return { found, legacy: old?.enabled === false ? undefined : old, legacyInstalled: !!old };
+  return { found, legacy: old?.enabled === true ? old : undefined, legacyInstalled: !!old };
 }
 function pluginIdentity(p) {
   return (
@@ -206,7 +222,7 @@ function pluginIdentity(p) {
   );
 }
 function pluginState({ found, legacy }) {
-  return JSON.stringify([pluginIdentity(found), found?.enabled !== false, pluginIdentity(legacy)]);
+  return JSON.stringify([pluginIdentity(found), found?.enabled, pluginIdentity(legacy)]);
 }
 
 // The app's target version need not be published yet. Read the same Git branch
@@ -328,7 +344,7 @@ async function readPluginFields(h) {
   check();
   const { found } = await pluginEntries(h);
   check();
-  if (!found || found.enabled === false) throw Error("请先安装并启用 Heeler 插件。");
+  if (found?.enabled !== true) throw Error("请先安装并启用 Heeler 插件。");
   const v = pluginVersion(found.version);
   if (pluginManifestWarning(found) || !v || pluginCompare(v, [0, 4, 0]) < 0)
     throw Error("同步需要 Heeler 插件 0.4.0 以上版本，请检查插件清单。");
@@ -435,14 +451,16 @@ async function inspectPlugin(h) {
     } catch (e) {
       error = e.message || "无法查询 Herdr 插件";
     }
-  } else error = "未检测到运行中的 Herdr TUI";
+  } else error = h.detected?.includes("Herdr TUI")
+    ? "已检测到 Herdr TUI，请在主机详情中打开该服务后重新检查。"
+    : "未检测到运行中的 Herdr TUI";
   return { found, legacy, error, node, npm, helper, helperStates };
 }
 function pluginActions(info) {
   const { error, found, legacy, node, npm } = info;
-  if (error) return [];
+  if (error || (found && typeof found.enabled !== "boolean")) return [];
   const actions = [],
-    active = found && found.enabled !== false;
+    active = found?.enabled === true;
   const install = pluginUpdate(found).install && npm && Number(node?.match(/^v(\d+)\./)?.[1]) >= 20;
   if (install && !legacy)
     actions.push({
@@ -466,7 +484,7 @@ function verifyInstalled(next) {
 }
 function verifyPluginChange(chosen, initial, state) {
   const next = state.found;
-  if (!next || next.enabled === false) throw Error("未确认插件已启用，请重新检查");
+  if (next?.enabled !== true) throw Error("未确认插件已启用，请重新检查");
   if (chosen.install) verifyInstalled(next);
   else if (JSON.stringify(pluginIdentity(next)) !== JSON.stringify(pluginIdentity(initial.found)))
     throw Error("插件已改变，请重新检查");
@@ -532,12 +550,7 @@ async function runPluginAction(h, endpoint, action) {
     verifyPluginChange(chosen, details, await read());
     return chosen.cleanup ? "已移除旧版插件" : "插件已启用";
   } finally {
-    if (changed) {
-      h.report = null;
-      h.usageSource = "";
-      h.usageRefreshing = false;
-      usageReads.delete(h);
-    }
+    if (changed) invalidateUsage(h);
     pluginOperations.delete(id);
   }
 }
@@ -616,7 +629,7 @@ async function pluginSheet(h, newlyEnabled = false) {
   const hint =
     error ||
     (legacy
-      ? found && found.enabled !== false
+      ? found?.enabled === true
         ? "新旧插件同时启用，可能重复发送通知。确认新版正常后可移除旧版。"
         : "旧版 herdr-mobile.pairing 正在运行。请先在电脑上检查并卸载旧版，再安装或启用 Heeler。"
       : update.notice ||
@@ -634,7 +647,7 @@ async function pluginSheet(h, newlyEnabled = false) {
   const version = !pluginManifestWarning(found) && pluginVersion(found?.version);
   const sync =
     !error &&
-    found?.enabled !== false &&
+    found?.enabled === true &&
     version &&
     pluginCompare(version, [0, 4, 0]) >= 0 &&
     !pluginOperations.has(h.id);
@@ -652,7 +665,7 @@ async function pluginSheet(h, newlyEnabled = false) {
             error
               ? "无法查询"
               : found
-                ? (found.version || "未知版本") + " · " + (found.enabled === false ? "已停用" : "已启用")
+                ? (found.version || "未知版本") + " · " + (found.enabled ? "已启用" : "已停用")
                 : "未安装",
           ) +
           (legacy ? row(legacyPluginID, (legacy.version || "未知版本") + " · 已启用") : "") +

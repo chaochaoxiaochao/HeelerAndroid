@@ -2,6 +2,7 @@ package dev.heeler;
 
 import android.app.*;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.os.*;
 import android.view.PixelCopy;
@@ -322,6 +323,10 @@ public final class DeviceChecks extends Instrumentation {
     capture("07-dismiss");
     touch(".caption [aria-label=对话]");
     waitFor("mode==='chat' && document.querySelector('#draft').value==='test123'");
+    if ("1".equals(args.getString("appearance"))) {
+      waitFor("getComputedStyle(document.querySelector('#screen.chat')).backgroundColor==='rgb(16, 16, 16)'"
+        + " && getComputedStyle(document.querySelector('#screen.chat')).color==='rgb(255, 255, 255)'");
+    }
     capture("08-chat");
     touch(".caption [aria-label=实时终端]");
     waitFor("mode==='terminal' && document.querySelector('#draft').value==='test123'");
@@ -366,13 +371,24 @@ public final class DeviceChecks extends Instrumentation {
   }
 
   void verifyAppearance() throws Exception {
-    String dark = "colorMode()==='auto' && !Android.systemLight() && themeName()==='Vesper'";
-    String same = " && terminal===window.appearanceTerm && document.querySelector('#draft')?.value==='test123'";
+    // Check the installed manifest without changing the emulator's font scale.
+    ActivityInfo info = main.getPackageManager().getActivityInfo(main.getComponentName(), 0);
+    if ((info.configChanges & ActivityInfo.CONFIG_FONT_SCALE) == 0)
+      throw new AssertionError("Changing system font scale would recreate the terminal activity");
+    String dark = "colorMode()==='auto' && !Android.systemLight() && themeName()==='Vesper'"
+      + " && terminal.options.theme.background==='#101010' && terminal.options.theme.foreground==='#ffffff'"
+      + " && getComputedStyle(document.querySelector('#screen')).backgroundColor==='rgb(16, 16, 16)'";
+    String light = "colorMode()==='auto' && Android.systemLight() && themeName()==='Default'"
+      + " && terminal.options.theme.background==='#f7f7f7' && terminal.options.theme.foreground==='#000000'"
+      + " && getComputedStyle(document.querySelector('#screen')).backgroundColor==='rgb(247, 247, 247)'";
+    String same = " && terminal===window.appearanceTerm && document.querySelector('#draft')?.value==='test123'"
+      + " && terminal.options.fontFamily.includes('JetBrains Mono') && terminal.options.fontSize===8*4/3"
+      + " && [...document.fonts].some(f=>f.family.includes('JetBrains Mono') && f.status==='loaded')";
     waitFor(dark);
     eval("window.appearanceTerm=terminal;true");
     try {
       nightMode(false);
-      waitFor("Android.systemLight() && themeName()==='Default'" + same);
+      waitFor(light + same);
       capture("09b-light");
     } finally {
       nightMode(true);

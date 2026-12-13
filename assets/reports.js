@@ -2,14 +2,25 @@
 // Keep the displayed host selected across connection loss. Only a new selection
 // may replace its report with another online machine's data.
 const usageHost = () => hosts.find((h) => h.id === usageID) || hosts.find((h) => h.online);
+const usageToday = () => {
+  const now = new Date();
+  return dayString(new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())));
+};
+const usageZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+function usageExpired(h) {
+  const age = Date.now() - h.reportReadAt;
+  return !Number.isFinite(age) || age < 0 || age >= 60000 ||
+    h.reportDay !== usageToday() || h.reportZone !== usageZone();
+}
 function refreshUsage() {
   const el = $("#content"), h = usageHost();
   if (el.usageMachine !== h || el.usageOnline !== !!h?.online) return render();
   // The foreground inventory cycle also checks reports that are still being
   // prepared. Keep the last reading visible and leave a selected day alone.
-  if (!h?.online || !h.usageRefreshing || !h.report || el.usageRequest ||
+  if (!h?.online || !h.report || el.usageRequest ||
       overlay.childElementCount || el.querySelector(".clear-day:not([hidden])")) return;
-  if (Date.now() - h.reportReadAt >= 3000) usage(true).catch(showError);
+  if (usageExpired(h) || (h.usageRefreshing && Date.now() - h.reportReadAt >= 3000))
+    usage(true).catch(showError);
 }
 function chooseUsage() {
   let online = hosts.filter((h) => h.online);
@@ -302,7 +313,8 @@ function usageLimits(programs) {
 }
 function usageCalendar(days, dayInfo, open) {
   const first = days[0],
-    last = days[days.length - 1];
+    last = days[days.length - 1],
+    today = usageToday();
   const start = new Date(first).getUTCDay(),
     end = 6 - new Date(last).getUTCDay();
   let cells = Array.from("日一二三四五六", (week) => "<span>" + week + "</span>").join("");
@@ -318,7 +330,7 @@ function usageCalendar(days, dayInfo, open) {
       if (!info) return adjacent(d, 0, false);
       const level = max > 0 ? Math.ceil((info.value / max) * 4) : 0;
       const text = d === first || d.endsWith("-01") ? dateText(d) : String(+d.slice(-2));
-      return btn(text, () => open(d), "heat heat" + level + (d === last ? " today" : ""), d);
+      return btn(text, () => open(d), "heat heat" + level + (d === today ? " today" : ""), d);
     })
     .join("");
   for (let i = 1; i <= end; i++) cells += adjacent(last, i, true);
@@ -333,7 +345,7 @@ function usageCalendar(days, dayInfo, open) {
     cells +
     '</div><div class="legend">少' +
     [0, 1, 2, 3, 4].map((i) => '<i class="heat' + i + '"></i>').join("") +
-    '多 <i class="today"></i> 今天' +
+    '多' + (days.includes(today) && dayInfo.has(today) ? ' <i class="today"></i> 今天' : '') +
     (start || days.some((d) => !dayInfo.has(d)) ? ' <i class="blank"></i> 无记录' : "") +
     "</div></section>"
   );
@@ -542,8 +554,8 @@ async function usage(poll = false) {
     h.report = null;
     return usage();
   };
-  if (!h.report || poll) {
-    const request = {};
+  if (!h.report || poll || (!demo && usageExpired(h))) {
+    const request = {}, day = usageToday(), zone = usageZone();
     el.usageRequest = request;
     if (!poll) mount(el, empty("chart-column", "正在获取用量…", h.name));
     try {
@@ -551,6 +563,8 @@ async function usage(poll = false) {
       if (el.usageRequest !== request || !h.online || !hosts.includes(h)) return;
       h.report = report;
       h.reportReadAt = Date.now();
+      h.reportDay = day;
+      h.reportZone = zone;
     } catch (e) {
       if (el.isConnected && el.usageRequest === request && h === usageHost()) {
         h.report = null;
@@ -571,10 +585,19 @@ async function usage(poll = false) {
     if (!el.isConnected || h !== usageHost()) return;
   }
   const programs = h.report;
-  if (typeof updateUsageWidget === "function" && el.isConnected && h === usageHost())
+  const latest = programs.flatMap((p) => (p.tokenUsage?.daily || []).map((d) => d.date)).sort().pop();
+  const outdated = latest && latest !== usageToday();
+  const messages = [];
+  if (h.usageRefreshing) messages.push("正在刷新用量，当前数据可能不完整。");
+  if (h.usageIncomplete?.length)
+    messages.push("以下程序读取失败，未计入合计：" + h.usageIncomplete.join("、") + "。");
+  if (outdated) messages.push("报告最后一天为 " + latest + "，请刷新后查看今天的用量。");
+  if (!messages.length && typeof updateUsageWidget === "function" && el.isConnected && h === usageHost())
     updateUsageWidget(h, programs);
   const key = ["today", "last7Days", "last30Days"][usageRange];
-  const title = ["今天", "最近 7 天", "最近 30 天"][usageRange];
+  const title = outdated
+    ? [latest, "截至 " + latest + " 的 7 天", "截至 " + latest + " 的 30 天"][usageRange]
+    : ["今天", "最近 7 天", "最近 30 天"][usageRange];
   const entries = programs.map((p) => p.tokenUsage?.totals?.[key]);
   const controls =
     '<div class="flex usage-switch">' +
@@ -586,7 +609,8 @@ async function usage(poll = false) {
       usageRange = i;
       usage();
     }) +
-    "</div>";
+    "</div>" +
+    (messages.length ? '<p role="status" class="muted">' + esc(messages.join(" ")) + "</p>" : "");
   const limits = usageLimits(programs);
   if (!entries.some(Boolean))
     return mount(
