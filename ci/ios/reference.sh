@@ -86,8 +86,4 @@ xcodebuild test -project SimDriver.xcodeproj -scheme Driver -destination "platfo
   exit 1
 }
 grep -E 'REF |Test Case|TEST SUCCEEDED' "$temp/ui.log" | cut -c 1-370
-test -s "$out/01-agents.png"
-test -s "$out/02-agent.png"
-for page in 03-direct 04-keyboard 05-draft 06-text 07-dismiss 08-chat 09-return 10-terminals 11-usage 12-hosts 13-settings 14-appearance 15-fields; do
-  test -s "$out/$page.png" || { echo "Missing reference $page"; exit 1; }
-done
+python3 "$root/ci/ios/verify.py" "$out"

@@ -80,7 +80,7 @@ final class Reference: XCTestCase {
         else if hide.exists { try shot("04-keyboard") }
         if try visit(element("显示工具键盘","Show tools keyboard"), "16-keypad") {
             try visit(element("快捷短语","Snippets"), "17-snippets")
-            try visit(element("Skills","Skills"), "18-skills")
+            try visit(element("技能","Skills"), "18-skills")
             try visit(element("控制键","Control Keys"), "16b-controls")
             try visit(element("显示 iOS 键盘","Show iOS keyboard"), "04b-system")
         }
