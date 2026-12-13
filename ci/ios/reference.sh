@@ -26,7 +26,27 @@ PY
     host=Packages/HeelerKit/Sources/HeelerTransport/Tmux/TmuxHostSession.swift
     sed -i '' '196s/withLock({$/withLock({ pending in/;197,198s/\$0/pending/g' "$host"
     grep -Fq 'defer { pending = nil }' "$host"
-    git diff -- "$widget" "$host" | tee "$out/sdk-compatibility.diff"
+    # Move only the type-heavy, invisible background refresh into its own
+    # ViewBuilder. Keep the same servers, predicates, timing and tasks.
+    usage=Sources/Heeler/Usage/AgentUsageDashboard.swift
+    python3 - "$usage" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+src = p.read_text()
+i = src.index("        .background {\n            ForEach(entries)")
+j = src.index("        .sheet(item: $daySheet)", i)
+loop = src[i:j].splitlines()[1:-1]
+assert loop[-1].strip() == "}"
+body = "\n".join(line[4:] for line in loop)
+body = body.replace("if server.id == entry.recordID || !entry.isConnected || entry.store.refreshFailure != nil {", """let isActive: Bool = server.id == entry.recordID
+                let hasFailed: Bool = entry.store.refreshFailure != nil
+                if isActive || !entry.isConnected || hasFailed {""")
+src = src[:i] + "        .background { refreshTasks }\n" + src[j:]
+start = src.index("    var body: some View")
+p.write_text(src[:start]+"    @ViewBuilder private var refreshTasks: some View {\n"+body+"\n    }\n\n"+src[start:])
+PY
+    git diff -- "$widget" "$host" "$usage" | tee "$out/sdk-compatibility.diff"
   fi
   make build-ci-app-only > "$temp/build.log" 2>&1 || {
     grep -Ei 'error:|failed to|could not resolve|unable to' "$temp/build.log" | head -n 35 | cut -c 1-450 || true
