@@ -1,11 +1,13 @@
-# Heeler Android 0.2.8 测试版
+# Heeler Android 0.2.9 测试版
 
-[直接下载 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.8.apk) · [下载 ZIP](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.8.zip) · [SHA-256 校验值](SHA256SUMS)
+[直接下载 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.9.apk) · [下载 ZIP](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.9.zip) · [校验值](SHA256SUMS)
 
-支持 Android 9 及以上。两个文件里的安装包完全相同。在 iPhone 上可先保存 ZIP 并转发给安卓手机，再解压安装。
+支持 Android 9 及以上。ZIP 里是同一个 APK。在 iPhone 上可先下载 ZIP 并转发，在安卓手机上解压安装。
 
-此版本沿用之前提供的本地调试签名。GitHub Actions 临时运行器的签名与它不同。遇到签名冲突时请保留旧应用，直接卸载会清除本地密钥和主机配置。
+本页安装包沿用 0.2.8 下载版的调试签名。GitHub Actions 的临时签名可能不同。若出现签名冲突，请先保存旧应用的配置和密钥。
 
-打开「试用演示」中的 Search，点会话栏右侧键盘直接输入，点纸笔起草，点向上箭头发送。演示只在本机回显。
+点「试用演示」进入 Agent。点键盘直接输入，点纸笔切到草稿。支持停止的 Agent 在运行中且草稿为空时显示停止键，有文字时显示发送。演示数据只在本机回显。
 
-[对应源码](https://github.com/chaochaoxiaochao/HeelerAndroid/tree/9a6bd9288f2a5c84d32a208b51723779fb17b3a8) · [自动测试记录](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49002111852)
+[对应源码](https://github.com/chaochaoxiaochao/HeelerAndroid/tree/e22211367d940477909e1c4fe988deb49708a8de) · [Android 回归](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49075772889) · [已知差异](https://github.com/chaochaoxiaochao/HeelerAndroid/blob/main/PARITY.md)
+
+[旧版 0.2.8 安装包](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.8.apk)
