@@ -16,6 +16,14 @@ PY
   export DEVELOPER_DIR="$dev"
   echo "DEVELOPER_DIR=$dev" >> "$GITHUB_ENV"
   { git rev-parse HEAD; xcodebuild -version; xcrun simctl list runtimes; df -h .; } | tee "$out/versions.txt"
+  # Xcode 26 still type-checks the unreachable, iOS 27-only widget view.
+  # Only shim that one property in the disposable upstream checkout.
+  if [[ "$(xcodebuild -version | head -1)" == "Xcode 26."* ]]; then
+    widget=Sources/HeelerWidgets/AgentLiveActivityWidget.swift
+    grep -Fq '@Environment(\.isDynamicIslandLimitedInWidth) private var isLimited' "$widget"
+    sed -i '' '/isDynamicIslandLimitedInWidth) private var isLimited/s/.*/    private let isLimited = false/' "$widget"
+    git diff -- "$widget" | tee "$out/sdk-compatibility.diff"
+  fi
   make build-ci-app-only > "$temp/build.log" 2>&1 || {
     grep -Ei 'error:|failed to|could not resolve|unable to' "$temp/build.log" | head -n 35 | cut -c 1-450 || true
     tail -n 30 "$temp/build.log" | cut -c 1-450
