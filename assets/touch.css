@@ -65,5 +65,10 @@ button.tracking:not(:disabled) { opacity:.56; }
 #historyPreview p {margin:14px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 #historyPreview .me {background:#2c2c2f;padding:10px 14px;border-radius:20px;max-width:93%;margin-left:auto}
 #resumeAction {text-align:center;overflow-wrap:anywhere}
+/* History is also used over a terminal, where the sheet has its own card color. */
+.sLight .sheet.historySheet {--card:#fff;--blue:#005fc7;--muted:#56565e}
+.sLight .historySheet :is(#historyPreview .me,#historyKinds .on) {background:var(--card)}
+#historyList .cell:disabled {opacity:1;color:var(--muted);cursor:default}
+#resumeAction .primary {background:#0065cf}
 #resumeHint {display:flex;align-items:center;padding:6px 16px;background:#ffffff06}
 #resumeHint .grow {flex-direction:column;align-items:start;gap:0;text-align:left}

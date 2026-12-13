@@ -52,9 +52,10 @@ function luminance(rgb) {
         const ctx = document.createElement("canvas").getContext("2d");
         const el = document.querySelector(selector);
         const rect = el.getBoundingClientRect();
-        const draft = el.matches("#draft");
-        // Stay clear of the short draft, or the prompt's icons and centered label.
-        const x = Math.floor((draft ? rect.right - 24 : rect.left + rect.width / 4) * devicePixelRatio);
+        const draft = el.matches("#draft, #historySearch");
+        // Sample to the right of short text, or left of centered labels.
+        const fromRight = draft || el.matches("#historyPreview .me, #resumeAction .primary");
+        const x = Math.floor((fromRight ? rect.right - 24 : rect.left + rect.width / 4) * devicePixelRatio);
         const y = Math.floor((rect.top + rect.height / 2) * devicePixelRatio);
         ctx.drawImage(image, x, y, 1, 1, 0, 0, 1, 1);
         const rgb = (v) => v.match(/\d+/g).slice(0, 3).map(Number);
@@ -90,6 +91,20 @@ function luminance(rgb) {
       await tap("浅色模式");
       await tap(palette);
       await tap("Agent", p.locator("nav"));
+      await tap("新建");
+      await tap("恢复对话");
+      await p.fill("#historySearch", "测试");
+      await settle();
+      const list = await capture("history-list-" + palette);
+      await checkContrast(palette + " history search", list, "#historySearch");
+      await checkContrast(palette + " history filter", list, "#historyKinds .on");
+      await p.locator("#historyList .cell").first().tap();
+      await p.locator("#historyPreview .me").waitFor();
+      await settle();
+      const preview = await capture("history-preview-" + palette);
+      await checkContrast(palette + " history preview", preview, "#historyPreview .me");
+      await checkContrast(palette + " history action", preview, "#resumeAction .primary");
+      await tap("关闭");
       await p.locator("#rows button.row").filter({ hasText: "Inventory" }).first().tap();
       await p.locator(".xterm-screen").waitFor();
       if (!await p.locator("#draft").count()) await tap("显示输入框");

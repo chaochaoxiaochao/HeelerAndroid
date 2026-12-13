@@ -20,6 +20,7 @@
 
 - 两台设备同时确认恢复同一条 Claude Code 或 Codex 记录时，默认 tmux 服务器在创建窗格前检查其他存活窗格的启动参数。只有一个请求能启动。另一台会刷新列表，能确认归属时可点「前往 Agent」。缺少依据时只提示正在运行，不会自动跳转或再次发送。
 - 去重按程序和会话 UUID 区分。改会话名、追加历史或断线丢失回执后仍可防重。原进程退出后可以重新恢复。已验证 tmux 3.4 和 3.5a。各客户端都应升级。不同主机账号、不同 tmux 服务器、在交互式 Shell 中手动启动或在程序内切换的会话不在这项保证范围内。
+- 修复浅色恢复页面的搜索、筛选和消息预览对比度，保持占用原因清晰可读。
 - Android 15 原生 CI 分开执行直输、页面与小组件、完整流程。强停后检查进程更换、WebView 首页加载和设备公钥一致，再单独测试 Activity 销毁重建。任一组失败都会阻止发包。
 
 ### 0.2.13 变更
@@ -185,6 +186,7 @@ node tests/pages/compare024.cjs /path/to/private/14-jpegs ../QA-0.2.9
 
 - 本版新增 `node tests/pages/gestures.cjs`、`node tests/pages/keys023.cjs`、`node tests/pages/chat-actions.cjs` 和 `node tests/pages/resume.cjs`。依赖 Playwright 和 Chromium。触摸录屏脚本 `node tests/pages/click-video.cjs` 另需 ffmpeg。
 - `node tests/functional/resume-race.cjs` 在独立的临时 tmux 服务器上让四个隔离客户端同时确认，检查实际执行次数、改名、UUID 大小写、回执丢失和退出后恢复。使用模拟 CLI，无需账号或网络。
+- `bash tests/functional/resume-ssh/check.sh` 读取刚构建的调试 APK，也可附上安装包路径。四把临时设备密钥通过应用的 Remote.java 连接同一个本机 OpenSSH，两个回合共八次确认，检查仅启动一次模拟 CLI，七个冲突都能显示。
 - `node tests/history.cjs` 需要 Linux、tmux 和 Python。用独立临时目录和模拟 CLI 测试两种历史记录读取及确认启动，无真实账户。
 
 - `node tests/protocol.cjs` 使用 Node 22+，包含上游三版共 57 组配对码，并检查快照、tmux、引号、会话记录和终端探针。
