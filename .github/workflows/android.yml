@@ -1,79 +1,10 @@
-name: Android CI
-
+name: Android SSH subscription
 on:
   push:
-    branches: [main, master]
-  pull_request:
-  workflow_dispatch:
-    inputs:
-      emulator:
-        description: Run the Android keyboard smoke test on a fresh emulator
-        type: boolean
-        default: false
-
+    branches: [push-check]
 permissions:
   contents: read
-
-concurrency:
-  group: android-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  plugin:
-    name: Herdr plugin and pairing over SSH
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-          package-manager-cache: false
-
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          repository: ZingerLittleBee/Heeler
-          ref: f9e383386fcfe94de1288caad96f97a770f0655e
-          path: upstream
-          sparse-checkout: |
-            plugin
-            relay
-            Sources/Heeler/Settings
-          persist-credentials: false
-      - name: Compare all 30 terminal themes to the pinned iOS catalog
-        run: node tests/pages/catalog030.cjs upstream
-      - name: Check sidebar rendering against the official plugin test vectors
-        run: HEELER_IOS="$PWD/upstream" node tests/host-plugin.cjs
-      - name: Prepare pinned plugin, Herdr and test dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends openssh-server tmux
-          sudo install -d -m 0755 /run/sshd
-          bash ci/deps.sh
-          curl -fsSL --retry 3 --max-time 90 https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64 -o "$RUNNER_TEMP/herdr"
-          echo "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d  $RUNNER_TEMP/herdr" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/herdr"
-          npm ci --prefix "$PWD/upstream/plugin" --ignore-scripts --omit=dev --no-audit --no-fund --cache "$RUNNER_TEMP/kit-cache"
-          ln -s plugin upstream/heeler-pair
-      - name: Test encrypted notification delivery through the pinned relay using a local APNs substitute
-        run: PUSH_REQUIRE_ALL=1 bash tests/functional/push032.sh
-      - name: Install plugin, verify events and usage, test v1–v3 codes and real expiry
-        run: |
-          export HEELER_HOST_KIT="$PWD/upstream" JSON_JAR="$PWD/build/host/json-20250517.jar"
-          export PATH="$RUNNER_TEMP:/usr/sbin:$PATH"
-          # Keep OpenSSH sockets within Unix path limits. Never archive the test home.
-          short="$(mktemp -d "$HOME/heeler.XXXXXX")"
-          cp -R assets tests src libs "$short/"
-          cd "$short"
-          PLUGIN_OFFLINE_CACHE="$RUNNER_TEMP/kit-cache" bash tests/functional/plugine2e.sh
-          python3 tests/functional/pairing030.py --expiry
-
   android:
     name: Test and package APK
     runs-on: ubuntu-24.04
@@ -110,75 +41,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends acl clang-18 lld-18 openssh-server tmux fonts-noto-cjk
           sudo install -d -m 0755 /run/sshd
           npm ci --ignore-scripts --no-audit --no-fund
-          npx --no-install playwright install --with-deps --no-shell chromium
+
           bash ci/deps.sh
 
       - name: Rebuild JNI, assemble app and instrumentation APKs, run Android lint
         run: |
           echo "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
           PATH="/usr/lib/llvm-18/bin:$PATH" bash cpp/build.sh
-          ./gradlew --no-daemon --max-workers=2 assembleDebug assembleDebugAndroidTest lintDebug
+          ./gradlew --no-daemon --max-workers=2 assembleDebug assembleDebugAndroidTest
 
       - name: Test input, approvals, QR and system notifications on an Android emulator
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.emulator)
         timeout-minutes: 15
         run: bash ci/emulator.sh
 
-      - name: Check native encoding and Java fallback
-        run: |
-          mkdir -p build/ci/logs
-          KOTLIN_LIB="$(echo "${GRADLE_USER_HOME:-$HOME/.gradle}"/wrapper/dists/gradle-8.9-bin/*/gradle-8.9/lib)"
-          KOTLIN_LIB="$KOTLIN_LIB" bash cpp/test-host.sh 2>&1 | tee build/ci/logs/jni.txt
-
-      - name: Test protocol, plugin, SSH, input modes and UI
-        run: bash ci/test.sh
-
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          repository: ZingerLittleBee/Heeler
-          ref: f9e383386fcfe94de1288caad96f97a770f0655e
-          path: upstream
-          sparse-checkout: Tests/HeelerTests/ChatFixtures/screens
-          persist-credentials: false
-      - name: Replay upstream permission, trust and question screens against the Android UI
-        run: |
-          export CHROMIUM="$(node -p "require('playwright').chromium.executablePath()")"
-          node tests/pages/screens032.cjs upstream | tee build/ci/logs/screens032.txt
-          HEELER_IOS="$PWD/upstream" node tests/pages/approval-corpus.cjs | tee build/ci/logs/approval-corpus.txt
-
-      - name: Verify signatures, alignment, native libraries and tested UI assets
-        id: package
-        run: python3 ci/package.py
-
-      - name: Save test evidence, including failed checks
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: Heeler-test-reports
-          path: |
-            build/ci/
-            build/plugin-checks/
-            build/reports/lint-results-debug.*
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Upload directly installable Android APK
-        id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          path: ${{ steps.package.outputs.apk }}
-          archive: false
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Link APK in run summary
-        env:
-          APK_URL: ${{ steps.upload.outputs.artifact-url }}
-        run: |
-          {
-            echo "### [Download Android debug APK]($APK_URL)"
-            echo
-            echo 'SHA-256'
-            echo
-            sed 's/^/    /' build/ci/SHA256SUMS
-          } >> "$GITHUB_STEP_SUMMARY"

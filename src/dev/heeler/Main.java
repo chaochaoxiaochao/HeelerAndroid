@@ -156,6 +156,7 @@ public class Main extends Activity {
     getSystemService(NotificationManager.class).createNotificationChannel(
       new NotificationChannel("agents", "Agents", NotificationManager.IMPORTANCE_DEFAULT)
     );
+    PushService.resumeEnabled(this);
     web.addJavascriptInterface(new Bridge(), "Android");
     web.loadUrl(ROOT + "index.html");
   }
@@ -173,6 +174,10 @@ public class Main extends Activity {
   }
 
   byte[] read(String id) throws Exception {
+    return readStored(prefs, key, id);
+  }
+
+  static byte[] readStored(SharedPreferences prefs, SecretKey key, String id) throws Exception {
     String[] v = prefs.getString(id, "").split("\\.");
     Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
     c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, Base64.getDecoder().decode(v[0])));
@@ -267,7 +272,10 @@ public class Main extends Activity {
       Remote previous;
       synchronized (hostTickets) {
         requireCurrent(id, ticket);
-        if (editing) save("h" + id, h.toString().getBytes(UTF_8));
+        if (editing) {
+          if (prefs.contains("h" + id)) PushService.invalidate(this, id, true);
+          save("h" + id, h.toString().getBytes(UTF_8));
+        }
         previous = connections.put(id, r);
       }
       if (previous != null) previous.session.disconnect();
@@ -296,11 +304,19 @@ public class Main extends Activity {
         return new JSONObject().put("hosts", a).put("pub", device.line());
       case "connect":
         return connect(p, ticket);
+      case "pushSubscribe":
+        return PushService.subscribe(this, id);
+      case "pushUnsubscribe":
+        return PushService.unsubscribe(this, id);
+      case "pushPause":
+        PushService.invalidate(this, id, false);
+        return true;
       case "delete":
       case "disconnect":
         Remote previous;
         synchronized (hostTickets) {
           requireCurrent(id, ticket);
+          PushService.invalidate(this, id, "delete".equals(op));
           if (
             "delete".equals(op) &&
             !prefs
@@ -420,6 +436,8 @@ public class Main extends Activity {
         }
         return true;
       case "notify":
+        if ("herdr".equals(p.optString("backend")) &&
+            PushService.covers(this, p.optString("host"))) return false;
         getSystemService(NotificationManager.class).notify(
           id.hashCode(),
           new Notification.Builder(this, "agents")
@@ -498,6 +516,11 @@ public class Main extends Activity {
   }
 
   public final class Bridge {
+
+    @JavascriptInterface
+    public String pushState(String id) {
+      return PushService.state(Main.this, id);
+    }
 
     @JavascriptInterface
     public boolean notificationsAllowed(boolean summary) {

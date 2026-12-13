@@ -669,6 +669,12 @@ public final class DeviceChecks extends Instrumentation {
       }
       launch();
       pass("WebView ready");
+      if (args != null && args.containsKey("pushPort")) {
+        testingNotifications = true;
+        PushChecks.run(this, args);
+        status = Activity.RESULT_OK;
+        return;
+      }
       eval("localStorage.removeItem('demo.agent.surface');localStorage.removeItem('demo.agent.inputMode')");
       if (args != null && "1".equals(args.getString("direct"))) {
         directChecks();

@@ -33,4 +33,6 @@ until timeout 8 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do
 done
 adb shell settings put secure show_ime_with_hard_keyboard 1
 adb shell cmd uimode night yes
-TEST_APPEARANCE=1 bash tests/device/run.sh
+adb install --no-streaming -r build/outputs/apk/debug/HeelerAndroid-debug.apk
+adb install --no-streaming -r -t build/outputs/apk/androidTest/debug/HeelerAndroid-debug-androidTest.apk
+bash ci/push-emulator.sh

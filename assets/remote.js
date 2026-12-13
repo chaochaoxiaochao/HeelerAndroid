@@ -124,6 +124,7 @@ function fromSnapshot(host, s) {
       },
       name: v.name || v.label || v.title || v.terminal_title || v.agent || "shell",
       kind: v.agent || "",
+      turn: v.turn ?? v.agent_turn,
       cwd: v.foreground_cwd || v.cwd || host.home,
       status: v.agent_status || "idle",
     };
@@ -204,7 +205,7 @@ function fromTmux(host, raw) {
       status = meta.state || "";
       kind = meta.app || kind;
       let agent =
-        /^(claude|codex|gemini|aider|opencode|pi|droid|amp|agy|kiro-cli|grok)$/i.test(kind) || !!status;
+        /^(claude|codex|gemini|aider|opencode|pi|droid|devin|omp|amp|agy|kiro-cli|grok)$/i.test(kind) || !!status;
       // Shells intentionally change jobs. Only bind an Agent to its job.
       const foreground = agent ? groups.get(pid) : undefined;
       return {
@@ -291,7 +292,7 @@ async function inventory(h) {
           p.branch = old.branch;
         }
         if (p.agent && old.status !== p.status && ["blocked", "done", "error"].includes(p.status) && localStorage.notify === "1")
-          call("notify", { id: p.key, text: p.name + " · " + agentStatusTitle(p.status) }).catch(showError);
+          call("notify", { id: p.key, backend: p.backend, host: h.id, text: p.name + " · " + agentStatusTitle(p.status) }).catch(showError);
       }
     }
     h.items = items;
@@ -396,13 +397,59 @@ function tmuxGuard(p, forInput = false, approvalStatus) {
     " >&2; exit 1; }\n"
   );
 }
-function tmuxAction(p, action, args = [], approvalStatus) {
+function tmuxAction(p, action, args = [], approvalStatus, approvalScreen, stillActive) {
   if (!["send-keys", "rename-window", "kill-pane", "capture-pane"].includes(action)) throw Error(tmuxChanged);
   const input = action === "send-keys";
   const target = quote(tmuxTarget(p));
   const command =
     "tmux -N " + action + " -t " + target + " " + args.map((a) => quote(a.replace(/;$/, "\\;"))).join(" ");
-  return exec(p.host, "/bin/sh -c " + quote(tmuxGuard(p, input, approvalStatus) + command));
+  const guard = tmuxGuard(p, input, approvalStatus);
+  if (approvalScreen === undefined) return exec(p.host, "/bin/sh -c " + quote(guard + command));
+  if (!input || !approvalStatus || typeof approvalScreen !== "string" || !approvalScreen ||
+      approvalScreen.includes("\0")) throw Error(tmuxChanged);
+  // Comparing only @heeler-status misses focus changes during an approval.
+  // Hash on both sides. No terminal content is embedded in the shell command.
+  const rows = approvalScreen.replace(/\n+$/, "").split("\n");
+  // OMP redraws only the elapsed-time spinner below its closed dialog.
+  // Exclude that exact row number, keeping every option and its ANSI style.
+  const spinner = p.kind === "omp" && rows.length > 4 ? rows.length - 1 : 0;
+  if (spinner) rows.splice(spinner - 1, 1);
+  let normalize = spinner ? spinner + "d" : "";
+  if (spinner) {
+    // The OMP logo and Working label cycle colors. Preserve every text
+    // byte, and leave all styles in the actual permission box untouched.
+    const first = rows.findIndex(r => r.includes("Allow tool: "));
+    if (first > 0) {
+      for (let i = 0; i < first; i++) rows[i] = rows[i].replace(/\x1b\[[0-9;]*m/g, "");
+      normalize += ";1," + first + "s/\x1b\\[[0-9;]*m//g";
+    }
+  }
+  if (p.kind === "opencode") {
+    const header = rows.findIndex(r => r.includes("Permission required"));
+    const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+    const line = rows.findIndex((r, i) => i < header &&
+      /^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Read /.test(r.replace(/\x1b\[[0-9;]*m/g, "")) &&
+      r.match(/[⠁-⣿]/gu)?.length === 1);
+    if (line >= 0) {
+      // Replace only the loader glyph above the permission panel. This
+      // preserves both paths, the scoped options and their exact highlights.
+      rows[line] = rows[line].replace(/[⠁-⣿]/u, "⠋");
+      normalize = Array.from(frames, f => (line + 1) + "s/" + f + "/⠋/").join(";");
+    }
+  }
+  const bytes = new TextEncoder().encode(rows.join("\n"));
+  return crypto.subtle.digest("SHA-256", bytes).then(hash => {
+    const expected = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+    const check = [
+      "screen=$(tmux -N capture-pane -t " + target + " -p -e) || exit 1",
+      normalize ? "screen=$(printf '%s\\n' \"$screen\" | sed " + quote(normalize) + ") || exit 1" : "",
+      "if command -v sha256sum >/dev/null; then digest=$(printf '%s' \"$screen\" | sha256sum); " +
+        "else digest=$(printf '%s' \"$screen\" | shasum -a 256); fi",
+      "[ \"${digest%% *}\" = " + quote(expected) + " ] || { echo '审批内容或焦点已改变' >&2; exit 1; }",
+    ].join("\n");
+    if (stillActive && !stillActive()) throw Error(tmuxChanged);
+    return exec(p.host, "/bin/sh -c " + quote(check + "\n" + guard + command));
+  });
 }
 function forgetTmux(id) {
   tmuxPorts.delete(id);
@@ -630,6 +677,18 @@ async function createPane(h, backend, cwd, kind, name, workspace, withIdentity =
     );
     return withIdentity ? created : created.id;
   }
+}
+// Match HeelerKit's visible ANSI snapshot. A historical menu or flattened
+// highlight must never be mistaken for the current selection.
+async function readApprovalOutput(p) {
+  if (p.backend === "tmux") return tmuxAction(p, "capture-pane", ["-p", "-e"]);
+  if (p.backend === "core") return coreRead(p, 0);
+  if (p.backend !== "herdr") throw Error("该会话不支持审批");
+  const params = { source: "visible", format: "ansi", strip_ansi: false };
+  const result = await rpc(p.host, "agent.read", { ...params, target:p.id }).catch(() =>
+    rpc(p.host, "pane.read", { ...params, pane_id:p.id }));
+  if (typeof result?.read?.text !== "string") throw Error("无法核对当前审批内容");
+  return result.read.text;
 }
 async function readOutput(p) {
   if (p.backend === "core") return coreRead(p);
