@@ -1,0 +1,39 @@
+name: HeelerKit approval, notification and pairing tests
+on:
+  push:
+    branches: [ios-check]
+    paths: ['.github/workflows/ios-cards.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ZingerLittleBee/Heeler
+          ref: f9e383386fcfe94de1288caad96f97a770f0655e
+          persist-credentials: false
+      - name: Run upstream Swift tests on the original screen fixtures
+        working-directory: Packages/HeelerKit
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="$(python3 -c 'import glob,re; print(max(glob.glob("/Applications/Xcode_[0-9]*.app"),key=lambda s:tuple(map(int,re.findall(r"\d+",s)))))')/Contents/Developer"
+          swift --version
+          # Keep the actual Swift source files and fixtures intact. Omit unrelated
+          # SSH, domain and transport targets from this isolated SwiftPM run.
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path("Package.swift")
+          s = p.read_text()
+          keep = ["HeelerExtensionCore", "HeelerCore", "HeelerChatCore", "HeelerCoreTestSupport",
+                  "HeelerChatCoreTestSupport", "HeelerCoreTests", "HeelerChatCoreTests"]
+          targets = re.findall(r'^        \.(?:target|testTarget)\(\n.*?^        \),',s,re.M|re.S)
+          selected = [t for t in targets if re.search(r'name: "([^"]+)"',t)[1] in keep]
+          assert len(selected) == len(keep)
+          p.write_text(s[:s.index("    products:")]+"    targets: [\n"+"\n".join(selected)+"\n    ]\n)\n")
+          PY
+          swift test --filter 'Dialog|Notification|PairingCode' 2>&1 | tee "$RUNNER_TEMP/reference.log"
+          grep -E 'Test run with [1-9][0-9]* tests .*passed' "$RUNNER_TEMP/reference.log"
