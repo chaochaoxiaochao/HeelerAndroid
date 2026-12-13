@@ -14,11 +14,14 @@ class CameraFeed {
       "\",\"fp\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}";
     String code = "HERDR-PAIR:3:" + Base64.getUrlEncoder().withoutPadding()
         .encodeToString(json.getBytes(StandardCharsets.UTF_8));
-    var qr = new QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, 640, 640);
-    // The Pixel AVD rotates a portrait source to the 1280x720 sensor frame.
-    BufferedImage img = new BufferedImage(720,1280,BufferedImage.TYPE_INT_RGB);
-    for (int y=0; y<1280; y++) for (int x=0; x<720; x++) {
-      boolean dark = x>=40 && x<680 && y>=320 && y<960 && qr.get(x-40,y-320);
+    // With the Pixel 6 AVD the 1280x720 camera samples a rotated 540x960
+    // strip at the edge of the 1280x960 source. Center the same QR at each
+    // possible edge for either sensor orientation. Only one appears in frame.
+    var qr = new QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, 456, 456);
+    BufferedImage img = new BufferedImage(1280,960,BufferedImage.TYPE_INT_RGB);
+    for (int y=0; y<960; y++) for (int x=0; x<1280; x++) {
+      int dx = x - (x<640 ? 42 : 782), dy = y - 252;
+      boolean dark = dx>=0 && dx<456 && dy>=0 && dy<456 && qr.get(dx,dy);
       img.setRGB(x,y,dark ? 0x000000 : 0xffffff);
     }
     if (!ImageIO.write(img,"png",new File(args[0]))) throw new IllegalStateException("No PNG codec");
