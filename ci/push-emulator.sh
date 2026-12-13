@@ -7,7 +7,7 @@ d=$(mktemp -d "$HOME/hpush.XXXXXX")
 port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 cleanup() {
   adb reverse --remove "tcp:$port" >/dev/null 2>&1 || :
-  for pid in "${omppid:-}" "${clipid:-}" "${keypid:-}" "${sshpid:-}" "${herdrpid:-}"; do
+  for pid in "${ptypid:-}" "${omppid:-}" "${clipid:-}" "${keypid:-}" "${sshpid:-}" "${herdrpid:-}"; do
     if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi
   done
   if [[ -d "$d/mobile" ]]; then TMUX_TMPDIR="$d/mobile" tmux -N kill-server 2>/dev/null || :; fi
@@ -60,6 +60,8 @@ done
 [[ -d "$d/mobile" ]]
 PATH="$d/omp/runtime/bin:$PATH" OMP_CLI="$d/omp/package/dist/cli.js" HEELER_IOS="$PWD/fixture-helper" node tests/functional/omp.cjs --android-ci "$d" &
 omppid=$!
+HEELER_IOS="$PWD/fixture-helper" node tests/functional/droid-devin-pty.cjs --android-ci "$d" &
+ptypid=$!
 (
   for i in {1..180}; do
     if adb exec-out run-as dev.heeler cat files/push.pub >"$d/pub" 2>/dev/null &&
@@ -79,7 +81,10 @@ grep -Fq 'PASS Remote notification reopened app' "$OUT/push.log"
 grep -Fq 'INSTRUMENTATION_CODE: -1' "$OUT/push.log"
 grep -Fq 'PASS Android and SSH OpenCode write-reject' "$OUT/push.log"
 grep -Fq 'PASS Android and SSH OMP write-deny' "$OUT/push.log"
+grep -Fq 'PASS Android and SSH droid-create-esc checked against PTY recorder only' "$OUT/push.log"
 wait "$clipid"
 clipid=
 wait "$omppid"
 omppid=
+wait "$ptypid"
+ptypid=

@@ -47,6 +47,17 @@ final class PushChecks {
     String cli = omp ? "OMP" : "OpenCode";
     String name = tool + (omp ? (allow ? "-once" : "-deny") : (allow ? "-allow" : "-reject"));
     String target = omp ? (tool.equals("write") ? "result.txt" : "input.txt") : "demo.txt";
+    dispatch(t,r,kind,name,target,allow);
+    t.pass("Android and SSH " + cli + " " + name + " checked against CLI result and filesystem");
+  }
+  private static void replay(DeviceChecks t, Remote r, String fixture, String text) throws Exception {
+    for (boolean allow : new boolean[]{true,false}) {
+      String name=fixture+(allow ? "-enter" : "-esc");
+      dispatch(t,r,fixture.split("-")[0],name,text,allow);
+      t.pass("Android and SSH " + name + " checked against PTY recorder only");
+    }
+  }
+  private static void dispatch(DeviceChecks t, Remote r, String kind, String name, String target, boolean allow) throws Exception {
     String marker = "\"$HOME/mobile/" + name + ".";
     r.exec("touch " + marker + "start\" && until test -f " + marker + "ready\";do sleep .2;done");
     t.eval("window.testOpened=false;(async()=>{const h=hosts[0];"
@@ -57,14 +68,12 @@ final class PushChecks {
     t.touch("#blocked .answer");
     t.waitFor("document.querySelectorAll('.approval .cell').length===2 && document.querySelector('.approval').innerText.includes('" + target + "')");
     String selector = ".approval .cell:" + (allow ? "first-child" : "last-child");
-    t.waitFor("document.querySelector('" + selector + "').innerText.includes('" + (allow ? "仅允许这一次" : "拒绝") + "')");
+    t.waitFor("document.querySelector('" + selector + "').innerText.includes('" + (allow ? "仅允许这一次" : kind.equals("devin") ? "取消" : "拒绝") + "')");
     t.touch(selector);
     t.waitFor("!overlay.childElementCount && !approvalWrites.size");
-    // Only the CLI fixture can mark verification complete after checking
-    // the actual tool result, helper status and file bytes.
+    // The host marks the operation verified after checking the tool or PTY result.
     r.exec("until test -f " + marker + "verified\";do sleep .2;done");
     t.eval("leave()");
-    t.pass("Android and SSH " + cli + " " + name + " checked against CLI result and filesystem");
   }
   static void run(DeviceChecks t,Bundle args) throws Exception {
     Main m=t.mainForTest();
@@ -134,6 +143,10 @@ final class PushChecks {
           approve(t,r,kind,tool,false);
         }
       }
+      replay(t,r,"devin-exec","HEELER_SCOPE_9");
+      replay(t,r,"devin-write","DEVIN_BETA");
+      replay(t,r,"droid-execute","command-proof.txt");
+      replay(t,r,"droid-create","ALPHA-DROID");
     } finally {
       PushService.invalidate(m,ID,true);
       m.disconnect(ID);

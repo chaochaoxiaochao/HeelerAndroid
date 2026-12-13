@@ -56,7 +56,11 @@ jobs:
           repository: ZingerLittleBee/Heeler
           ref: f9e383386fcfe94de1288caad96f97a770f0655e
           path: fixture-helper
-          sparse-checkout: plugin/helper
+          sparse-checkout: |
+            plugin/helper
+            integrations/droid
+            Tests/HeelerTests/ChatFixtures/screens/devin
+            Tests/HeelerTests/ChatFixtures/screens/droid
           persist-credentials: false
       - name: Test input, approvals, QR and system notifications on an Android emulator
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.emulator)

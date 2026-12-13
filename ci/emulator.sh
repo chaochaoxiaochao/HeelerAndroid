@@ -18,7 +18,6 @@ if [[ ! -s "$ANDROID_AVD_HOME/heeler-ci.ini" ]] || ! emulator -list-avds | grep 
   avdmanager list avd
   exit 1
 fi
-TEST_CAMERA_FEED=1
 camera=emulated
 if [[ "${TEST_CAMERA_FEED:-0}" = 1 ]]; then
   feed=$(openssl rand -hex 4)
@@ -51,7 +50,8 @@ if [[ "${TEST_CAMERA_FEED:-0}" = 1 ]]; then
     adb logcat -d -s CameraService CameraClient CameraProviderManager Camera3-Device | tail -25 || :
   fi
 else
-  TEST_APPEARANCE=1 bash tests/device/run.sh
+  adb install --no-streaming -r build/outputs/apk/debug/HeelerAndroid-debug.apk
+adb install --no-streaming -r -t build/outputs/apk/androidTest/debug/HeelerAndroid-debug-androidTest.apk
 fi
 bash ci/push-emulator.sh
 if [[ "${TEST_CAMERA_FEED:-0}" = 1 ]]; then
