@@ -46,22 +46,25 @@ for step in {1..100};do
   sleep .1
 done
 [[ -s "$d/pid" && -S "$d/.config/herdr/herdr.sock" ]]
-adb reverse "tcp:$port" "tcp:$port"
-curl -fsSL --retry 3 --max-time 100 'https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.5.1.tgz' -o "$d/open.tgz"
-[[ "$(openssl dgst -sha512 -binary "$d/open.tgz" | openssl base64 -A)" = 'U0NG5ofVscMnoZoDas9NUfZ+6dDc26Tm1yhBBpcR2LioteLzy4dyKjxYVFTFjS0UinqiKLn0iJfbDzG4XUONjg==' ]]
-tar -xzf "$d/open.tgz" -C "$d" package/bin/opencode
-bash ci/omp-fixture/install.sh "$d/omp"
-OPENCODE_BIN="$d/package/bin/opencode" HEELER_IOS="$PWD/fixture-helper" node tests/functional/opencode.cjs --android-ci "$d" &
-clipid=$!
-for step in {1..100};do
-  if [[ -d "$d/mobile" ]];then break;fi
-  sleep .1
-done
-[[ -d "$d/mobile" ]]
-PATH="$d/omp/runtime/bin:$PATH" OMP_CLI="$d/omp/package/dist/cli.js" HEELER_IOS="$PWD/fixture-helper" node tests/functional/omp.cjs --android-ci "$d" &
-omppid=$!
-HEELER_IOS="$PWD/fixture-helper" node tests/functional/droid-devin-pty.cjs --android-ci "$d" &
-ptypid=$!
+idle=${TEST_PUSH_IDLE:-0}
+if [[ $idle != 1 ]]; then
+  adb reverse "tcp:$port" "tcp:$port"
+  curl -fsSL --retry 3 --max-time 100 'https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.5.1.tgz' -o "$d/open.tgz"
+  [[ "$(openssl dgst -sha512 -binary "$d/open.tgz" | openssl base64 -A)" = 'U0NG5ofVscMnoZoDas9NUfZ+6dDc26Tm1yhBBpcR2LioteLzy4dyKjxYVFTFjS0UinqiKLn0iJfbDzG4XUONjg==' ]]
+  tar -xzf "$d/open.tgz" -C "$d" package/bin/opencode
+  bash ci/omp-fixture/install.sh "$d/omp"
+  OPENCODE_BIN="$d/package/bin/opencode" HEELER_IOS="$PWD/fixture-helper" node tests/functional/opencode.cjs --android-ci "$d" &
+  clipid=$!
+  for step in {1..100};do
+    if [[ -d "$d/mobile" ]];then break;fi
+    sleep .1
+  done
+  [[ -d "$d/mobile" ]]
+  PATH="$d/omp/runtime/bin:$PATH" OMP_CLI="$d/omp/package/dist/cli.js" HEELER_IOS="$PWD/fixture-helper" node tests/functional/omp.cjs --android-ci "$d" &
+  omppid=$!
+  HEELER_IOS="$PWD/fixture-helper" node tests/functional/droid-devin-pty.cjs --android-ci "$d" &
+  ptypid=$!
+fi
 (
   for i in {1..180}; do
     if adb exec-out run-as dev.heeler cat files/push.pub >"$d/pub" 2>/dev/null &&
@@ -75,8 +78,14 @@ ptypid=$!
   exit 1
 ) &
 keypid=$!
-adb shell am instrument -w -r -e direct 1 -e pushPort "$port" -e pushUser "$(id -un)" -e pushPin "$fp" \
+adb shell am instrument -w -r -e direct 1 -e prepareIdle "$idle" -e pushPort "$port" -e pushUser "$(id -un)" -e pushPin "$fp" \
   dev.heeler.test/dev.heeler.DeviceChecks | tee "$OUT/push.log"
+if [[ $idle = 1 ]]; then
+  grep -Fq 'INSTRUMENTATION_CODE: -1' "$OUT/push.log"
+  grep -Fq 'PASS Subscription ready for cold start' "$OUT/push.log"
+  bash ci/push-idle.sh "$d" | tee "$OUT/idle.log"
+  exit 0
+fi
 grep -Fq 'PASS Remote notification reopened app' "$OUT/push.log"
 grep -Fq 'INSTRUMENTATION_CODE: -1' "$OUT/push.log"
 grep -Fq 'PASS Android and SSH OpenCode write-reject' "$OUT/push.log"
