@@ -38,6 +38,8 @@ for test in session target; do
 done
 run_case chat node tests/chat/test.cjs
 run_case approval032 node tests/pages/approval032.cjs "$out/approval032"
+run_case approval-pty node tests/functional/approval-pty.cjs
+run_case notification-poll node tests/pages/notification-poll.cjs
 run_case history031 node tests/pages/history031.cjs "$out/history031"
 for test in input fast-commit ime keys023 terminal024 pending gestures resume chat-actions chat025 skills025 reports; do
   run_case "$test" node "tests/pages/$test.cjs"

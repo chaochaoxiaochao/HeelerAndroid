@@ -73,17 +73,52 @@ final class NotificationChecks {
     });
   }
 
-  private static AccessibilityNodeInfo body(UiAutomation ui) {
-    AccessibilityNodeInfo root = ui.getRootInActiveWindow();
-    if (root != null && "com.android.systemui".equals(String.valueOf(root.getPackageName())))
-      for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(TEXT))
-        if (node.isVisibleToUser() && TEXT.equals(String.valueOf(node.getText()))) return node;
+  private static AccessibilityNodeInfo find(AccessibilityNodeInfo node) {
+    if (node == null) return null;
+    CharSequence text = node.getText();
+    if (text != null && text.toString().contains(TEXT) && node.isVisibleToUser()) return node;
+    for (int i=0; i<node.getChildCount(); i++) {
+      AccessibilityNodeInfo match = find(node.getChild(i));
+      if (match != null) return match;
+    }
     return null;
+  }
+
+  private static AccessibilityNodeInfo body(UiAutomation ui) {
+    // The status bar can be an overlay while the launcher is still the active window.
+    for (android.view.accessibility.AccessibilityWindowInfo w : ui.getWindows()) {
+      AccessibilityNodeInfo root = w.getRoot();
+      // RemoteViews children may use the posting app's package name.
+      if (root == null || !"com.android.systemui".equals(String.valueOf(root.getPackageName()))) continue;
+      AccessibilityNodeInfo match = find(root);
+      if (match != null) return match;
+    }
+    return null;
+  }
+
+  private static void expand(UiAutomation ui) throws Exception {
+    try (var stream = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+        ui.executeShellCommand("cmd statusbar expand-notifications"))) {
+      while (stream.read() != -1) { /* drain */ }
+    }
+    SystemClock.sleep(1400);
   }
 
   // Never save the full shade. Verify the test text stayed in place across the screenshot.
   private static void captureAndClick(DeviceChecks t, UiAutomation ui) throws Exception {
-    await("synthetic notification in System UI", () -> body(ui));
+    for (int attempt=0; attempt<3 && body(ui)==null; attempt++) expand(ui);
+    if (body(ui)==null) {
+      // On a clean GitHub AVD, report only anonymous view IDs and visibility.
+      StringBuilder detail = new StringBuilder();
+      for (android.view.accessibility.AccessibilityWindowInfo w : ui.getWindows()) {
+        AccessibilityNodeInfo root = w.getRoot();
+        if (root == null) continue;
+        detail.append(" Window ").append(w.getType()).append(" ").append(root.getPackageName());
+        for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText("Heeler"))
+          detail.append(" Heeler row ").append(node.getViewIdResourceName()).append(" ").append(node.isVisibleToUser());
+      }
+      throw new AssertionError("Missing synthetic notification in expanded System UI windows" + detail);
+    }
     SystemClock.sleep(1000);
     Rect before = new Rect(), after = new Rect();
     await("visible test text", () -> body(ui)).getBoundsInScreen(before);
@@ -102,10 +137,17 @@ final class NotificationChecks {
       } finally { crop.recycle(); }
     } finally { screen.recycle(); }
     t.pass("33-notification");
-    // System UI sends the real contentIntent, including Android 15 launch restrictions and auto-cancel.
-    while (node != null && !node.isClickable()) node = node.getParent();
-    if (node == null || !node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-      throw new AssertionError("Could not click the test notification");
+    // Tap the actual position, even when the child label has no clickable ancestor.
+    long start = SystemClock.uptimeMillis();
+    for (int action : new int[]{android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP}) {
+      android.view.MotionEvent event = android.view.MotionEvent.obtain(start, SystemClock.uptimeMillis(),
+        action, before.centerX(), before.centerY(), 0);
+      event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+      try {
+        if (!ui.injectInputEvent(event, true)) throw new AssertionError("Could not tap notification");
+      } finally { event.recycle(); }
+      SystemClock.sleep(70);
+    }
   }
 
   static void run(DeviceChecks t) throws Exception {
@@ -116,6 +158,8 @@ final class NotificationChecks {
         || manager.areNotificationsEnabled() || active(manager) != null
         || !"true".equals(t.eval("!demo && !hosts.length && !!document.querySelector('.welcome') && localStorage.notify == null")))
       throw new AssertionError("Requires a fresh Android 15 CI AVD");
+    AccessibilityServiceInfo service = ui.getServiceInfo();
+    int originalFlags = service.flags;
     boolean shade = false;
     try {
       t.eval("notificationSettings()");
@@ -142,8 +186,13 @@ final class NotificationChecks {
       if (!ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)) throw new AssertionError("Home failed");
       waitWindow(t, false);
       if (active(manager) == null) throw new AssertionError("Notification disappeared after Home");
-      shade = ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS);
-      if (!shade) throw new AssertionError("Could not expand notification shade");
+      service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS |
+        AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+      ui.setServiceInfo(service);
+      // Wait for the Home transition before asking SystemUI to show the shade.
+      SystemClock.sleep(1800);
+      shade = true;
+      expand(ui);
       captureAndClick(t, ui);
       waitWindow(t, true);
       shade = false;
@@ -152,6 +201,8 @@ final class NotificationChecks {
       t.named("运行时状态通知");
       t.waitFor("localStorage.notify === '0' && " + SWITCH + " === 'false'");
     } finally {
+      service.flags = originalFlags;
+      ui.setServiceInfo(service);
       manager.cancel(ID.hashCode());
       if (shade) {
         ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);

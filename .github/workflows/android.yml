@@ -144,6 +144,7 @@ jobs:
         run: |
           export CHROMIUM="$(node -p "require('playwright').chromium.executablePath()")"
           node tests/pages/screens032.cjs upstream | tee build/ci/logs/screens032.txt
+          HEELER_IOS="$PWD/upstream" node tests/pages/approval-corpus.cjs | tee build/ci/logs/approval-corpus.txt
 
       - name: Verify signatures, alignment, native libraries and tested UI assets
         id: package
