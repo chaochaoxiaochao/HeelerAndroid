@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from zipfile import ZipFile
 
+from evidence import verify_ci, verify_pages
+
 
 def require(ok, message):
     if not ok:
@@ -32,10 +34,13 @@ for bundle in (apk, test_apk):
     subprocess.run([tools / "apksigner", "verify", "--verbose", bundle], check=True)
 subprocess.run([tools / "zipalign", "-c", "-P", "16", "4", apk], check=True)
 
-report = json.loads(Path("build/ci/pages/results.json").read_text())
-require(not report["errors"] and report["checks"] and report["pages"], "No valid UI report")
+if os.environ.get("GITHUB_ACTIONS") == "true":
+    verify_ci(Path("build/ci"))
+report = verify_pages(Path("build/ci/pages"))
 with ZipFile(apk) as package:
     require(package.testzip() is None, "Corrupt APK")
+    apk_assets = {n[len("assets/"):] for n in package.namelist() if n.startswith("assets/") and not n.endswith("/")}
+    require(bool(apk_assets) and apk_assets == set(report["assets"]), "UI asset inventory mismatch")
     for name, expected in report["assets"].items():
         require(digest(package.read("assets/" + name)) == expected, f"Untested asset {name}")
     for abi in ("armeabi-v7a", "arm64-v8a", "x86", "x86_64"):

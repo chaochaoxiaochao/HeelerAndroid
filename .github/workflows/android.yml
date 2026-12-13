@@ -4,20 +4,8 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  merge_group:
   workflow_dispatch:
-    inputs:
-      emulator:
-        description: Test keyboard, camera, notifications and SSH approvals on Android 15
-        type: boolean
-        default: false
-      cameraFeed:
-        description: Use a dedicated emulator with a pairing image on its rear camera instead of the demo UI suite
-        type: boolean
-        default: false
-      pushIdle:
-        description: Run the standalone cold start, screen off and Doze checks instead of the other emulator tests
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -27,10 +15,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  guards:
+    name: Exercise CI failure paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checked: ${{ steps.simulate.outputs.checked }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: simulate
+        shell: bash
+        run: |
+          python3 tests/ci/device_gate.py | tee "$RUNNER_TEMP/gate.log"
+          grep -Fx 'PASS Android device gate (51/51 offline cases)' "$RUNNER_TEMP/gate.log"
+          python3 tests/ci/evidence_test.py
+          echo 'checked=yes' >> "$GITHUB_OUTPUT"
+
   plugin:
     name: Herdr plugin and pairing over SSH
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    outputs:
+      checked: ${{ steps.pair.outputs.checked }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -74,6 +85,7 @@ jobs:
       - name: Test the Android event plugin on private Herdr servers
         run: PATH="$RUNNER_TEMP:$PATH" PUSH_TEST_TIMEOUT=1 node tests/functional/push-host.cjs
       - name: Install plugin, verify events and usage, test v1–v3 codes and real expiry
+        id: pair
         run: |
           export HEELER_HOST_KIT="$PWD/upstream" JSON_JAR="$PWD/build/host/json-20250517.jar"
           export PATH="$RUNNER_TEMP:/usr/sbin:$PATH"
@@ -81,13 +93,24 @@ jobs:
           short="$(mktemp -d "$HOME/heeler.XXXXXX")"
           cp -R assets tests src libs "$short/"
           cd "$short"
-          PLUGIN_OFFLINE_CACHE="$RUNNER_TEMP/kit-cache" bash tests/functional/plugine2e.sh
-          python3 tests/functional/pairing030.py --expiry
+          PLUGIN_OFFLINE_CACHE="$RUNNER_TEMP/kit-cache" bash tests/functional/plugine2e.sh | tee "$RUNNER_TEMP/plugin.log"
+          grep -Fx '19 passed' "$RUNNER_TEMP/plugin.log"
+          python3 tests/functional/pairing030.py --expiry | tee "$RUNNER_TEMP/pair.log"
+          grep -F 'PASS CLI expiry removed' "$RUNNER_TEMP/pair.log"
+          for version in 1 2 3; do
+            grep -F "PASS v$version SSH pin mismatch, enrollment, device login, replay refusal and revoke" "$RUNNER_TEMP/pair.log"
+          done
+          echo 'checked=yes' >> "$GITHUB_OUTPUT"
 
   android:
     name: Test and package APK
+    # Do not even stage a phone APK if a prerequisite failed or was skipped.
+    needs: [guards, plugin]
+    if: needs.guards.outputs.checked == 'yes' && needs.plugin.outputs.checked == 'yes'
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
@@ -117,7 +140,7 @@ jobs:
             "$sdk_bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
           fi
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends acl clang-18 lld-18 openssh-server tmux fonts-noto-cjk
+          sudo apt-get install -y --no-install-recommends acl clang-18 lld-18 openssh-server tmux fonts-noto-cjk libevent-dev libncurses-dev bison
           sudo install -d -m 0755 /run/sshd
           npm ci --ignore-scripts --no-audit --no-fund
           npx --no-install playwright install --with-deps --no-shell chromium
@@ -130,7 +153,6 @@ jobs:
           ./gradlew --no-daemon --max-workers=2 assembleDebug assembleDebugAndroidTest lintDebug
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.emulator || inputs.cameraFeed))
         with:
           repository: ZingerLittleBee/Heeler
           ref: f9e383386fcfe94de1288caad96f97a770f0655e
@@ -142,12 +164,19 @@ jobs:
             Tests/HeelerTests/ChatFixtures/screens/droid
           persist-credentials: false
       - name: Test input, pages, cold restart, approvals, QR and notifications on Android 15
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.emulator || inputs.cameraFeed || inputs.pushIdle))
         timeout-minutes: 27
-        env:
-          TEST_CAMERA_FEED: ${{ github.event_name == 'workflow_dispatch' && inputs.cameraFeed && !inputs.pushIdle && '1' || '0' }}
-          TEST_PUSH_IDLE: ${{ github.event_name == 'workflow_dispatch' && inputs.pushIdle && '1' || '0' }}
         run: bash ci/emulator.sh
+
+      - name: Decode a pairing code twice through the virtual rear camera
+        timeout-minutes: 12
+        run: TEST_CAMERA_FEED=1 bash ci/emulator.sh
+
+      - name: Check force-stop, screen-off delivery and Android deep idle
+        timeout-minutes: 15
+        run: TEST_PUSH_IDLE=1 bash ci/emulator.sh
+
+      - name: Check history, concurrent resumes and APK over SSH on tmux 3.4 and 3.5a
+        run: bash ci/resume-matrix.sh
 
       - name: Check native encoding and Java fallback
         run: |
@@ -200,7 +229,7 @@ jobs:
             build/ci/
             build/plugin-checks/
             build/reports/lint-results-debug.*
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
 
       - name: Upload directly installable Android APK
@@ -223,3 +252,22 @@ jobs:
             echo
             sed 's/^/    /' build/ci/SHA256SUMS
           } >> "$GITHUB_STEP_SUMMARY"
+
+  gate:
+    name: Android CI gate
+    if: always()
+    needs: [guards, plugin, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every suite and an uploaded APK
+        shell: bash
+        env:
+          GUARDS: ${{ needs.guards.result }}
+          PLUGIN: ${{ needs.plugin.result }}
+          ANDROID: ${{ needs.android.result }}
+          ARTIFACT: ${{ needs.android.outputs.artifact }}
+        run: |
+          echo "guards=$GUARDS plugin=$PLUGIN android=$ANDROID artifact=$ARTIFACT"
+          [[ "$GUARDS" == success && "$PLUGIN" == success && "$ANDROID" == success ]]
+          [[ "$ARTIFACT" =~ ^[1-9][0-9]*$ ]]

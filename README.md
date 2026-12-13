@@ -129,14 +129,15 @@ UI 从 APK 内加载，远程终端内容不会作为页面执行。Java 通过 
 
 ## GitHub Actions 测试和下载
 
-[Android CI](.github/workflows/android.yml) 在推送到 main 或 master、提交拉取请求以及手动运行时触发。工作流只需要读取仓库内容，使用 GitHub 托管的 Ubuntu 24.04 运行器。没有配置生产签名或发布到商店。
+[Android CI](.github/workflows/android.yml) 在推送到 main 或 master、拉取请求、合并队列及手动运行时执行同一套必测项目。工作流只需要读取仓库内容，使用 GitHub 托管的 Ubuntu 24.04 运行器。没有配置生产签名或发布到商店。
 
 1. 登录 GitHub，在仓库里打开 **Actions → Android CI**，选择一次成功的运行。点摘要中的 **Download Android debug APK**，或在 **Artifacts** 下载以 `.apk` 结尾的文件。APK 保留 14 天。
 2. 下载 **Heeler-test-reports**，解压后打开 `ci/pages/index.html` 查看页面截图。`ci/SHA256SUMS` 是同一次构建的 APK 摘要。测试记录和 Lint 报告保留 7 天，失败时也会尝试上传已有记录。
-3. 推送到 main 或 master 时，工作流还会启动全新的 Android 15 模拟器，安装本次构建并运行三组原生测试。截图和日志按组保存在报告的 `ci/device/direct/`、`ci/device/pages/`、`ci/device/full/` 目录。拉取请求只做 Chromium 页面回归及构建、协议等主机端检查。手动运行时可在 **Run workflow** 勾选模拟器。
-4. [设备端 SSH 检查](tests/device/remote.md)验证后台推送与四种工具的 16 次点击。OpenCode、OMP 运行真实程序并调用回环模型，Devin 和 Droid 使用伪终端回放。勾选 `cameraFeed` 可单独启动虚拟后摄像头输入检查，随后运行 SSH 检查，此模式不跑演示页面。勾选 `pushIdle` 则单独检查强停后重新启动、熄屏和深度休眠下的通知。
+3. 插件与配对、[设备测试脚本的 51 个离线用例](tests/ci/device_gate.py)和[报告完整性测试](tests/ci/evidence_test.py)必须通过，Android 任务才会开始。Herdr 0.9.5 使用本地临时 SSH，验证[插件和用量](tests/functional/plugine2e.md)、[三版配对和真实过期](tests/functional/pairing030.md)。
+4. 用同一对 APK 在三个全新 Android 15 模拟器上分别测试。主流程依次检查直输、页面与小组件、强停后的完整流程，再测试[SSH 通知和 16 次审批操作](tests/device/remote.md)。另两个模拟器分别运行虚拟后摄像头的二次解码和强停、熄屏、深度休眠下的六条通知。证据保存在报告中的 `ci/device/{direct,pages,full}`、`ci/camera` 和 `ci/idle`。虚拟相机测试不覆盖真机对焦和厂商相册。
+5. 在 tmux 3.4 和 3.5a 各运行 5 轮并发恢复，另用 4 把独立密钥经 SSH 检查 APK 中的恢复脚本。打包前[核对测试证据](ci/evidence.py)，包括 5 种视口、200 张截图的 SHA-256、每种视口至少 19 个不同的断言及完整 APK 资源清单。日志或截图缺失会阻止上传 APK。
 
-4. 独立的 Herdr 插件任务固定使用官方 Heeler 源码和 Herdr 0.9.5。查看该任务日志可确认[插件安装、动作、侧栏、事件和用量](tests/functional/plugine2e.md)及[配对、撤销和过期](tests/functional/pairing030.md)。任务只连接临时本机 SSH 服务，不保存登录密钥。
+**合并保护**　工作流最后的 `Android CI gate` 检查每个任务都成功且 APK 已上传。失败、取消、跳过或缺少构建产物时不能得到通过结果。阻止合并还需在仓库设置中启用 GitHub 必需检查。管理员可在 [Settings → Rules → Rulesets](https://github.com/chaochaoxiaochao/HeelerAndroid/settings/rules) 导入[规则文件](ci/github-required-checks.json)，选择 Active 并保存。仅针对 `main`，要求分支跟上主分支并由 GitHub Actions 提交该检查。启用后通过拉取请求提交变更。
 
 **安装提示**　每台临时运行器生成独立的调试签名。手机已有同包名且签名不同的版本时，Android 会拒绝覆盖更新。卸载会丢失本机密钥和配置，先确认能重新配对。仓库不包含签名密钥。
 

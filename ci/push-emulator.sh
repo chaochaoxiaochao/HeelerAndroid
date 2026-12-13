@@ -79,15 +79,15 @@ fi
 ) &
 keypid=$!
 adb shell am instrument -w -r -e direct 1 -e prepareIdle "$idle" -e pushPort "$port" -e pushUser "$(id -un)" -e pushPin "$fp" \
-  dev.heeler.test/dev.heeler.DeviceChecks | tee "$OUT/push.log"
+  dev.heeler.test/dev.heeler.DeviceChecks | tr -d '\r' | tee "$OUT/push.log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$OUT/push.log"
+if grep -Fq 'FAIL ' "$OUT/push.log"; then exit 1; fi
 if [[ $idle = 1 ]]; then
-  grep -Fq 'INSTRUMENTATION_CODE: -1' "$OUT/push.log"
   grep -Fq 'PASS Subscription ready for cold start' "$OUT/push.log"
   bash ci/push-idle.sh "$d" | tee "$OUT/idle.log"
   exit 0
 fi
 grep -Fq 'PASS Remote notification reopened app' "$OUT/push.log"
-grep -Fq 'INSTRUMENTATION_CODE: -1' "$OUT/push.log"
 grep -Fq 'PASS Android and SSH OpenCode write-reject' "$OUT/push.log"
 grep -Fq 'PASS Android and SSH OMP write-deny' "$OUT/push.log"
 grep -Fq 'PASS Android and SSH droid-create-esc checked against PTY recorder only' "$OUT/push.log"
