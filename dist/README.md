@@ -1,12 +1,22 @@
-# Heeler Android 0.2.13 测试版
+# Heeler Android 0.2.14 测试版
 
-**[安卓手机直接下载 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.13.apk)** · **[iPhone 下载 ZIP](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.13.zip)** · [SHA-256 校验值](SHA256SUMS)
+**[安卓手机直接下载 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.14.apk)** · **[iPhone 下载 ZIP](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.14.zip)** · [SHA-256 校验值](SHA256SUMS)
 
 支持 Android 9 及以上，需 Android System WebView 92 或更高版本。ZIP 只包含同一个 APK。在 iPhone 上可将 ZIP 存入「文件」并转发给安卓手机，在安卓手机解压安装。
 
-下载版沿用 0.2.12 的调试签名，可直接升级。GitHub Actions 每次构建的临时签名可能不同。若手机提示签名冲突，请先保存配置和密钥，卸载会清除本机数据。
+下载版沿用 0.2.13 的调试签名，可直接升级。GitHub Actions 每次构建的临时签名可能不同。若手机提示签名冲突，请先保存配置和密钥，卸载会清除本机数据。
 
-## 0.2.13 更新
+## 0.2.14 更新
+
+- **恢复对话**　两台设备同时确认同一条 Claude Code 或 Codex 历史记录时，主机只新建一个存活的恢复窗格。另一台收到提示，核实归属后可点「前往 Agent」。多个匹配或无法确定时不会自动打开。浅色模式下恢复预览、搜索框和筛选项的文字已调清晰。
+- **使用范围**　建议两端都升级。此保护适用于同一主机账号、同一 tmux 服务器和同一程序及会话 UUID。已测 tmux 3.4 和 3.5a。在终端内手动运行、程序内部切换的会话，以及其他后端或其他 tmux 服务器不共享这项保护。
+- **验证**　四个独立 SSH 客户端同时确认，第一轮一个成功、三个冲突，第二轮四个冲突，合计只启动一次。测试使用本机 OpenSSH、真实 tmux 和模拟 Agent 命令。Android 15 模拟器按顺序执行直输、页面与小组件、强停后的完整流程。进程更换后核对设备公钥，另测 Activity 重建。
+
+[对应源码](https://github.com/chaochaoxiaochao/HeelerAndroid/tree/6a396bb29aca397b2c6fc56e44943abdfa37f4d6) · [完整 CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49114307588) · [并发恢复测试](https://github.com/chaochaoxiaochao/HeelerAndroid/blob/6a396bb29aca397b2c6fc56e44943abdfa37f4d6/tests/functional/resume-race.cjs) · [APK 经 SSH 测试](https://github.com/chaochaoxiaochao/HeelerAndroid/tree/6a396bb29aca397b2c6fc56e44943abdfa37f4d6/tests/functional/resume-ssh) · [已知差异](https://github.com/chaochaoxiaochao/HeelerAndroid/blob/6a396bb29aca397b2c6fc56e44943abdfa37f4d6/PARITY.md)
+
+## 0.2.13 历史记录
+
+[旧版 APK](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.13.apk) · [旧版 ZIP](https://raw.githubusercontent.com/chaochaoxiaochao/HeelerAndroid/downloads/dist/Heeler-0.2.13.zip)
 
 - **后台推送**　在「设置 → 通知 → 后台推送」点主机名，选择「开启并订阅」。需已连接的 Herdr TUI 主机，并能通过 SSH 使用 herdr 和 Node.js 20 以上版本。订阅会安装事件插件并保持 SSH 连接，请留意常驻通知、额外耗电和流量。可随时暂停。删除或更换主机前请先在线移除订阅。强行停止后需重新打开应用。tmux 和 Herdr Core 尚无此推送。
 - **工具审批**　在「等待回应」中增加 OMP、OpenCode、Devin 和 Factory Droid 的快捷操作。只在能确认请求、焦点和目标时显示。无法确认时可进入实时终端。Devin 的 Esc 表示取消。
