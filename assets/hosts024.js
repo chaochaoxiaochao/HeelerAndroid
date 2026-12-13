@@ -67,6 +67,8 @@ function setHostService(h, kind, enabled) {
   known.add(kind);
   if (enabled) on.add(kind);
   else on.delete(kind);
+  if (!enabled && kind === "Herdr TUI" && window.Android?.pushState && Android.pushState(h.id) !== "off")
+    call("pushPause", {id:h.id}).catch(showError);
   persistHostServices(h);
   invalidateUsage(h);
   h.items = filterHostServices(h, h.detected || h.backends || [], h.items || []);

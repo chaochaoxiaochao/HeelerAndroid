@@ -136,7 +136,7 @@ function settingsHome() {
         ),
     ) +
     settingGroup(
-      settingRow("版本", null, { symbol: "circle-help", value: "0.2.12" }) +
+      settingRow("版本", null, { symbol: "circle-help", value: "0.2.13" }) +
         settingRow("电脑端设置", setupGuide, { symbol: "book-open" }) +
         settingRow(
           "Heeler · GitHub",
@@ -332,7 +332,68 @@ function agentAccounts() {
   );
 }
 let requestingNotifications = false;
+const pushBusy = new Set();
+const pushLabels = { off:"关闭", paused:"已暂停", denied:"未授权", starting:"连接中…",
+  retrying:"重连中…", online:"已连接", stopped:"启动失败" };
+function pushState(h) {
+  return window.Android?.pushState?.(h.id) || "off";
+}
+function pushRows() {
+  if (demo || !window.Android?.pushState || !hosts.length) return "";
+  return settingGroup(hosts.map(h => {
+    const state = pushState(h);
+    return settingRow(h.name || h.addr, () => managePush(h), {
+      value: pushBusy.has(h.id) ? "处理中…" : pushLabels[state], symbol:"notices",
+    });
+  }).join(""), "后台推送",
+    "按主机订阅 Herdr TUI。退到后台后，通过 SSH 接收等待回应、完成和错误通知。保持连接会增加耗电，断网时可延迟送达。");
+}
+async function changePush(h, operation) {
+  if (pushBusy.has(h.id) || !hosts.includes(h) || demo || h.removing) return;
+  pushBusy.add(h.id);
+  const onPage = () => main.querySelector(".sTop h1")?.textContent === "通知";
+  if (onPage()) notificationSettings();
+  try {
+    if (operation === "pushSubscribe") {
+      if (!h.online || !hostServices(h).on.has("Herdr TUI") || !h.backends?.includes("Herdr TUI"))
+        throw Error("请先连接主机并开启 Herdr TUI");
+      if (requestingNotifications) return;
+      requestingNotifications = true;
+      try {
+        if (await call("permission") !== true || !Android.notificationsAllowed(false))
+          throw Error("请在 Android 系统设置中允许 Agent 通知");
+      } finally { requestingNotifications = false; }
+      if (!onPage() || demo || !hosts.includes(h) || !h.online || h.removing ||
+          !hostServices(h).on.has("Herdr TUI")) return;
+    }
+    await call(operation, {id:h.id});
+    toast(operation === "pushSubscribe" ? "订阅已保存，正在连接" :
+      operation === "pushPause" ? "本机已暂停" : "已移除本机订阅");
+  } finally {
+    pushBusy.delete(h.id);
+    if (onPage()) notificationSettings();
+  }
+}
+function managePush(h) {
+  if (pushBusy.has(h.id) || demo || !hosts.includes(h)) return;
+  const state = pushState(h);
+  const enable = () => question("开启后台推送？",
+    "将在“" + (h.name || h.addr) + "”安装独立的 Herdr 事件插件。主机需有 Node.js 20 或更高版本。插件保留最近 128 条状态事件，不记录命令和对话。手机会显示常驻 SSH 通知。强行停止应用或系统限制后台运行时，提醒可能延迟。",
+    "开启并订阅", () => changePush(h, "pushSubscribe"));
+  if (state === "off") return enable();
+  const pause = state !== "paused" ? cell("unplug","暂停接收", () => changePush(h,"pushPause")) : "";
+  const start = ["paused","stopped","denied","retrying"].includes(state) ?
+    cell("power",state === "paused" ? "恢复订阅" : "重新连接",enable) : "";
+  sheet(h.name || h.addr,
+    '<p class="sNote">Herdr TUI · ' + esc(pushLabels[state]) + '</p>' +
+    card(start + pause + cell("trash-2", "移除订阅", () => question("移除订阅？",
+      "将停止接收这台主机的推送，并从主机移除本机的订阅。其他设备不受影响。", "移除",
+      () => changePush(h, "pushUnsubscribe")))));
+}
+let pushStatusTimer;
 function notificationSettings() {
+  clearTimeout(pushStatusTimer);
+  const subscriptions = pushRows();
   const allowed = key => window.Android?.notificationsAllowed?.(key === "agentStatus") ?? true;
   const row = (title, key) => {
     const on = localStorage[key] === "1" && allowed(key);
@@ -362,9 +423,21 @@ function notificationSettings() {
           ? settingRow("系统通知设置", () => call("notificationSettings"), { indicator: "outside" })
           : ""),
       "Agent 状态",
-      "应用在前台检测到 Agent 等待回应、出错或完成时会提醒。暂不支持后台远程推送。状态摘要仅在前台刷新，停止更新 90 秒后消失。接收提醒还需在 Android 系统设置中允许通知。",
-    ),
+      "运行时状态通知仅在前台检测。状态摘要停止更新 90 秒后消失。接收提醒需要系统通知权限。",
+    ) + subscriptions,
   );
+  if (subscriptions) {
+    const page = main.querySelector(".sTop");
+    const refreshState = () => {
+      if (!page?.isConnected) return;
+      if (!document.hidden && !overlay.childElementCount && subscriptions !== pushRows()) {
+        const y = main.scrollTop;
+        notificationSettings();
+        main.scrollTop = y;
+      } else pushStatusTimer = setTimeout(refreshState, 2500);
+    };
+    pushStatusTimer = setTimeout(refreshState, 2500);
+  }
 }
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !requestingNotifications && !overlay.childElementCount &&

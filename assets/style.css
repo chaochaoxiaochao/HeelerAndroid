@@ -1098,3 +1098,21 @@ select:focus-visible {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.approvalTarget {
+  overflow-wrap: anywhere;
+}
+.approvalTarget + pre {
+  background: var(--card);
+  border-radius: 14px;
+  padding: 12px 14px;
+  font-size: 14px;
+}
+.sLight .approvalTarget + pre {
+  background: white;
+}
+.approvalTarget ~ .card .cell .icon {
+  width: 22px;
+  height: 22px;
+  background: transparent;
+  color: var(--ink);
+}

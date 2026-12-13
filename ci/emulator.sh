@@ -34,3 +34,4 @@ done
 adb shell settings put secure show_ime_with_hard_keyboard 1
 adb shell cmd uimode night yes
 TEST_APPEARANCE=1 bash tests/device/run.sh
+bash ci/push-emulator.sh

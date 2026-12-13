@@ -156,7 +156,7 @@ public final class DeviceChecks extends Instrumentation {
     pass("Real long press, release and pin without opening detail");
   }
 
-  private void touch(String selector) throws Exception {
+  void touch(String selector) throws Exception {
     SystemClock.sleep(550);
     String point = eval("(()=>{let e=document.querySelector(" + JSONObject.quote(selector) +
       "); let r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;" +
@@ -669,6 +669,12 @@ public final class DeviceChecks extends Instrumentation {
       }
       launch();
       pass("WebView ready");
+      if (args != null && args.containsKey("pushPort")) {
+        testingNotifications = true;
+        PushChecks.run(this, args);
+        status = Activity.RESULT_OK;
+        return;
+      }
       eval("localStorage.removeItem('demo.agent.surface');localStorage.removeItem('demo.agent.inputMode')");
       if (args != null && "1".equals(args.getString("direct"))) {
         directChecks();

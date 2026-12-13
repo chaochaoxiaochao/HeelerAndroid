@@ -53,6 +53,6 @@ withFixturePage(async page=>{
   assert.deepEqual(events.map(e=>e.reads),[1,1,1,2,3,4,5,6]);
   assert.deepEqual(events.map(e=>e.seen),['running','running','running','done','done','blocked','error','done']);
   assert.deepEqual(events.map(e=>e.posts.length),[0,0,0,1,0,1,1,0]);
-  console.log('PASS reproduced missing background events: two hidden polls skipped, only last state notified on resume');
+  console.log('PASS foreground-only control without an SSH subscription: two hidden polls skipped, only last state notified on resume');
   console.log('PASS foreground blocked, done and error transitions, duplicate suppression, opt-out');
 }).catch(e=>{ console.error(e); process.exitCode=1; });

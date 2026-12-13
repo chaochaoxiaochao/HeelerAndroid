@@ -1,11 +1,11 @@
-// Replay upstream terminal records through the Android chat page. Strip ANSI
-// as Herdr does. No upstream code runs, and the only receiver is Android.call
+// Replay upstream terminal records through the Android chat page. Preserve
+// ANSI for visible-screen approvals. The only receiver is Android.call
 // from approval032's offline fixture. This checks key delivery, not acceptance.
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
 const {createHash} = require("node:crypto");
-const {stripVTControlCharacters} = require("node:util");
+const {buttons,styled,textFor,cwdFor,labelFor} = require("./approval-vectors.cjs");
 const assert = require("node:assert/strict");
 const {withFixturePage,connectFixture} = require("./approval032.cjs");
 const root = process.env.HEELER_IOS || process.argv[2];
@@ -42,7 +42,8 @@ for (const [kind,list] of Object.entries(names)) {
     assert.equal(matches.length,1,name+": ambiguous or missing fixture");
     const data = fs.readFileSync(path.join(folder,matches[0]));
     hash.update(matches[0]).update(data);
-    const text = stripVTControlCharacters(data.toString("utf8")).replace(/\r\n?/g,"\n").trimEnd();
+    const text = textFor(kind,data);
+    if (buttons[matches[0]]) keys[name] = buttons[matches[0]];
     screens.push({kind,name,text});
   }
 }
@@ -83,26 +84,31 @@ withFixturePage(async page=>{
   for (const {kind,name,text,synthetic} of screens) {
     const source = synthetic ? "synthetic" : kind;
     if (!groups.has(source)) groups.set(source,[]);
-    const expected = keys[name] || "";
+    const expected = Array.from(keys[name] || "");
     let actual="";
     try {
       // Open a fresh pane for every action so a consumed request cannot
       // accidentally validate a subsequent key.
       for (let i=0;i<Math.max(1,expected.length);i++) {
-        await page.evaluate(connectFixture,{kind,text,backend:"herdr",serial:++serial});
+        await page.evaluate(connectFixture,{kind,text,cwd:cwdFor(kind),backend:"herdr",serial:++serial});
         await page.locator("#blocked button").tap();
         assert.ok(await page.getByRole("button",{name:"查看实时终端",exact:true}).isVisible());
-        const labels = await choices.allTextContents();
-        actual = labels.map(label=>label.trim()[0]).join("");
-        assert.equal(actual,expected);
-        assert.deepEqual(labels,Array.from(expected,key=>labelFromScreen(text,key)));
+        const labels = (await choices.allTextContents()).map(s=>s.trim());
+        assert.deepEqual(labels,expected.map(key=>styled(kind) ? labelFor(kind,key) : labelFromScreen(text,key)));
+        actual = expected.join(",");
+        if (styled(kind)) assert.doesNotMatch(await page.locator(".approval").innerText(),/\x1b/);
         assert.equal(await page.locator(".sheet button").count(),expected.length+2,"unexpected controls");
         assert.deepEqual(await choices.locator(".grow").evaluateAll(nodes=>nodes.filter(node=>
           node.scrollWidth > node.clientWidth+1 || node.scrollHeight > node.clientHeight+1
         ).map(node=>node.textContent)),[],"clipped permission text");
         assert.deepEqual(await page.evaluate(()=>fixture.writes),[]);
-        if (expected) {
+        if (expected.length) {
+          if (i===0 && styled(kind) && process.env.APPROVAL_QA) {
+            fs.mkdirSync(process.env.APPROVAL_QA, {recursive:true});
+            await page.screenshot({path:path.join(process.env.APPROVAL_QA,name+".png"),animations:"disabled"});
+          }
           await choices.nth(i).tap();
+          await page.waitForFunction(()=>fixture.writes.length);
           assert.deepEqual(await page.evaluate(()=>fixture.writes),[
             {method:"agent.send_keys",params:{target:"p3",keys:[expected[i]]}},
           ]);
@@ -110,7 +116,7 @@ withFixturePage(async page=>{
         }
         assert.deepEqual(await page.evaluate(()=>fixture.unexpected),[]);
       }
-      if (expected && source!=="synthetic") active++;
+      if (expected.length && source!=="synthetic") active++;
     } catch(error) {
       failed.push(name);
       console.error("FAIL",name,error.message);

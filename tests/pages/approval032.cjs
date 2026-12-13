@@ -37,7 +37,7 @@ const grok = [
 ].join("\n");
 // An unsupported program must not inherit Claude's digit bindings, even
 // if it prints a complete, plausible-looking Claude question.
-const terminalOnly = ["pi","gemini","cursor","devin","cline","omp","mastracode","opencode",
+const wrongFormat = ["pi","gemini","cursor","devin","cline","omp","mastracode","opencode",
   "copilot","kimi","kiro","droid","amp","hermes","kilo","qodercli","maki","muse","qwen","aider"];
 const terminalExamples = {
   omp:"╭─ Allow tool: bash ───╮\n│ Command: echo fixture │\n│ Ctrl+Q approve · Esc deny · Ctrl+O details · type to steer instead │",
@@ -48,17 +48,19 @@ const terminalExamples = {
 
 // This function runs in the page. All calls have synchronous replies except
 // when a test deliberately holds a snapshot to interleave another UI action.
-function connectFixture({text, kind, backend, serial}) {
+function connectFixture({text, kind, backend, serial, cwd="/fixture", session=true}) {
   const host = {id:"fixture-"+serial, name:"Fixture", home:"/fixture", socket:"/fixture/herdr.sock",
     addr:"test.invalid", online:true, demo:true}; // Suppress background discovery.
+  const styled = ["omp","opencode","devin","droid"].includes(kind);
+  const agent_session = session && styled ? {agent:kind, kind:"id", value:"fixture-"+serial} : undefined;
   const snapshot = {
     workspaces:[{workspace_id:"w1",label:"Fixture"}],
     panes:[{pane_id:"p3",workspace_id:"w1",terminal_id:"t7"}],
-    agents:[{pane_id:"p3",agent:kind,agent_status:"blocked"}],
+    agents:[{pane_id:"p3",agent:kind,agent_status:"blocked",cwd,agent_session}],
   };
   const core = host.core = {socket:"/fixture/core.sock",session:"default",id:"fixture"};
-  const record = {address:"t7",state:"live",created_ms:1,pid:42,turn:1,argv:[kind],status:{app:kind,state:"blocked"}};
-  const tmux = ["%3","session","fixture",kind,"/fixture","state=blocked:app="+kind+":turn=1",
+  const record = {address:"t7",state:"live",created_ms:1,pid:42,turn:1,cwd,argv:[kind],status:{app:kind,state:"blocked"}};
+  const tmux = ["%3","session","fixture",kind,cwd,"state=blocked:app="+kind+":turn=1",
     "$1","42","0","41","@2","100","0","","fixture","$A"].join("\t")+"\n42 43\n";
   const f = window.fixture = {snapshot,record,tmux,text,host,writes:[],events:[],unexpected:[],checks:0,reads:0};
   demo = false;
@@ -81,6 +83,7 @@ function connectFixture({text, kind, backend, serial}) {
         return ok({snapshot});
       }
       if (["agent.read","pane.read"].includes(method)) {
+        if (styled && (params.strip_ansi !== false || params.source !== "visible" || params.format !== "ansi")) return unexpected();
         f.reads++;
         if (f.readError) return reject("fixture read failed");
         return ok({read:{text:f.text}});
@@ -106,7 +109,10 @@ function connectFixture({text, kind, backend, serial}) {
         if (f.afterList && f.checks>=2) record.status.state="working";
         return ok(record);
       }
-      if (method==="terminal.read") { f.reads++; return ok({text:f.text}); }
+      if (method==="terminal.read") {
+        if (styled && params.lines!==0) return unexpected();
+        f.reads++; return ok({text:f.text,...(f.coreReadInfo ?? {how:"screen",complete:true})});
+      }
       if (method==="terminal.keys") { f.writes.push({method,params}); return ok(true); }
     }
     unexpected();
@@ -306,7 +312,7 @@ if (require.main===module) withFixturePage(async page=>{
       ["grok-no-focus",grok.replace("●","○"),"grok"],
       ["grok-truncated",grok.split("\n").slice(0,-1).join("\n"),"grok"],
       ["agy-multiselect","Select tools?\n> 1. [x] A\n  2. [ ] B\n  ↑/↓ Navigate · space Toggle · enter Submit","agy"],
-      ...terminalOnly.map(kind=>["fallback-"+kind,claude,kind]),
+      ...wrongFormat.map(kind=>["fallback-"+kind,claude,kind]),
       ...Object.entries(terminalExamples).map(([kind,text])=>["native-format-"+kind,text,kind]),
     ]) await scenario(name,async()=>{
       assert.ok(await fallback.isVisible());

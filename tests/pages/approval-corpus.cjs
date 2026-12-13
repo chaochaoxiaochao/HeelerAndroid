@@ -1,9 +1,10 @@
 // Survey every .ansi file for all eight permission-capable programs in pinned Heeler.
 // The fixed list describes expected Android behavior, not a Swift parity oracle.
-const path = require('node:path'), fs = require('node:fs'), vm = require('node:vm'), util = require('node:util');
+const path = require('node:path'), fs = require('node:fs'), vm = require('node:vm');
+const {buttons:styledKeys, styled, textFor, cwdFor, labelFor} = require('./approval-vectors.cjs');
 const root = path.resolve(process.env.HEELER_IOS || 'upstream','Tests/HeelerTests/ChatFixtures/screens');
 const source = fs.readFileSync('assets/detail.js','utf8');
-const parse = vm.runInNewContext(source.slice(source.indexOf('function approvalChoices('),source.indexOf('const approvalWrites')) + 'approvalChoices',{ demo:false });
+const parse = vm.runInNewContext(fs.readFileSync('assets/approval.js','utf8')+'\n'+source.slice(source.indexOf('function approvalChoices('),source.indexOf('const approvalWrites')) + 'approvalChoices',{ demo:false });
 const digest=require('node:crypto').createHash('sha256');
 const screens=[];
 let count=0,active=0,buttons=0;
@@ -13,10 +14,12 @@ for(const program of ['claude','codex','grok','agy','omp','opencode','devin','dr
   for(const name of list){
     const data=fs.readFileSync(path.join(folder,name));
     digest.update(name).update(data);
-    const text=util.stripVTControlCharacters(data.toString('utf8')).replace(/\r\n?/g,'\n').trimEnd();
-    const keys=parse(program,text).map(item=>item[0]).join('');
-    screens.push({name,text,kind:program,keys});
-    if(keys){matched.push(name+'='+keys);active++;buttons+=keys.length;}
+    const text=textFor(program,data), cwd=cwdFor(program);
+    const pane={kind:program,cwd,agent:true,status:'blocked',backend:'herdr',id:'p3',terminal:'t7',
+      session:{agent:program,kind:'id',value:'corpus'}};
+    const keys=Array.from(parse(program,text,pane),item=>item[0]);
+    screens.push({name,text,kind:program,keys,cwd});
+    if(keys.length){matched.push(name+'='+keys.join(','));active++;buttons+=keys.length;}
   }
   count+=list.length;
   console.log(program,matched.length,'/',list.length,matched.join(' '));
@@ -25,6 +28,7 @@ console.log(count,'screens',active,'matches',buttons,'keys',count-active,'fallba
 const assert = require('node:assert/strict');
 assert.equal(digest.digest('hex'),'88630bcec2931ea9acff5532eca8fdc1a2b1005d355760790facaafdcbbe9602');
 const expected = {
+  ...styledKeys,
   "claude-02-c1-bash-blocked.ansi": "1234",
   "claude-03-bash-touch-permission.ansi": "1234",
   "claude-03-c1-focus-no.ansi": "1234",
@@ -54,18 +58,20 @@ const {withFixturePage,connectFixture}=require(path.resolve("tests/pages/approva
 withFixturePage(async page=>{
   let serial=0;
   for(const s of screens) {
-    const keys = expected[s.name]||'';
-    assert.equal(s.keys,keys,s.name);
-    for(const key of keys || ' ') {
-      await page.evaluate(connectFixture,{text:s.text,kind:s.kind,backend:"herdr",serial:++serial});
+    const keys = Array.from(expected[s.name] || '');
+    assert.deepEqual(s.keys,keys,s.name);
+    for(const key of keys.length ? keys : [null]) {
+      await page.evaluate(connectFixture,{...s,backend:"herdr",serial:++serial});
       await page.locator('#blocked .answer').tap();
       const choices=page.locator('.approval button.cell');
-      const actual = (await choices.allTextContents()).map(s=>s.trim()[0]).join('');
-      assert.equal(actual,keys,s.name);
+      const labels = (await choices.allTextContents()).map(s=>s.trim());
+      if (styled(s.kind)) assert.deepEqual(labels,keys.map(k=>labelFor(s.kind,k)),s.name);
+      else assert.deepEqual(labels.map(s=>s.trim()[0]),keys,s.name);
       assert.ok(await page.getByRole('button',{name:'查看实时终端',exact:true}).isVisible(),s.name);
       assert.deepEqual(await page.evaluate(()=>fixture.writes),[],s.name);
-      if (key!==' ') {
+      if (key) {
         await choices.nth(keys.indexOf(key)).tap();
+        await page.waitForFunction(()=>fixture.writes.length);
         assert.deepEqual(await page.evaluate(()=>fixture.writes),[{method:'agent.send_keys',params:{target:'p3',keys:[key]}}],s.name);
       }
       assert.deepEqual(await page.evaluate(()=>fixture.unexpected),[],s.name);
