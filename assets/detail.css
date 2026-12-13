@@ -1013,3 +1013,13 @@
     margin: 0 0 2px;
   }
 }
+
+#inputCard .composer button.round.send.stopAgent:enabled,
+#inputCard .composer button.round.send.stopAgent:disabled {
+  background: #ff3b30;
+  color: white;
+}
+#inputCard .composer .stopAgent:disabled svg {
+  animation: heelerStopWait 1s linear infinite;
+}
+@keyframes heelerStopWait { to { transform: rotate(360deg); } }

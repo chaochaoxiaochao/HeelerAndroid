@@ -1,4 +1,4 @@
-# Heeler Android · 0.2.8
+# Heeler Android · 0.2.9
 
 非官方 Android 移植，对照 [ZingerLittleBee/Heeler](https://github.com/ZingerLittleBee/Heeler/tree/f9e383386fcfe94de1288caad96f97a770f0655e) 的 iPhone 版。当前为可构建的测试版，尚未达到 1:1。界面为简体中文。Android 9（API 28）起，需要 Android System WebView 92 以上，建议更新到最新版。目标 API 35。
 
@@ -16,7 +16,14 @@
 - **tmux**。使用默认服务器，按程序名或 @heeler-status 识别部分 Agent。通过 tmux -C 按服务、会话、窗口和面板绑定输入与输出。若目标已退出或开启同步输入，客户端会拒绝继续写入。尺寸调整仍受其他客户端和窗口布局影响。已测 tmux 3.5a，旧版本需另验。发送长文本受 SSH 命令行长度限制。
 - **辅助功能**。Git 需远端安装 git。GitHub 页需在远端登录 gh 且会话目录属于 GitHub 仓库。用量页会在同一主机已发现的 Herdr TUI 插件、Core 和 tmux Helper 之间尝试读取，优先采用可用且已完成刷新的报告，每台主机只取一份。需要有效的 runtime-node 和报告。语音识别依赖 Android 系统服务，该服务可能联网。
 
-### 0.2.8 输入方式
+### 0.2.9 变更
+
+- Agent 仍在工作且草稿只有空白时，支持中断的目标显示「停止」。填写文字恢复「发送」。发送成功清空输入后，保留一秒间隔，避免连点误停。停止请求发出后仍需查看远端状态。
+- 优化中文组词、换行粘贴和弹窗键盘焦点。发送结果不明时，保留草稿，再次发送相同内容前提示确认。其他设备上留在终端的半行文字仍需人工核对。
+- 重新验证 tmux 前台进程组、会话和创建回执，避免向已复用的窗格发送内容。远端需要能用 ps 读取前台进程组。按明确会话读取历史时可加载更早消息。
+- 修复浅色下输入框和用量的可读性、横屏工具栏裁切、用量主机错标和设置返回路径。见 [测试范围和已知差异](PARITY.md)。
+
+### 0.2.9 输入方式
 
 从「试用演示 → Search」开始。直接连接的终端会发送真实按键，演示仅在本机回显。
 
@@ -75,7 +82,7 @@
 | 页面 | 深色主题、浮动标签、搜索、主机筛选、终端分组、演示 | 非像素级复刻，未实现完整 iPad 多窗口、全套本地化和无障碍验证 |
 | 主机 | SSH 密码、Ed25519 设备密钥、主机指纹固定、v1–v3 QR、单跳、插件管理 | Rex、原生 Windows、多路由、内置组网、SSH 证书与密钥导入 |
 | 会话 | Herdr TUI、Herdr Core、默认 tmux、SSH shell、双模式输入、扩展键盘、30 种终端配色 | xterm.js 替代 libghostty，未移植全部终端手势、完整控制模式和硬件键盘适配 |
-| 对话 | 按明确会话标识读取 Claude Code、Codex 默认目录最近 768 KiB 的部分文本消息，失败时显示终端输出。输入、草稿、Skills、片段、语音、SFTP 附件 | 完整工具卡片、所有结构化审批、全部程序的会话恢复、原地切换、Agent 接力 |
+| 对话 | 按明确会话标识读取 Claude Code、Codex 默认目录中的部分文本消息，首次从末尾读取最多 768 KiB，可按需载入较早消息，失败时显示终端输出。输入、草稿、Skills、片段、语音、SFTP 附件 | 完整工具卡片、所有结构化审批、全部程序的会话恢复、原地切换、Agent 接力 |
 | 开发工具 | Git 差异和历史、工作树列表和创建、文件预览、localhost 静态文本预览、可选 GitHub 标签、费用、Tokens、日历和限额 | 工作树删除、动态网页和端口自动发现、完整 GitHub 操作、多账户用量管理 |
 | 通知 | 应用运行且页面可见时轮询，支持 Blocked、Done 状态变化本机通知 | 端到端加密后台推送、系统小组件、锁屏常驻状态 |
 
@@ -124,13 +131,13 @@ python3 ci/package.py
 
 ## 验证
 
-0.2.8 的页面回归脚本在 `tests/pages` 下。仓库根目录执行以下命令，报告不需要联网。
+0.2.9 的页面回归脚本在 `tests/pages` 下。仓库根目录执行以下命令，报告不需要联网。
 
 ```bash
 for t in chat025 skills025 changes025 usage025 widget025; do node tests/pages/$t.cjs || exit 1; done
 node tests/pages/fast-commit.cjs
-node tests/pages/reference025.cjs /path/to/Heeler/docs/images ../QA-0.2.8/reference
-node tests/pages/compare024.cjs /path/to/private/14-jpegs ../QA-0.2.8
+node tests/pages/reference025.cjs /path/to/Heeler/docs/images ../QA-0.2.9/reference
+node tests/pages/compare024.cjs /path/to/private/14-jpegs ../QA-0.2.9
 ```
 
 中文直输的快速提交测试在 Chromium 通过输入法组合事件选择“你好”，分别立即按 Enter 和等待 30 毫秒再按 Enter。每组 30 次，检查终端字符顺序和次数。内置的 xterm.js 6.0.0 已修正组合结束后、下一轮事件循环前的按键处理。可执行 `node xterm-ime-patch.cjs /path/to/@xterm/xterm/lib/xterm.js` 从原始发布文件复现。仍需在手机上核对具体输入法。
@@ -161,7 +168,7 @@ node tests/pages/compare024.cjs /path/to/private/14-jpegs ../QA-0.2.8
 
 ```bash
 adb devices
-ANDROID_SERIAL=emulator-5554 OUT=build/check-028 bash tests/device/run.sh ../Heeler-Android-0.2.8-debug.apk ../Heeler-Android-0.2.8-test.apk
+ANDROID_SERIAL=emulator-5554 OUT=build/check-029 bash tests/device/run.sh ../Heeler-Android-0.2.9-debug.apk ../Heeler-Android-0.2.9-test.apk
 ```
 
 专测首次进入与两种输入请设置 `TEST_DIRECT=1`，测试用触摸事件点开 Search、键盘、纸笔、切换键和发送箭头，用 Android 键盘事件输入测试串并检查键盘可见区域，保存六组截图。需 Android 11 或更新版本。

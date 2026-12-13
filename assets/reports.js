@@ -1,5 +1,16 @@
 "use strict";
-const usageHost = () => hosts.find((h) => h.id === usageID && h.online) || hosts.find((h) => h.online);
+// Keep the displayed host selected across connection loss. Only a new selection
+// may replace its report with another online machine's data.
+const usageHost = () => hosts.find((h) => h.id === usageID) || hosts.find((h) => h.online);
+function refreshUsage() {
+  const el = $("#content"), h = usageHost();
+  if (el.usageMachine !== h || el.usageOnline !== !!h?.online) return render();
+  // The foreground inventory cycle also checks reports that are still being
+  // prepared. Keep the last reading visible and leave a selected day alone.
+  if (!h?.online || !h.usageRefreshing || !h.report || el.usageRequest ||
+      overlay.childElementCount || el.querySelector(".clear-day:not([hidden])")) return;
+  if (Date.now() - h.reportReadAt >= 3000) usage(true).catch(showError);
+}
 function chooseUsage() {
   let online = hosts.filter((h) => h.online);
   sheet(
@@ -143,14 +154,14 @@ const reportNames = new Map([
   ["codex", "Codex"],
 ]);
 const reportName = (p) => reportNames.get(p.program) ?? p.program;
-const reportColor = (p) => {
+const reportColor = (p, themed = true) => {
   switch (reportName(p)) {
     case "Claude Code":
-      return "#e08a6d";
+      return themed ? "var(--usage-claude,#e08a6d)" : "#e08a6d";
     case "Codex":
-      return "#f2f2f7";
+      return themed ? "var(--usage-codex,#f2f2f7)" : "#f2f2f7";
     case "Antigravity":
-      return "#4d97ff";
+      return themed ? "var(--usage-agy,#4d97ff)" : "#4d97ff";
     default:
       return "#8e8e93";
   }
@@ -427,6 +438,8 @@ function usageChart(programs, dates, info) {
       'Z"/>';
     lines +=
       '<path class="usage-line" fill="none" vector-effect="non-scaling-stroke" stroke="' +
+      reportColor(p, false) +
+      '" style="stroke:' +
       color +
       '" stroke-width="1.6" d="' +
       path +
@@ -504,30 +517,43 @@ function bindUsageChart(dates, info, open, selectDay) {
     if (index != null && info.has(dates[index])) open(dates[index]);
   };
 }
-async function usage() {
+async function usage(poll = false) {
   const h = usageHost(),
     el = $("#content");
-  if (!h)
+  if (el.usageMachine && el.usageMachine !== h) return render();
+  el.usageMachine = h;
+  el.usageOnline = !!h?.online;
+  if (h) usageID = h.id;
+  if (!h?.online) {
+    if (h) h.report = null;
     return mount(
       el,
       empty(
         "server",
-        "未连接主机",
-        "连接装有 Heeler 插件的主机以查看用量。",
-        btn("主机", () => go(4), "blue"),
+        h ? h.name + " 已离线" : "未连接主机",
+        h ? "重新连接此主机后即可查看用量。" : "连接装有 Heeler 插件的主机以查看用量。",
+        hosts.some((host) => host.online)
+          ? btn("选择其他主机", chooseUsage, "blue")
+          : btn("主机", () => go(4), "blue"),
       ),
     );
+  }
   const refresh = () => {
     h.report = null;
     return usage();
   };
-  if (!h.report) {
-    mount(el, empty("chart-column", "正在获取用量…", h.name));
+  if (!h.report || poll) {
+    const request = {};
+    el.usageRequest = request;
+    if (!poll) mount(el, empty("chart-column", "正在获取用量…", h.name));
     try {
-      h.report = validateUsage(demo ? demoReport(h) : await usageReport(h));
+      const report = validateUsage(demo ? demoReport(h) : await usageReport(h));
+      if (el.usageRequest !== request || !h.online || !hosts.includes(h)) return;
+      h.report = report;
       h.reportReadAt = Date.now();
     } catch (e) {
-      if (el.isConnected)
+      if (el.isConnected && el.usageRequest === request && h === usageHost()) {
+        h.report = null;
         mount(
           el,
           empty(
@@ -537,9 +563,12 @@ async function usage() {
             btn("重试", usage, "blue"),
           ),
         );
+      }
       return;
+    } finally {
+      if (el.usageRequest === request) delete el.usageRequest;
     }
-    if (!el.isConnected) return;
+    if (!el.isConnected || h !== usageHost()) return;
   }
   const programs = h.report;
   if (typeof updateUsageWidget === "function" && el.isConnected && h === usageHost())

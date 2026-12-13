@@ -221,7 +221,7 @@ function refreshHostDetails() {
   const key = focused?.getAttribute("aria-label");
   const role = focused?.getAttribute("role");
   mount(page,
-    '<header class="hostBar">' + ib("chevron-left",() => go(4),"返回","round") +
+    '<header class="hostBar">' + ib("chevron-left",page.returnToParent,"返回","round") +
     '<h2 class="clip">' + esc(h.name) + '</h2>' + btn("编辑",() => addHost(h),"round") + '</header>' +
     header("服务器",h.demo ? "" : busy ? '<span class="sub">扫描中…</span>' : btn("重新扫描",() => scanHostServices(h),"blue")) +
     card(hostWarning(page,h) + (kinds.map(k => hostServiceRow(h,k)).join("") ||

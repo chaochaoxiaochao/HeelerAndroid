@@ -48,7 +48,9 @@ grep -q 'INSTRUMENTATION_CODE: -1' "$out/instrumentation.log"
 if grep -q 'FAIL ' "$out/instrumentation.log"; then exit 1; fi
 if [[ "${TEST_DIRECT:-0}" = 1 ]]; then
   grep -q 'PASS Direct input checks complete' "$out/instrumentation.log"
-  for name in 01-default 02-direct-ime 03-composer-ime 04-draft 04b-confirm 05-draft-down; do
+  for name in 01-default 02-direct-ime 03-composer-ime 04-draft 04b-confirm 05-draft-down \
+    01-agents 02-agent 04-keyboard 05-draft 06-text 07-dismiss 08-chat 09-return \
+    10-terminals 11-usage 12-hosts 13-settings 14-appearance 15-fields; do
     test -s "$out/$name.png" || { echo "Missing screenshot $name" >&2; exit 1; }
   done
   exit 0

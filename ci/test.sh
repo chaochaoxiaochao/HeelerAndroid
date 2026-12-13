@@ -13,6 +13,7 @@ fi
 export OUTPUT="$out/ssh" TERMINAL_QA="$out/terminal" IME_QA="$out/ime"
 export RESUME_QA="$out/resume" CHAT_QA="$out/chat" GESTURE_QA="$out/gestures"
 export CHAT_ACTIONS_QA="$out/chat-actions" KEYS_QA="$out/keys" SKILLS_QA="$out/skills"
+export STOP_QA="$out/stop" CONTRAST_QA="$out/contrast"
 
 run_case() {
   local label=$1
@@ -37,5 +38,9 @@ for test in input fast-commit ime keys023 terminal024 pending gestures resume ch
   run_case "$test" node "tests/pages/$test.cjs"
 done
 run_case settings node tests/pages/settings024.cjs "$out/settings"
+for test in input029 stop029 navigation029 contrast029 earlier029; do
+  run_case "$test" node "tests/pages/$test.cjs"
+done
+run_case settings029 node tests/pages/settings029.cjs "$out/settings029"
 run_case usage node tests/pages/usage025.cjs "$out/usage"
 run_case pages node tests/pages/capture.cjs "$out/pages"

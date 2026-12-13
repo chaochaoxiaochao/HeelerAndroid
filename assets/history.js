@@ -126,7 +126,7 @@ try:
         tmux=shutil.which("tmux")
         if not tmux or not tmux.startswith("/"):sys.exit("主机未安装 tmux")
         args=["--resume"] if kind=="claude" else ["--no-daemon","resume"]
-        subprocess.run([tmux,"new-session","-d","-P","-F","#{pane_id}","-c",cwd,
+        subprocess.run([tmux,"new-session","-d","-P","-F","${tmuxIDFormat}","-c",cwd,
                         "-n",kind,binary,*args,row["id"]],check=True)
 except (OSError,ValueError,subprocess.CalledProcessError):
     sys.exit("记录或目录已变化，或无法启动，请刷新后检查")
@@ -186,7 +186,7 @@ async function previewHistory(host, row) {
   ticket.ready = true;
   return messages;
 }
-async function launchHistory(host, row) {
+async function launchHistory(host, row, withIdentity = false) {
   const ticket = historyTicket(host, row);
   const key = JSON.stringify([ticket.identity, row.kind, row.id]);
   if (!ticket.ready || historyPending.has(key)) throw Error("请先预览，勿重复恢复");
@@ -194,12 +194,12 @@ async function launchHistory(host, row) {
   historyTickets.delete(row);
   historyPending.add(key);
   try {
-    const id = (
+    const created = tmuxCreatedPane(
       await exec(host, historyCommand("launch", { ...ticket.data, directory: ticket.directory }))
-    ).trim();
-    if (!/^%[0-9]+$/.test(id) || !host.online || historyIdentity(host) !== ticket.identity)
+    );
+    if (!host.online || historyIdentity(host) !== ticket.identity)
       throw Error("启动结果未知，请刷新并检查主机");
-    return id;
+    return withIdentity ? created : created.id;
   } finally {
     historyPending.delete(key);
   }

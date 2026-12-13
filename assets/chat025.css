@@ -185,9 +185,39 @@
   .chat-view #inputCard.inline, .chat-view #inputCard.inline.raised { margin-block: 2px; border-radius: 20px }
   .chat-view #inputCard .composer { padding-block: 4px }
   .chat-view #inputCard.inline .status { padding-top: 2px }
+  .chat-view #inputCard.inline.raised .composerGrip { height: 7px }
   .chat-view #blocked .answer { padding-block: 4px }
   .chat-view.with-dock .chatJump { display: none }
 }
+@media (max-height: 380px) {
+  /* The bottom breathing room belongs to scrollable content. Fixed padding
+     would force the send button and the keyboard controls below the IME. */
+  .chat-view.detail #screen.chat { padding-bottom: 0 }
+  .chat-view.detail #screen.chat::after { content: ""; display: block; height: 12px }
+}
 @media (max-height: 320px) {
   .chat-view #inputCard.inline .status, .chat-view .chatJump { display: none }
+  .chat-view #inputCard.inline.raised .composerGrip { display: none }
+}
+@media (max-height: 200px) {
+  /* Use the title slot for the pending prompt so both it and the keyboard
+     controls stay accessible when the IME leaves only a few lines. */
+  .chat-view:has(#blocked:not(:empty)) .caption .grow { visibility: hidden }
+  .chat-view #blocked:not(:empty) {
+    position: absolute;
+    inset: var(--chat-top) 101px auto;
+    z-index: 2;
+    padding: 0;
+    text-align: center;
+  }
+  .chat-view #blocked .answer {
+    height: var(--chat-cap);
+    max-width: 390px;
+    background: #372813;
+    padding: 0 4px;
+    gap: 4px;
+  }
+}
+@media (max-height: 185px) {
+  .chat-view #inputCard .composer textarea { max-height: 32px }
 }

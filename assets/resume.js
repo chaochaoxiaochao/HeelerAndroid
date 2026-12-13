@@ -2,6 +2,20 @@
 // Keep reads separate from the explicit, single start action. A selection is
 // valid only in its originating overlay, host and conversation.
 const resumeInFlight = new Set();
+// A stock tmux server need not report @heeler-session. Remember the exact
+// live pane we requested, only to prevent a second launch, never as proof
+// of which transcript to open. Entries do not outlive this host object.
+const resumeRequests = new WeakMap();
+function rememberResume(host,row,created) {
+  let requests=resumeRequests.get(host);
+  if (!requests) resumeRequests.set(host,requests=new Map());
+  requests.set(row.kind+":"+row.id.toLowerCase(),created.identity);
+  if (requests.size>256) requests.delete(requests.keys().next().value);
+}
+function unconfirmedResume(host,row) {
+  const identity=resumeRequests.get(host)?.get(row.kind+":"+row.id.toLowerCase());
+  return !!identity && host.items.some(p=>p.backend==="tmux" && !p.tmuxSession && tmuxIdentity(p)===identity);
+}
 function startMenu() {
   sheet("新建",card(
     cell("plus","新建 Agent",()=>newPane(true),"")+
@@ -118,6 +132,9 @@ function resumePicker(origin=null) {
       card(list.map(row=>{
         const holders=row.active ? [] : historyOwners(host,row);
         const here=row.active || holders.some(p=>targetID(p)===owner);
+        if (!row.active && !holders.length && unconfirmedResume(host,row))
+          return cell("message-square-code",row.title,null,icon("check"),"已请求恢复，请在列表核对窗格")
+            .replace("<button ","<button disabled ");
         if (here || holders.length>1)
           return cell("message-square-code",row.title,null,icon("check"),here?"当前对话":"多个 Agent 正在使用，请从列表选择")
             .replace("<button ","<button disabled ");
@@ -185,12 +202,25 @@ function resumePicker(origin=null) {
         host.items.unshift(p);
         return openPane(p,"chat");
       }
-      const id=await launchHistory(host,row);
-      if (!valid() || !node.isConnected) return;
-      await inventory(host);
-      if (!valid() || !node.isConnected) return;
-      const matches=host.items.filter(x=>x.id===id && x.backend==="tmux" && x.cwd===row.cwd);
-      if (matches.length===1) openPane(matches[0],"terminal");
+      const identity=historyIdentity(host);
+      const active=()=>node.isConnected && valid() && historyIdentity(host)===identity;
+      if (!await refreshLaunchTargets(host,active) || !host.backends?.includes("Tmux") || host.warning)
+        throw Error("无法重新确认主机上的会话，请稍后重试");
+      const owners=historyOwners(host,row);
+      if (owners.length || unconfirmedResume(host,row)) {
+        list();
+        return toast("对话已在使用，请核对列表中的 Agent");
+      }
+      const created=await launchHistory(host,row,true);
+      rememberResume(host,row,created);
+      const fresh=await refreshLaunchTargets(host,active);
+      if (!node.isConnected) return;
+      if (!active()) throw Error("目标已改变，未自动打开新窗格");
+      const pane=fresh && createdPane(host,created,"tmux",row.cwd,row.kind);
+      const occupants=historyOwners(host,row);
+      if (pane && !host.warning && (pane.tmuxSession
+          ? occupants.length===1 && occupants[0]===pane : !occupants.length))
+        openPane(pane,"terminal");
       else {dismiss(); refresh(); toast("已请求恢复，请在列表核对新窗格");}
     } catch (e) {
       if (node.isConnected) mount($("#resumeAction"),"<p>请核对主机上的会话再重试。"+esc(e.message)+"</p>");

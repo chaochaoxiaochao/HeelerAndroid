@@ -23,11 +23,19 @@ const t = (...args) => run("tmux", ...args).trim();
 const host = { id: "test", online: true };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const ports = new Map();
+let losePasteReply = false;
 const Android = {
   call(n, op, json) {
     const req = JSON.parse(json);
     try {
-      if (op === "exec") return ctx.reply(n, run("/bin/sh", "-c", req.cmd));
+      if (op === "exec") {
+        const result = run("/bin/sh", "-c", req.cmd);
+        if (losePasteReply && req.cmd.includes("paste-buffer")) {
+          losePasteReply = false;
+          return ctx.reply(n, null, "simulated lost SSH reply");
+        }
+        return ctx.reply(n, result);
+      }
       if (op === "open") {
         const state = {
           text: "",
@@ -50,7 +58,7 @@ const Android = {
       else throw Error("unexpected RPC " + op);
       ctx.reply(n, true);
     } catch (e) {
-      ctx.reply(n, null, e.message);
+      ctx.reply(n, null, e.stderr?.trim() || e.message);
     }
   },
 };
@@ -65,8 +73,7 @@ const ctx = vm.createContext({
   },
 });
 vm.runInContext(fs.readFileSync("assets/remote.js", "utf8"), ctx);
-const format = vm.runInContext("tmuxListFormat", ctx);
-const list = () => ctx.fromTmux(host, t("list-panes", "-a", "-F", format));
+const list = () => ctx.fromTmux(host, run("/bin/sh", "-c", ctx.tmuxInventoryCommand()));
 const capture = (id) => t("capture-pane", "-p", "-t", id);
 const until = async (f, describe) => {
   for (let i = 0; i < 80; ++i) {
@@ -91,7 +98,7 @@ async function test() {
   t("send-keys", "-t", "%0", "before-attach", "Enter");
   const pane = list()[0];
   const a = await open(pane, "a");
-  await assert.rejects(send("a", "EARLY\r"), /tmux/);
+  await assert.rejects(send("a", "EARLY\r"), (e) => e.deliveryUnknown === false && /tmux/.test(e.message));
   await next(a, "before-attach");
   await send("a", "初始📎\r");
   await next(a, "初始📎");
@@ -180,6 +187,63 @@ async function test() {
   await next(current, "OK-NEW");
   assert(!capture("%0").includes("not allowed"));
   console.log("PASS explicitly reopening the new target after a restart");
+
+  // Never launch a real coding program. Run an echo executable with the
+  // same name twice inside one shell, leaving all tmux identifiers intact.
+  const fixture = path.join(dir, "codex");
+  fs.copyFileSync("/bin/cat", fixture);
+  const id = t("new-window", "-d", "-t", "test:", "-P", "-F", "#{pane_id}", "/bin/bash", "--norc", "-i");
+  const sample = () => list().find((p) => p.id === id);
+  const launch = async () => {
+    t("send-keys", "-t", id, vm.runInContext("quote", ctx)(fixture), "Enter");
+    await until(() => sample()?.command === "codex", "echo Agent running");
+    const live = sample();
+    assert(live.agent && live.foreground && live.foreground !== live.pid);
+    return live;
+  };
+  await until(() => sample()?.command === "bash", "new interactive shell");
+  const first = await launch();
+  assert.equal(first.tmuxSession, "");
+  const channel = await open(first, "bound");
+  await next(channel, "\x1b[2J");
+  await ctx.promptAgent(first, "message-for-first");
+  await next(channel, "message-for-first");
+  await Promise.all(Array.from("ORDERED-123456789\r", (c) => send("bound", c)));
+  // Wait for cat's second copy, not just the tty echo before the queued CR.
+  await until(() => channel.text.split("ORDERED-123456789").length >= 3, "ordered input reaches cat");
+  console.log("PASS Agent without session metadata accepts a prompt and ordered direct input");
+  const buffered = ctx.tmuxEncodedInput(first, "stale-queued\r");
+  t("send-keys", "-t", id, "C-d");
+  await until(() => sample()?.command === "bash", "first job stopped");
+  const second = await launch();
+  assert.equal(ctx.tmuxIdentity(first), ctx.tmuxIdentity(second));
+  assert.equal(first.command, second.command);
+  assert.equal(first.tmuxSession, second.tmuxSession);
+  assert.notEqual(first.foreground, second.foreground);
+  assert.notEqual(first.key, second.key);
+  await assert.rejects(ctx.promptAgent(first, "stale-draft"), (e) =>
+    !e.deliveryUnknown && /前台进程/.test(e.message) && !e.message.includes("[heeler-before-paste]"));
+  await assert.rejects(ctx.tmuxAction(first, "send-keys", ["stale-key"]), /目标已变化/);
+  channel.child.stdin.write(buffered);
+  await next(channel, "目标已变化");
+  await ctx.call("close", { tid: "bound" });
+  const staleJob = await open(first, "replaced");
+  await until(() => staleJob.closed, "stale foreground attach exits");
+  assert(!capture(id).includes("stale-"));
+  console.log("PASS same-name replacement under a stable shell rejects old draft, keys, queued bytes and attach");
+  for (const foreground of [undefined, "", "0", "-1", "invalid"]) {
+    const unverified = { ...second, foreground };
+    await assert.rejects(ctx.promptAgent(unverified, "stale-unverified"), /无法核实 tmux 前台进程/);
+    assert.throws(() => ctx.tmuxEncodedInput(unverified, "stale-raw"), /无法核实/);
+  }
+  await ctx.promptAgent(second, "reopened");
+  await until(() => capture(id).includes("reopened"), "new job receives its own draft");
+  assert(!capture(id).includes("stale-"));
+  console.log("PASS missing or invalid foreground ID fails closed, explicitly selected replacement accepts input");
+  losePasteReply = true;
+  await assert.rejects(ctx.promptAgent(second, "already-sent"), (e) => e.deliveryUnknown === true);
+  await until(() => capture(id).includes("already-sent"), "reply lost after actual delivery");
+  console.log("PASS a lost result after paste marks delivery unknown, unlike a preflight refusal");
 }
 test()
   .catch((e) => {

@@ -136,7 +136,7 @@ function settingsHome() {
         ),
     ) +
     settingGroup(
-      settingRow("版本", null, { symbol: "circle-help", value: "0.2.8" }) +
+      settingRow("版本", null, { symbol: "circle-help", value: "0.2.9" }) +
         settingRow("电脑端设置", setupGuide, { symbol: "book-open" }) +
         settingRow(
           "Heeler · GitHub",
@@ -247,6 +247,13 @@ function editAgentFields(h) {
     true,
   );
 }
+function settingsHost(h, parent) {
+  const top = main.scrollTop;
+  hostInfo(h, () => {
+    parent();
+    main.scrollTop = top;
+  });
+}
 function agentAccounts() {
   settingsPage(
     "Agent 与账户",
@@ -254,7 +261,7 @@ function agentAccounts() {
       .map((h) => {
         const items = (h.online ? h.items || [] : []).filter((p) => p.agent);
         return settingGroup(
-          settingRow(h.user || h.name, () => hostInfo(h), { symbol: "accounts", value: h.addr }) +
+          settingRow(h.user || h.name, () => settingsHost(h, agentAccounts), { symbol: "accounts", value: h.addr }) +
             items.map((p) => settingRow(p.name, () => openPane(p), { value: p.kind })).join(""),
           h.name,
           !h.online ? "主机未连接" : !items.length ? "此主机没有运行中的 Agent。" : "",
@@ -285,7 +292,7 @@ function notificationSettings() {
         if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
       }, { on: localStorage.agentStatus === "1" }),
       "Agent 状态",
-      "状态通知在 Agent 等待回应或完成时提醒。状态摘要仅在前台刷新，停止更新 90 秒后消失。接收提醒还需在 Android 系统设置中允许通知。",
+      "状态通知在 Agent 等待回应、出错或完成时提醒。状态摘要仅在前台刷新，停止更新 90 秒后消失。接收提醒还需在 Android 系统设置中允许通知。",
     ),
   );
 }
@@ -354,7 +361,7 @@ function usageSettings() {
       settingGroup(
         hosts
           .map((h) =>
-            settingRow(h.name, () => hostInfo(h), {
+            settingRow(h.name, () => settingsHost(h, usageSettings), {
               symbol: "server",
               value: h.online ? "已连接" : "未连接",
             }),
@@ -370,7 +377,7 @@ function routeSettings() {
     settingGroup(
       hosts
         .map((h) =>
-          settingRow(h.name, () => hostInfo(h), {
+          settingRow(h.name, () => settingsHost(h, routeSettings), {
             symbol: "wifi",
             value: h.jump ? hosts.find((other) => other.id === h.jump)?.name || "跳板机" : "直连",
           }),

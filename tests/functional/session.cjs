@@ -11,16 +11,16 @@ const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
 const ctx = vm.createContext({ TextEncoder });
 vm.runInContext(fs.readFileSync(path.join(__dirname, "../../assets/remote.js"), "utf8"), ctx);
-const fields = vm.runInContext("tmuxListFormat", ctx);
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "heeler-session-"));
 const env = { ...process.env, HOME: home, TMUX_TMPDIR: home, LC_ALL: "C.UTF-8", TERM: "xterm-256color" };
 delete env.TMUX;
 delete env.TMUX_PANE;
-const args = ["-u", "-f", "/dev/null", "-S", path.join(home, "server")];
+const args = ["-u", "-f", "/dev/null"];
 const tmux = (...argv) => execFileSync("tmux", [...args, ...argv], {
   env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
 }).trimEnd();
-const pane = () => ctx.fromTmux({ id: "local" }, tmux("list-panes", "-a", "-F", fields))[0];
+const pane = () => ctx.fromTmux({ id: "local" },
+  execFileSync("/bin/sh", ["-c", ctx.tmuxInventoryCommand()], { env, encoding: "utf8" }))[0];
 const setSession = value => tmux("set-option", "-p", "-t", "%0", "@heeler-session", value);
 const screen = () => tmux("capture-pane", "-p", "-t", "%0", "-S", "-100");
 let client, response = "";

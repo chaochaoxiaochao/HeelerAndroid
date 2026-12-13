@@ -76,17 +76,24 @@ function mount(el, content) {
   if (el === overlay) modalRevision++;
   el.querySelectorAll("[data-action]").forEach((b) => actions.delete(+b.dataset.action));
   el.innerHTML = content;
+  if (el === overlay) {
+    // aria-modal alone does not stop WebView from activating a covered key.
+    for (const background of [main, nav]) background.toggleAttribute("inert", !!el.childElementCount);
+  }
   if (el === overlay || el.id === "dirPicker") {
     const sheet = el === overlay ? el.querySelector(".sheet") : el;
     if (sheet) {
       sheet.setAttribute("role","dialog");
       sheet.setAttribute("aria-modal","true");
       sheet.insertAdjacentHTML("beforeend", '<div class="sheetGrip" aria-hidden="true"></div>');
+      sheet.tabIndex = -1;
+      sheet.focus({ preventScroll: true });
     }
   }
 }
 document.addEventListener("click", async (e) => {
   if (e.target === overlay) return overlay.querySelector("[data-edited],[data-busy]") ? undefined : dismiss();
+  if (overlay.childElementCount && !overlay.contains(e.target)) return;
   let b = e.target.closest("button[data-action]");
   if (!b || b.disabled) return;
   let fn = actions.get(+b.dataset.action);
@@ -143,14 +150,27 @@ function back() {
   if (overlay.childElementCount) return dismiss();
   if (closeSwipe()) return;
   if (typeof settingsBack==="function" && settingsBack()) return;
-  if (main.classList.contains("hostDetail024")) return go(4);
+  if (main.classList.contains("hostDetail024")) return $("#content").returnToParent();
   if (current && more) return hideInput();
   if (current) return leave();
   if (tab !== 0) return go(0);
   if (window.Android) call("exit");
 }
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && overlay.childElementCount) back();
+  if (!overlay.childElementCount || e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Escape") return back();
+  if (e.key !== "Tab" || e.ctrlKey || e.altKey || e.metaKey) return;
+  // Keep external keyboards inside the current sheet, including older WebViews
+  // without inert. A directory picker can be stacked above its parent form.
+  const sheet = $("#dirPicker") || overlay.querySelector(".sheet");
+  if (!sheet) return;
+  const items = [...sheet.querySelectorAll("button,input,select,textarea,a[href],[tabindex]")]
+    .filter(el => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length && !el.closest("[inert]"));
+  const index = items.indexOf(document.activeElement);
+  if (index < 0 || index === (e.shiftKey ? 0 : items.length - 1)) {
+    e.preventDefault();
+    (items[e.shiftKey ? items.length - 1 : 0] || sheet).focus();
+  }
 });
 let hosts = [],
   pub = "",
@@ -175,6 +195,7 @@ const all = () => hosts.flatMap((h) => (h.online ? h.items || [] : []));
 const hostVisible = (h) => !filter || (filter instanceof Set ? filter.has(h.id) : h.id === filter);
 const chosen = () => all().filter((p) => hostVisible(p.host));
 const palette = {
+  error: "var(--red)",
   blocked: "var(--red)",
   running: "var(--green)",
   working: "var(--green)",
@@ -183,6 +204,11 @@ const palette = {
   unknown: "#414145",
 };
 const color = (p) => palette[p.status] || "#606068";
+const agentStatusLabels = new Map([
+  ["blocked", "等待回应"], ["working", "运行中"], ["running", "运行中"],
+  ["done", "已完成"], ["idle", "空闲"], ["error", "错误"], ["unknown", ""],
+]);
+const agentStatusTitle = (status) => agentStatusLabels.get(status) ?? status;
 const dot = (p) => '<i class="dot" style="color:' + color(p) + '"></i>';
 const diff = (p) =>
   p.diff?.some(Boolean)
@@ -279,6 +305,7 @@ function resetMode() {
   collapsed.clear();
   drafts.clear();
   pendingDirect.clear();
+  uncertainDrafts.clear();
   terminalDrafts.clear();
 }
 function startDemo() {
@@ -501,7 +528,7 @@ function agents() {
       const work=[fields.has("group") && p.group,fields.has("cwd") && dir].filter(Boolean).join(" · ");
       const kind = p.kind==="pi" ? "π" : p.kind;
       const desc=[fields.has("kind") && kind,work,
-        fields.has("backend") && p.backend,fields.has("status") && p.status].filter(Boolean).join(" - ");
+        fields.has("backend") && p.backend,fields.has("status") && agentStatusTitle(p.status)].filter(Boolean).join(" - ");
       const meta=(fields.has("host")?esc(host.name):"")+(fields.has("diff") && diff(p)?"　"+diff(p):"");
       html+=listButton(p,btn(mark(p)+'<span class="grow clip agentText"><span class="agentHead"><b class="clip">'+
         pinMark(p)+esc(p.name)+'</b>'+(meta?'<span class="sub clip">'+meta+'</span>':'')+
@@ -600,7 +627,8 @@ function refresh() {
   if (current || nav.hidden || !$("#content") || listBusy()) return;
   if (tab === 0) agents();
   else if (tab === 1) terminals();
-  else if (tab === 4) hostList();
+  else if (tab === 3) refreshUsage();
+  else if (tab === 4 || main.classList.contains("hostDetail024")) hostList();
 }
 async function reconnect(h) {
   if (h.connecting) return;
@@ -618,15 +646,16 @@ async function reconnect(h) {
     else refresh();
   }
 }
-function hostInfo(h) {
+function hostInfo(h, returnToParent) {
   if (!hosts.includes(h) || h.removing) return;
-  if (tab !== 4 || current) go(4);
+  if ((!returnToParent && tab !== 4) || current) go(4);
   closeSwipe();
   main.className = "hostDetail024";
   main.scrollTop = 0;
   mount(main, '<div id="content"></div>');
   const page = $("#content");
   page.machine = h;
+  page.returnToParent = returnToParent || (() => go(4));
   if (!h.coreVersion && !h.scanWarning) hostCoreVersion(h);
   refreshHostDetails();
 }
@@ -970,6 +999,32 @@ function sameCreationGroup(a, b) {
   );
 }
 
+// A concurrent periodic poll may have started before the user confirmed.
+// Wait for it to settle, then request our own snapshot instead of using it.
+async function refreshLaunchTargets(h, active) {
+  for (let wait = 0; h.busy && active() && wait < 40; wait++)
+    await new Promise(resolve => setTimeout(resolve, 50));
+  if (!active() || !h.online || h.busy) return false;
+  await inventory(h);
+  return active() && h.online;
+}
+function createdPane(h, created, backend, cwd, kind) {
+  const candidates = h.items.filter(p => p.host === h && p.backend === backend && p.id === created.id);
+  if (candidates.length !== 1) return;
+  const p = candidates[0];
+  const program = value => String(value || "").toLowerCase().replace(/^claude-code$/, "claude");
+  if (p.cwd !== cwd || p.agent !== !!kind || (kind && program(p.kind) !== program(kind))) return;
+  if (backend === "tmux") {
+    if (tmuxIdentity(p) !== created.identity || p.dead !== "0") return;
+    if (kind && ![program(kind), "node", "bun"].includes(program(p.command))) return;
+  } else if (backend === "herdr") {
+    if (!created.terminal || p.terminal !== created.terminal || p.workspace !== created.workspace) return;
+  } else if (backend === "core") {
+    if (!created.core?.id || p.core?.id !== created.core.id || p.core.socket !== created.core.socket ||
+        p.core.session !== created.core.session) return;
+  } else return;
+  return p;
+}
 function newPane(agent, base) {
   let online = hosts.filter((h) => h.online && hostVisible(h));
   if (!online.length) return go(4);
@@ -1046,22 +1101,18 @@ function newPane(agent, base) {
             }
             if (!cwd.startsWith("/")) throw Error("请输入绝对路径");
             if (backend === "ssh") return shell(h, cwd);
-            let id = await createPane(h, backend, cwd, kind, name, hasBase ? base.workspace : undefined);
-            if (!source.isConnected || h !== targetHost || !hosts.includes(h)) return;
-            await inventory(h);
-            if (!source.isConnected || h !== targetHost || !hosts.includes(h)) return;
+            const identity = historyIdentity(h);
+            const active = () => source.isConnected && h === targetHost && hosts.includes(h) &&
+              historyIdentity(h) === identity;
+            const created = await createPane(h, backend, cwd, kind, name, hasBase ? base.workspace : undefined, true);
+            const fresh = await refreshLaunchTargets(targetHost, active);
+            if (!active()) return;
             dismiss();
             refresh();
-            let p = h.items.find(
-              (v) =>
-                v.id === id &&
-                v.backend === backend &&
-                (!hasBase ||
-                  (backend === "core" && v.core?.id === base.core?.id) ||
-                  sameCreationGroup(base, v)),
-            );
-            if (p) openPane(p);
-            else toast("已创建，等待刷新");
+            const p = fresh && createdPane(h, created, backend, cwd, kind);
+            if (p && (!hasBase || (backend === "core" ? p.core.id === base.core?.id : sameCreationGroup(base,p))))
+              openPane(p);
+            else toast("已请求创建，无法确认新窗格，请在列表核对");
           },
           "primary",
         ),
@@ -1079,6 +1130,7 @@ function shell(host, cwd) {
 setInterval(async () => {
   if (demo || document.hidden || (!current && nav.hidden)) return;
   await Promise.all(hosts.map(inventory));
+  if (current) updateComposerAction(current);
   updateAgentStatus();
   refresh();
 }, 5500);

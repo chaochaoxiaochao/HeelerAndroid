@@ -49,6 +49,21 @@
 .tab3 .blank { background:repeating-linear-gradient(-45deg,#363639 0 1px,transparent 1px 2.86px) }
 .tab3 .legend i { width:10px; height:10px }
 .tab3 .legend .today { margin-left:auto }
+/* Match the light system palette and keep the legend in step with its cells. */
+.sLight .tab3 .usage-summary .metric { color:var(--ink) }
+.sLight .tab3 .usage-switch .on { background:#fff; color:var(--ink); box-shadow:0 1px 3px #0002 }
+.sLight .tab3 .usage-switch .segment { background:#dedee3 }
+.sLight .tab3 .limit-ring circle:first-child { stroke:#e5e5ea }
+.sLight .tab3 .usage-plot > line { stroke:#c7c7cc }
+.sLight .tab3 #cursor circle { fill:var(--card) }
+.sLight .tab3 .heat0 { background:#f0f0f0 }
+.sLight .tab3 .heat1 { background:#d6d6d6 }
+.sLight .tab3 .heat2 { background:#b3b3b3 }
+.sLight .tab3 .heat3 { background:#737373; color:#fff }
+.sLight .tab3 .heat4 { background:#262626; color:#fff }
+.sLight .tab3 .blank { background:repeating-linear-gradient(-45deg,#d1d1d6 0 1px,transparent 1px 2.86px) }
+.sLight .tab3 .week i { color:#636367 }
+.sLight { --usage-claude:#d97757; --usage-codex:#1c1c1e; --usage-agy:#3186ff }
 @media(max-width:375px){
   .tab3 .usage-switch button { font-size:12px }
   .tab3 .chart .sub { font-size:12px; column-gap:9px }

@@ -16,8 +16,14 @@ function call(op, p = {}) {
           p = { tid: p.tid, text: tmuxResize(port) };
         }
       } else if (op === "input") {
-        if (!port.ready) throw Error(port.failed ? tmuxChanged : "正在连接 tmux，请稍候");
-        p = { tid: p.tid, text: tmuxEncodedInput(port.p, p.text) };
+        try {
+          if (!port.ready) throw Error(port.failed ? tmuxChanged : "正在连接 tmux，请稍候");
+          p = { tid: p.tid, text: tmuxEncodedInput(port.p, p.text) };
+        } catch (error) {
+          // No bytes reached the native bridge. Retrying cannot duplicate them.
+          error.deliveryUnknown = false;
+          throw error;
+        }
       }
     }
     const id = ++serial;
@@ -117,15 +123,34 @@ const tmuxFields = [
 // Some tmux releases (including 3.4) quote $NAME on stdout but compare
 // unquoted bytes inside if-shell -F. Probe that behavior on the same line.
 const tmuxListFormat = tmuxFields.map(x => "#{" + x + "}").join("\t") + "\t#{a:36}A";
+// pane_pid often identifies a long-lived interactive shell. Sample the
+// foreground process group at discovery as well as on every write. Both
+// Darwin and Linux support a comma-separated PID list and headerless ps.
+// One batch per inventory keeps this independent of the number of panes.
+function tmuxInventoryCommand() {
+  const pidField = tmuxFields.indexOf("pane_pid") + 1;
+  const script = [
+    "rows=$(tmux list-panes -a -F " + quote(tmuxListFormat) + ") || exit 1",
+    'printf "%s\\n" "$rows"',
+    'pids=$(printf "%s\\n" "$rows" | awk -F "\\t" ' +
+      quote("{p=$" + pidField + '} p ~ /^[1-9][0-9]*$/ && !seen[p]++ {printf "%s%s", sep, p; sep=","}') + ")",
+    'if [ -n "$pids" ]; then LC_ALL=C ps -o pid=,tpgid= -p "$pids" 2>/dev/null || :; fi',
+  ].join("\n");
+  return "/bin/sh -c " + quote(script);
+}
 function tmuxSessionOutput(p) {
   const raw = p.tmuxSession || "";
   return p.tmuxQuotesDollar ? raw.replace(/\$(?=[A-Za-z_{])/g, () => "\\$") : raw;
 }
 function fromTmux(host, raw) {
-  return raw
-    .trimEnd()
-    .split("\n")
-    .filter(Boolean)
+  const lines = raw.split("\n");
+  const groups = new Map();
+  for (const line of lines) {
+    const pair = /^\s*([1-9]\d*)\s+([1-9]\d*)\s*$/.exec(line);
+    if (pair) groups.set(pair[1], pair[2]);
+  }
+  return lines
+    .filter((line) => line.startsWith("%"))
     .map((line) => {
       let [
         id,
@@ -153,9 +178,13 @@ function fromTmux(host, raw) {
       kind = meta.app || kind;
       let agent =
         /^(claude|codex|gemini|aider|opencode|pi|droid|amp|agy|kiro-cli|grok)$/i.test(kind) || !!status;
+      // Shells intentionally change jobs. Only bind an Agent to its job.
+      const foreground = agent ? groups.get(pid) : undefined;
       return {
         host,
-        key: [host.id, "t", serverPid, serverStart, workspace, windowID, id, pid, tmuxSession].join(":"),
+        key: [host.id, "t", serverPid, serverStart, workspace, windowID, id, pid,
+          ...(agent ? [foreground] : []), tmuxSession].join(":"),
+        foreground,
         windowID,
         serverStart,
         dead,
@@ -173,7 +202,7 @@ function fromTmux(host, raw) {
         name: name || kind,
         kind,
         cwd,
-        status: ["blocked", "running", "working", "done", "idle"].includes(status) ? status : "idle",
+        status: ["blocked", "running", "working", "done", "idle", "error"].includes(status) ? status : "idle",
         workspace,
       };
     })
@@ -186,8 +215,8 @@ async function inventory(h) {
     let start = Date.now();
     let tmux = await exec(
       h,
-      "if command -v tmux >/dev/null; then echo tmux; tmux list-panes -a -F " +
-        quote(tmuxListFormat) +
+      "if command -v tmux >/dev/null; then echo tmux; " +
+        tmuxInventoryCommand() +
         " 2>/dev/null || :; fi; if test -S " +
         quote(h.socket) +
         "; then echo __HERDR__; fi",
@@ -229,8 +258,8 @@ async function inventory(h) {
       let old = h.items?.find((a) => a.key === p.key);
       if (old) {
         p.diff = old.diff;
-        if (old.status !== p.status && ["blocked", "done"].includes(p.status) && localStorage.notify === "1")
-          call("notify", { id: p.key, text: p.name + " · " + p.status }).catch(showError);
+        if (p.agent && old.status !== p.status && ["blocked", "done", "error"].includes(p.status) && localStorage.notify === "1")
+          call("notify", { id: p.key, text: p.name + " · " + agentStatusTitle(p.status) }).catch(showError);
       }
     }
     h.items = items;
@@ -295,6 +324,13 @@ function tmuxTarget(p) {
 function tmuxIdentity(p) {
   return [p.serverPid, p.serverStart, p.workspace, p.windowID, p.id, p.pid, 0].join(":");
 }
+function tmuxForegroundCheck(p) {
+  if (!/^[1-9]\d*$/.test(p.pid) || !/^[1-9]\d*$/.test(p.foreground))
+    throw Error("无法核实 tmux 前台进程，请检查主机的 ps 命令，刷新后重新打开。");
+  // Only the two validated integers can enter this control-mode shell test.
+  return 'LC_ALL=C ps -o tpgid= -p ' + p.pid +
+    ' 2>/dev/null | grep -Eq "^[[:space:]]*' + p.foreground + '[[:space:]]*$"';
+}
 function tmuxGuard(p, forInput = false) {
   const t = quote(tmuxTarget(p));
   const format =
@@ -312,7 +348,9 @@ function tmuxGuard(p, forInput = false) {
     quote(format) +
     ') && [ "$state" = ' +
     quote(value) +
-    " ] || { echo " +
+    " ]" +
+    (p.agent ? " && " + tmuxForegroundCheck(p) : "") +
+    " || { echo " +
     quote(tmuxChanged) +
     " >&2; exit 1; }\n"
   );
@@ -330,6 +368,7 @@ function forgetTmux(id) {
 }
 function tmuxControl(p, id = uid()) {
   const target = quote(tmuxTarget(p));
+  const guard = tmuxGuard(p);
   const marker = uid();
   const state = { p, marker, ready: false, failed: false, cols: 0, rows: 0 };
   tmuxPorts.set(id, state);
@@ -341,7 +380,7 @@ function tmuxControl(p, id = uid()) {
     tmuxIDFormat +
     ":#{cursor_x}:#{cursor_y}:#{bracket_paste_flag}:#{alternate_on}:#{cursor_flag}";
   const script =
-    tmuxGuard(p) +
+    guard +
     "stty raw -echo || exit 1\n" +
     "exec tmux -u -N -C attach-session -E -t " +
     quote(p.workspace) +
@@ -376,8 +415,13 @@ function tmuxEncodedInput(p, text) {
     checks.push("#{==:#{pane_current_command}," + p.command + "}");
   }
   const condition = checks.reduce((a, b) => "#{&&:" + a + "," + b + "}");
-  const begin = "if-shell -F -t " + target + " " + quote(condition) + " { send-keys -H -t " + target + " ";
-  const end = " } { display-message -p heeler-stale }\n";
+  // A foreground switch can happen between inventory polls, even when
+  // command, pane and session hint never change. Queue the job check on
+  // this control client, then revalidate the tmux state before each chunk.
+  const checkJob = p.agent ? "if-shell -t " + target + " " + quote(tmuxForegroundCheck(p)) + " { " : "";
+  const begin = checkJob + "if-shell -F -t " + target + " " + quote(condition) + " { send-keys -H -t " + target + " ";
+  const stale = " } { display-message -p heeler-stale }";
+  const end = stale + (p.agent ? stale : "") + "\n";
   const bytes = new TextEncoder().encode(text);
   const commands = [];
   for (let i = 0; i < bytes.length; i += 512) {
@@ -501,8 +545,20 @@ function attachCommand(p, takeover, tid) {
   if (p.backend === "tmux") return tmuxControl(p, tid);
   return inDir(p) + 'exec "$SHELL" -l';
 }
-async function createPane(h, backend, cwd, kind, name, workspace) {
-  if (backend === "core") return coreCreate(h, cwd, kind, name);
+// Capture identity in the creation response itself. A later display-message
+// could already refer to a different tmux server reusing the same pane ID.
+function tmuxCreatedPane(raw) {
+  const identity = raw.trim();
+  const parts = /^[1-9]\d*:[1-9]\d*:\$\d+:@\d+:(%\d+):[1-9]\d*:0$/.exec(identity);
+  if (!parts) throw Error("无法确认新窗格，请刷新并检查主机");
+  return { id: parts[1], identity };
+}
+async function createPane(h, backend, cwd, kind, name, workspace, withIdentity = false) {
+  if (backend === "core") {
+    const core = h.core;
+    const id = await coreCreate(h, cwd, kind, name);
+    return withIdentity ? { id, core } : id;
+  }
   if (backend === "herdr") {
     let result = await rpc(h, workspace ? "tab.create" : "workspace.create", {
       cwd,
@@ -514,22 +570,24 @@ async function createPane(h, backend, cwd, kind, name, workspace) {
       await new Promise((r) => setTimeout(r, 500));
       await rpc(h, "agent.start", { kind, name, pane_id: result.root_pane.pane_id });
     }
-    return result.root_pane.pane_id;
+    const { pane_id: id, terminal_id: terminal, workspace_id: space } = result.root_pane;
+    return withIdentity ? { id, terminal, workspace: space } : id;
   }
   if (backend === "tmux") {
     let cmd = workspace ? "new-window -t " + quote(workspace + ":") : "new-session";
-    return (
+    const created = tmuxCreatedPane(
       await exec(
         h,
         "tmux " +
           cmd +
-          " -d -P -F '#{pane_id}' -c " +
+          " -d -P -F " + quote(tmuxIDFormat) + " -c " +
           quote(cwd.replace(/;$/, "\\;")) +
           " -n " +
           quote(name.replace(/;$/, "\\;")) +
           (kind ? " " + quote(kind) : ""),
       )
-    ).trim();
+    );
+    return withIdentity ? created : created.id;
   }
 }
 async function readOutput(p) {
@@ -567,31 +625,46 @@ async function promptAgent(p, text) {
       const prefix = quote([tmuxIdentity(p), p.command, "0", "0", tmuxSessionOutput(p), ""].join(":"));
       const target = quote(tmuxTarget(p)),
         buffer = "heeler-" + uid();
-      // Recheck the foreground process group immediately before paste and Enter.
+      // A missing SSH reply is ambiguous. Only a definite pre-paste failure
+      // may skip the Composer's confirmation before the next attempt.
+      const beforePaste = "[heeler-before-paste]";
       const script = [
         "set -eu",
         "buf=" + buffer,
+        "staged=0",
+        "cleanup() {",
+        '  if [ "$staged" = 0 ]; then echo "' + beforePaste + '" >&2; fi',
+        '  tmux -N delete-buffer -b "$buf" 2>/dev/null || :',
+        "}",
+        "trap cleanup EXIT",
         "verify() {",
-        "  state=$(tmux display-message -p -t " + target + " " + probe + ") || exit 1",
-        "  case \"$state\" in *:state=blocked|*:state=blocked:*) echo 'Agent 正在等待确认' >&2;exit 1;; esac",
+        "  state=$(tmux -N display-message -p -t " + target + " " + probe + ") || return 1",
+        "  case \"$state\" in *:state=blocked|*:state=blocked:*) echo 'Agent 正在等待确认' >&2;return 1;; esac",
         '  case "$state" in ' +
           prefix +
           "1:*" +
           (text.includes("\n") ? "" : "|" + prefix + ":*") +
-          ") ;; *) echo 'Agent、输入模式或会话已改变' >&2;exit 1;; esac",
-        "  ps -o tpgid= -p " + p.pid + " | tr -d ' '",
+          ") ;; *) echo 'Agent、输入模式或会话已改变' >&2;return 1;; esac",
+        "  " + tmuxForegroundCheck(p) + " || { echo 'tmux 前台进程已变化或无法核实，请重新打开。' >&2;return 1; }",
         "}",
-        "fg=$(verify) || exit 1",
-        'case "$fg" in ""|*[!0-9]*) exit 1;; esac',
-        "trap 'tmux delete-buffer -b \"$buf\" 2>/dev/null || :' EXIT",
-        "printf %s " + quote(text) + ' | tmux load-buffer -b "$buf" -',
-        '[ "$fg" = "$(verify)" ] || exit 1',
-        'tmux paste-buffer -p -r -d -b "$buf" -t ' + target,
+        "verify || exit 1",
+        "printf %s " + quote(text) + ' | tmux -N load-buffer -b "$buf" -',
+        "verify || exit 1",
+        "staged=1",
+        'tmux -N paste-buffer -p -r -d -b "$buf" -t ' + target,
         "sleep 0.15",
-        '[ "$fg" = "$(verify)" ] || { echo "已粘贴，未按回车，请检查终端" >&2;exit 1; }',
-        "tmux send-keys -t " + target + " Enter",
+        'verify || { echo "已粘贴，未按回车，请检查终端" >&2;exit 1; }',
+        "tmux -N send-keys -t " + target + " Enter",
       ].join("\n");
-      return await exec(p.host, "/bin/sh -c " + quote(script));
+      try {
+        return await exec(p.host, "/bin/sh -c " + quote(script));
+      } catch (error) {
+        const message = error.message.trim();
+        if (message.endsWith(beforePaste))
+          throw Error(message.slice(0, -beforePaste.length).trim() || tmuxChanged);
+        error.deliveryUnknown = true;
+        throw error;
+      }
     }
     const stop = Date.now() + 10000;
     for (;;) {
@@ -631,7 +704,7 @@ function transcriptMessages(data, codex) {
       continue;
     }
     if (codex) {
-      if (r.type !== "response_item" || r.payload?.type !== "message") continue;
+      if (r?.type !== "response_item" || r.payload?.type !== "message") continue;
       r = r.payload;
     } else {
       if (!["user", "assistant"].includes(r?.type) || r.isMeta || r.isSidechain) continue;
@@ -653,33 +726,115 @@ function transcriptMessages(data, codex) {
   }
   return messages;
 }
-async function transcript(p) {
+// The SSH bridge decodes stdout as UTF-8. Carry the split JSONL record as
+// bytes until its beginning arrives so a page can start inside an emoji.
+const transcriptPageBytes = 786432;
+function transcriptStat(value) {
+  const m = /^(\d+:\d+):(\d+):(.+)$/.exec(value.trim());
+  if (!m || !Number.isSafeInteger(Number(m[2]))) throw Error("无法读取会话信息");
+  return { file: m[1], size: Number(m[2]), modified: m[3] };
+}
+function transcriptFileCommand(path) {
+  // GNU and BSD stat. Include the inode and modification time so a replaced
+  // or rewritten file with the same length invalidates the old pages.
+  return "f=" + quote(path) + '; test -f "$f" && test ! -L "$f" || exit 1; ' +
+    'stat -c "%d:%i:%s:%y" "$f" 2>/dev/null || stat -f "%d:%i:%z:%Fm" "$f"';
+}
+async function transcriptRange(p, path, start, end, expected) {
+  const count = end - start;
+  if (count <= 0 || count > transcriptPageBytes) throw Error("会话范围无效");
+  const raw = await exec(p.host, "tail -c +" + (start + 1) + " < " + quote(path) +
+    " | head -c " + count + " | base64; printf '\\n'; " + transcriptFileCommand(path));
+  const split = raw.trimEnd().lastIndexOf("\n");
+  const after = transcriptStat(raw.slice(split + 1));
+  if (split < 0 || after.file !== expected.file || after.size < expected.size ||
+      (after.size === expected.size && after.modified !== expected.modified)) throw Error("会话文件已变化");
+  const binary = atob(raw.slice(0, split));
+  if (binary.length !== count) throw Error("会话读取不完整");
+  const bytes = new Uint8Array(count);
+  for (let i = 0; i < count; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+// Older reads and live refreshes share only the mounted view's state. Polls
+// transfer metadata alone when unchanged and only the added bytes on growth.
+async function transcript(p, state = {}, older = false, active = () => true) {
   const ref = p.session;
   if (!ref || !["codex", "claude", "claude-code"].includes(ref.agent)) return null;
-  const codex = ref.agent === "codex",
-    id = ref.value;
-  if (!p.transcriptPath) {
-    const root = p.host.home + (codex ? "/.codex/sessions/" : "/.claude/projects/");
-    if (ref.kind === "path" && id.startsWith(root) && !id.includes("/../") && id.endsWith(".jsonl"))
-      p.transcriptPath = id;
+  const codex = ref.agent === "codex", id = ref.value;
+  const root = p.host.home + (codex ? "/.codex/sessions/" : "/.claude/projects/");
+  const key = JSON.stringify([p.host.id,root,ref.agent,ref.kind,id]);
+  if (state.key !== key) {
+    if (older) throw Error("会话已变化");
+    let path;
+    if (ref.kind === "path" && typeof id === "string" && id.startsWith(root) &&
+        !id.includes("/../") && id.endsWith(".jsonl")) path = id;
     else if (ref.kind === "id" && /^[a-zA-Z0-9_-]{8,100}$/.test(id)) {
       const mask = codex ? "rollout-*-" + id + ".jsonl" : id + ".jsonl";
-      const match = (
-        await exec(p.host, "find " + quote(root) + " -type f -name " + quote(mask) + " -print -quit")
-      ).trim();
-      if (!match.startsWith(root)) return null;
-      p.transcriptPath = match;
-    } else return null;
+      path = (await exec(p.host, "find " + quote(root) + " -type f -name " + quote(mask) + " -print -quit")).trim();
+    }
+    if (!path?.startsWith(root) || /[\r\n\0]/.test(path) || !active()) return null;
+    Object.assign(state, {key, path, meta:null, rows:null, offset:0});
   }
-  let file = quote(p.transcriptPath);
-  let size = (await exec(p.host, "wc -c < " + file)).trim();
-  if (p.size === size && p.history) return p.history;
-  const data = await exec(p.host, "tail -c 786432 < " + file);
-  const messages = transcriptMessages(data, codex);
-  if (!messages.length) return null;
-  p.size = size;
-  p.history = messages;
-  return messages;
+  const previous = state.meta;
+  const meta = transcriptStat(await exec(p.host, transcriptFileCommand(state.path)));
+  if (!active()) return null;
+  const sameFile = previous && previous.file === meta.file;
+  const unchanged = sameFile && previous.size === meta.size && previous.modified === meta.modified;
+  const grew = sameFile && previous.size < meta.size;
+  if (unchanged && !older) return state.rows;
+  if (older && (!state.offset || !(unchanged || grew))) throw Error("会话文件已变化");
+  if (!meta.size) {
+    Object.assign(state, {meta, offset:0, rows:null, mark:null});
+    return null;
+  }
+  const end = older ? state.offset : meta.size;
+  // Replay a final unterminated JSON line if the writer just finished it.
+  // Keep a short overlap to detect truncation followed by rapid regrowth.
+  const append = !older && grew && state.mark && end - state.replay <= transcriptPageBytes;
+  const start = append ? state.replay : Math.max(0, end - transcriptPageBytes);
+  let bytes = await transcriptRange(p, state.path, start, end, meta);
+  if (!active()) return null;
+  if (append && !state.mark.every((v,i) => bytes[previous.size - start - state.mark.length + i] === v)) {
+    state.meta = null;
+    return transcript(p, state, false, active);
+  }
+  if (older && state.head) {
+    const joined = new Uint8Array(bytes.length + state.head.length);
+    joined.set(bytes);
+    joined.set(state.head, bytes.length);
+    bytes = joined;
+  }
+  // Read backward to LF before decoding. A record spanning more than two
+  // full windows cannot consume unbounded memory or hide older records.
+  let boundary = append ? state.open - start : 0;
+  if (!append && start) {
+    const newline = bytes.indexOf(10);
+    boundary = newline < 0 ? bytes.length : newline + 1;
+  }
+  const decoder = new TextDecoder();
+  const decoded = transcriptMessages(decoder.decode(bytes.subarray(boundary)), codex);
+  if (!append) {
+    state.offset = start;
+    state.head = start && boundary <= transcriptPageBytes ? bytes.slice(0, boundary) : null;
+    state.incomplete = (older && state.incomplete) || (start > 0 && boundary > transcriptPageBytes);
+  }
+  if (older) {
+    state.rows = decoded.concat(state.rows || []);
+  } else {
+    state.meta = meta;
+    state.mark = bytes.slice(-64);
+    state.open = start + bytes.lastIndexOf(10) + 1;
+    state.replay = Math.min(state.open, end - state.mark.length);
+    // The last record is allowed to omit LF. Drop its previous projection
+    // before replaying it, without deduplicating legitimate repeated prompts.
+    const rows = append ? (state.rows || []).slice(0, state.complete) : [];
+    state.rows = rows.concat(decoded);
+    state.complete = state.rows.length - (state.open < end && state.open >= start + boundary
+      ? transcriptMessages(decoder.decode(bytes.subarray(state.open - start)), codex).length : 0);
+  }
+  if (older) state.complete += decoded.length;
+  if (!state.rows.length && !state.offset && !state.incomplete) state.rows = null;
+  return state.rows;
 }
 
 // Early Herdr TUI capability queries would otherwise be answered by xterm

@@ -11,13 +11,21 @@ let terminal,
 const drafts = new Map();
 // Track only whether this phone has typed a potentially unfinished line.
 // Never store the actual PTY keystrokes or assume a remote editor is empty.
-const pendingDirect = new Set();
+const pendingDirect = new Map();
 const pendingWarning = "刚才直输的文字可能还在终端输入行。继续发送可能会把两段文字一起提交。";
 function noteDirect(p, text) {
   if (!p?.agent || !text) return;
   const id = targetID(p);
-  if (text === "\r" || text === "\x03" || text === "\x15") pendingDirect.delete(id);
-  else if (!text.startsWith("\x1b") && /[^\x00-\x1f\x7f]/.test(text)) pendingDirect.add(id);
+  if (text === "\r" || text === "\x03" || text === "\x15") {
+    // A rejected write must leave the warning up. An older acknowledgement
+    // must never clear characters already typed on the next line.
+    const revision = pendingDirect.get(id);
+    return () => {
+      if (revision && pendingDirect.get(id) === revision) pendingDirect.delete(id);
+    };
+  }
+  if (text.startsWith("\x1b[200~") || (!text.startsWith("\x1b") && /[^\x00-\x1f\x7f]/.test(text)))
+    pendingDirect.set(id, Symbol());
 }
 /*
 Palette data from https://github.com/mbadolato/iTerm2-Color-Schemes
@@ -68,12 +76,12 @@ const themes = {
     "#073642 #dc322f #859900 #b58900 #268bd2 #d33682 #2aa198 #bbb5a2 #002b36 #cb4b16 #586e75 #657b83 #839496 #6c71c4 #93a1a1 #fdf6e3 #fdf6e3 #657b83 #657b83 #eee8d5 #eee8d5 #586e75",
   ],
   Catppuccin: [
-    "#45475a #f38ba8 #a6e3a1 #f9e2af #89b4fa #f5c2e7 #94e2d5 #bac2de #585b70 #f7aec2 #c2ecbf #fcd682 #aeccfc #f398da #b1eae1 #a6adc8 #1e1e2e #cdd6f4 #f5e0dc #1e1e2e #f5e0dc #1e1e2e",
-    "#bcc0cc #d20f39 #40a02b #df8e1d #1e66f5 #ea76cb #179299 #5c5f77 #acb0be #e7103f #46b02f #e49931 #3878f6 #ef95d7 #19a1a8 #6c6f85 #eff1f5 #4c4f69 #dc8a78 #eff1f5 #dc8a78 #eff1f5",
+    "#45475a #f38ba8 #a6e3a1 #f9e2af #89b4fa #f5c2e7 #94e2d5 #a6adc8 #585b70 #f37799 #89d88b #ebd391 #74a8fc #f2aede #6bd7ca #bac2de #1e1e2e #cdd6f4 #f5e0dc #1e1e2e #585b70 #cdd6f4",
+    "#5c5f77 #d20f39 #40a02b #df8e1d #1e66f5 #ea76cb #179299 #acb0be #6c6f85 #de293e #49af3d #eea02d #456eff #fe85d8 #2d9fa8 #bcc0cc #eff1f5 #4c4f69 #dc8a78 #eff1f5 #acb0be #4c4f69",
   ],
   "Tokyo Night": [
-    "#15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #ff899d #9fe044 #faba4a #8db0ff #c7a9ff #a4daff #c0caf5 #1a1b26 #c0caf5 #c0caf5 #1a1b26 #283457 #c0caf5",
-    "#e9e9ed #f52a65 #587539 #8c6c3e #2e7de9 #9854f1 #007197 #6172b0 #a1a6c5 #ff4774 #5c8524 #a27629 #358aff #a463ff #007ea8 #3760bf #e1e2e7 #3760bf #3760bf #e1e2e7 #99a7df #3760bf",
+    "#15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6 #414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5 #1a1b26 #c0caf5 #c0caf5 #1a1b26 #283457 #c0caf5",
+    "#e9e9ed #f52a65 #587539 #8c6c3e #2e7de9 #9854f1 #007197 #6172b0 #a1a6c5 #f52a65 #587539 #8c6c3e #2e7de9 #9854f1 #007197 #3760bf #e1e2e7 #3760bf #3760bf #e1e2e7 #99a7df #3760bf",
   ],
   Gruvbox: [
     "#282828 #cc241d #98971a #d79921 #458588 #b16286 #689d6a #a89984 #928374 #fb4934 #b8bb26 #fabd2f #83a598 #d3869b #8ec07c #ebdbb2 #282828 #ebdbb2 #ebdbb2 #282828 #665c54 #ebdbb2",
@@ -108,8 +116,8 @@ const themes = {
     "#7a8478 #e67e80 #9ab373 #c1a266 #7fbbb3 #d699b6 #83c092 #b2af9f #a6b0a0 #f85552 #8da101 #dfa000 #3a94c5 #df69ba #35a77c #fffbef #efebd4 #5c6a72 #f57d26 #eaedc8 #eaedc8 #5c6a72",
   ],
   GitHub: [
-    "#2f3742 #ff7b72 #3fb950 #d29922 #58a6ff #be8fff #39c5cf #f0f6fc #656c76 #ffa198 #56d364 #e3b341 #79c0ff #d2a8ff #56d4dd #ffffff #0d1117 #f0f6fc #2f81f7 #6fc1ff #f0f6fc #0d1117",
-    "#1f2328 #cf222e #116329 #4d2d00 #0969da #8250df #1b7c83 #59636e #393f46 #a40e26 #1a7f37 #633c01 #218bff #a475f9 #3192aa #818b98 #ffffff #1f2328 #0969da #3c9cff #1f2328 #ffffff",
+    "#484f58 #ff7b72 #3fb950 #d29922 #58a6ff #bc8cff #39c5cf #b1bac4 #6e7681 #ffa198 #56d364 #e3b341 #79c0ff #d2a8ff #56d4dd #ffffff #0d1117 #e6edf3 #2f81f7 #6fc1ff #e6edf3 #0d1117",
+    "#24292f #cf222e #116329 #4d2d00 #0969da #8250df #1b7c83 #6e7781 #57606a #a40e26 #1a7f37 #633c01 #218bff #a475f9 #3192aa #8c959f #ffffff #1f2328 #0969da #3c9cff #1f2328 #ffffff",
   ],
   "Night Owl": [
     "#011627 #ef5350 #22da6e #addb67 #82aaff #c792ea #21c7a8 #ffffff #575656 #ef5350 #22da6e #ffeb95 #82aaff #c792ea #7fdbca #ffffff #011627 #d6deeb #7e57c2 #ffffff #5f7e97 #dfe5ee",
@@ -144,7 +152,7 @@ const themes = {
     "#f0edec #a8334c #4f6c31 #944927 #286486 #88507d #3b8992 #2c363c #b5a7a0 #94253e #3f5a22 #803d1c #1d5573 #7b3b70 #2b747c #4f5e68 #f0edec #2c363c #2c363c #f0edec #cbd9e3 #2c363c",
   ],
   "One Dark": [
-    "#21252b #e06c75 #98c379 #e5c07b #61afef #c678dd #56b6c2 #abb2bf #767676 #e06c75 #98c379 #e5c07b #61afef #c678dd #56b6c2 #abb2bf #21252b #abb2bf #528bff #21252b #323844 #abb2bf",
+    "#21252b #e06c75 #98c379 #e5c07b #61afef #c678dd #56b6c2 #abb2bf #767676 #e06c75 #98c379 #e5c07b #61afef #c678dd #56b6c2 #abb2bf #21252b #abb2bf #abb2bf #21252b #323844 #abb2bf",
   ],
   Snazzy: [
     "#000000 #fc4346 #50fb7c #f0fb8c #49baff #fc4cb4 #8be9fe #ededec #555555 #fc4346 #50fb7c #f0fb8c #49baff #fc4cb4 #8be9fe #ededec #1e1f29 #ebece6 #e4e4e4 #a9a9a9 #81aec6 #000000",
@@ -600,7 +608,7 @@ function composer(p) {
         "语音",
         "round",
       ) +
-      ib("arrow-up", () => send(p), "发送", "round send") +
+      ib("arrow-up", () => composerAction(p), "发送", "round send") +
       "</div>",
   );
   let d = $("#draft");
@@ -612,7 +620,7 @@ function composer(p) {
     if (d.selectionStart === d.value.length) d.scrollTop = d.scrollHeight;
     saveDraft(p, d.value);
     suggestSkills(p,d);
-    $(".send").disabled = composing || dispatchingDraft.has(targetID(p)) || !d.value.trim();
+    updateComposerAction(p);
     d.closest(".composer").classList.toggle("nonempty", !!d.value);
   };
   let composing = false;
@@ -630,7 +638,7 @@ function composer(p) {
     if (!d.isConnected || current !== p || overlay.childElementCount) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !composing && e.keyCode !== 229) {
       e.preventDefault();
-      $(".send").click();
+      if (d.value.trim()) $(".send").click();
     }
   };
 }
@@ -806,10 +814,7 @@ async function verifyPane(p, listTarget = null) {
   if (!p.host.online || !local || targetID(p) !== targetID(local)) throw Error(staleAgent);
   let items;
   if (p.backend === "tmux") {
-    const raw = await exec(
-      p.host,
-      "tmux list-panes -a -F " + quote(tmuxFields.map((x) => "#{" + x + "}").join("\t")),
-    );
+    const raw = await exec(p.host, tmuxInventoryCommand());
     items = fromTmux(p.host, raw);
   } else if (p.backend === "core") {
     items = (await coreInventory(p.host)) || [];
@@ -929,6 +934,8 @@ function closePane(p, listTarget = null) {
       p.host.items = p.host.items.filter((x) => targetID(x) !== targetID(p));
       if (isPinned(p)) setPin(p, false);
       drafts.delete(targetID(p));
+      uncertainDrafts.delete(targetID(p));
+      pendingDirect.delete(targetID(p));
       terminalDrafts.delete(targetID(p));
       returnDisabled.delete(targetID(p));
       if (current === p) leave();
@@ -1211,7 +1218,7 @@ function demoChat(p) {
     ["请检查 " + p.group + "，修复重复处理的问题。", example];
   return chatRows($("#screen"), p.messages.map((text, i) => ({ role: i % 2 ? "assistant" : "user", text })));
 }
-function chatNavigation(el) {
+function chatNavigation(el, pages = {}) {
   const group = $(".chatJump > div"), [up, down] = group.children;
   let following = true;
   const ceiling = () => el.getBoundingClientRect().top + parseFloat(getComputedStyle(el).paddingTop);
@@ -1219,12 +1226,14 @@ function chatNavigation(el) {
     if (!el.isConnected) return;
     following = el.scrollHeight - el.clientHeight - el.scrollTop < 3;
     const first = el.querySelector(".me");
-    up.hidden = !first || first.getBoundingClientRect().top >= ceiling() - 2;
-    down.hidden = following;
+    up.hidden = (!first || first.getBoundingClientRect().top >= ceiling() - 2) &&
+      !(el.scrollTop > 2 && el.querySelector(".chat-earlier"));
+    down.hidden = following && !pages.newer;
     group.hidden = up.hidden && down.hidden;
   };
   const jump = (direction, edge) => {
     if (!el.isConnected) return;
+    if (direction > 0 && pages.newer && (edge || following)) return pages.newer(edge);
     const top = ceiling();
     let dest = direction < 0 ? 0 : el.scrollHeight;
     if (!edge) {
@@ -1269,7 +1278,8 @@ function loadChat(p) {
   let el = $("#screen"),
     busy = false,
     last;
-  const sync = chatNavigation(el);
+  const pages = {}, state = {};
+  const sync = chatNavigation(el, pages);
   let statusKey;
   el.addEventListener("click", (e) => {
     const link = e.target.closest(".chat-file");
@@ -1282,17 +1292,82 @@ function loadChat(p) {
     sync();
     return;
   }
+  const target = targetID(p), home = p.host.home;
+  const mounted = () => el.isConnected && current === p && mode === "chat";
+  const live = () => mounted() && p.host.home === home && liveRow(p, target);
+  // Bound layout work separately from the SSH byte window. A page of
+  // one-line prompts can contain thousands of rows. Release it on navigation.
+  const step = 100, limit = 3 * step;
+  let first = 0, end = 0, pending = false, fetchingEarlier = false;
+  function show(from, to, direction) {
+    const rows = state.rows;
+    if (!rows || !live()) return;
+    const previous = chatSources.get(el)?.rows || [];
+    const index = direction < 0 ? 0 : previous.length - 1;
+    const anchor = direction && el.querySelector('[data-message="' + index + '"]');
+    const y = anchor && anchor.getBoundingClientRect().top;
+    first = from;
+    end = to;
+    const visible = rows.slice(first, end);
+    pages.newer = end < rows.length ? (latest) => {
+      const next = latest ? rows.length : Math.min(rows.length, end + step);
+      show(Math.max(latest ? 0 : first, next - (latest ? step : limit)), next, latest ? 0 : 1);
+    } : null;
+    el.innerHTML =
+      (first || state.offset ? '<button class="chat-earlier">加载更早的消息</button>' : "") +
+      (!first && state.incomplete ? '<small>部分超长记录无法显示</small>' : "") +
+      chatRows(el, visible) +
+      (pages.newer ? '<button class="chat-newer">加载更新的消息</button>' : "");
+    if (!direction) el.scrollTop = el.scrollHeight;
+    else if (anchor) {
+      // Keep the same message at the same screen coordinate, even if an
+      // opposite page was removed or a button disappeared at the beginning.
+      const next = visible.indexOf(previous[index]);
+      const replacement = el.querySelector('[data-message="' + next + '"]');
+      if (replacement) el.scrollTop += replacement.getBoundingClientRect().top - y;
+    }
+    sync();
+  }
+  function earlier() {
+    if (!live() || fetchingEarlier || document.hidden || selectedChatText()) return;
+    if (busy) { pending = true; return; }
+    if (first) {
+      const from = Math.max(0, first - step);
+      show(from, Math.min(end, from + limit), -1);
+    } else if (state.offset) update(true);
+  }
+  el.addEventListener("click", e => {
+    if (e.target.closest(".chat-earlier")) earlier();
+    if (e.target.closest(".chat-newer")) pages.newer?.(false);
+  });
   el.textContent = "正在读取会话…";
-  async function update() {
-    if (busy || !el.isConnected || document.hidden) return;
+  async function update(older = false) {
+    if (busy || !mounted() || document.hidden) return;
     busy = true;
+    fetchingEarlier = older;
+    const button = older && el.querySelector(".chat-earlier");
+    if (button) {
+      button.disabled = true;
+      button.textContent = "正在加载更早的消息…";
+    }
     try {
-      let history = await transcript(p).catch(() => null);
-      const latest = p.host.items?.find((x) => x.key === p.key);
-      if (!latest || targetID(latest) !== targetID(p)) throw Error(staleAgent);
+      if (!live()) throw Error(staleAgent);
+      const history = await transcript(p, state, older, live).catch(error => {
+        if (older || state.rows) throw error;
+        return null;
+      });
+      const latest = live();
+      if (!latest) throw Error(staleAgent);
+      if (older && history) {
+        const added = history.length - last.length;
+        const from = Math.max(0, added - step);
+        last = history;
+        show(from, Math.min(end + added, from + limit), -1);
+        return;
+      }
       const blocked = latest.status === "blocked";
       const output = blocked || !history ? (await readOutput(p)).trimEnd() : "";
-      if (!el.isConnected) return;
+      if (!live()) throw Error(staleAgent);
       if (blocked) blockedCard(p, output);
       else if ($("#blocked").childElementCount) {
         mount($("#blocked"), "");
@@ -1303,26 +1378,60 @@ function loadChat(p) {
         statusKey = key;
         mount($(".status"), chatStatus(latest));
       }
-      let text = history || output;
-      if (text === last || !el.isConnected || selectedChatText()) return;
-      let bottom = last === undefined || el.scrollHeight - el.clientHeight - el.scrollTop < 64;
+      const text = history || output;
+      if (text === last || selectedChatText()) return;
+      const bottom = last === undefined || (!pages.newer && el.scrollHeight - el.clientHeight - el.scrollTop < 64);
+      const sameStart = history && Array.isArray(last) && history[first] === last[first];
       last = text;
-      el.innerHTML = history
-        ? chatRows(el, history)
-        : "<small>终端输出</small>" + chatRows(el, [{ role: "assistant", text: text || "暂无输出" }]);
-      if (bottom) el.scrollTop = el.scrollHeight;
-      sync();
+      if (history) {
+        if (bottom || !sameStart) show(Math.max(0, history.length - step), history.length, 0);
+        else show(first, Math.min(end, history.length), -1);
+      } else {
+        pages.newer = null;
+        el.innerHTML = "<small>终端输出</small>" + chatRows(el, [{ role: "assistant", text: output || "暂无输出" }]);
+        if (bottom) el.scrollTop = el.scrollHeight;
+        sync();
+      }
     } catch (e) {
-      el.textContent = e.message;
-      last = undefined;
+      if (!mounted()) return;
+      if (live() && button?.isConnected) {
+        button.textContent = "重试加载更早的消息";
+        toast("未能读取更早的消息，请重试");
+      } else if (!live() || !state.rows) {
+        el.textContent = e.message;
+        chatSources.delete(el);
+        pages.newer = null;
+        last = undefined;
+        sync();
+      }
     } finally {
-      busy = false;
+      if (button) button.disabled = false;
+      busy = fetchingEarlier = false;
+      if (pending) { pending = false; earlier(); }
     }
   }
   update();
   poller = setInterval(update, 2300);
 }
 const dispatchingDraft = new Set();
+// Keep the last ambiguous delivery in this WebView only. Do not replay it
+// automatically on reconnect or mistake a failed inventory check for a send.
+const uncertainDrafts = new Map();
+const retryWarning = "上次发送结果不确定，请先查看终端，重发可能重复提交。";
+async function deliverDraft(p, text, write, rawInput = false) {
+  const key = targetID(p);
+  try {
+    await write();
+    uncertainDrafts.delete(key);
+  } catch (error) {
+    // The tmux prompt path can distinguish refusals before paste from a
+    // lost reply after paste. Raw PTY and other transports may not know.
+    if (error?.deliveryUnknown === false ||
+        (!rawInput && p.backend === "tmux" && error?.deliveryUnknown !== true)) throw error;
+    uncertainDrafts.set(key, text);
+    throw Error(retryWarning);
+  }
+}
 function saveDraft(p, text) {
   const key = targetID(p);
   if (text) drafts.set(key, text);
@@ -1339,7 +1448,7 @@ function syncInline(p) {
   if (d.value !== value && !d.composing) d.value = value;
   d.oninput();
 }
-async function send(p, mergeConfirmed = false) {
+async function send(p, confirmed = false) {
   const d = $("#draft");
   if (!d || current !== p || overlay.childElementCount) return;
   const text = d.value,
@@ -1348,11 +1457,18 @@ async function send(p, mergeConfirmed = false) {
   if (mode === "chat" && text.trim() === "/resume") {
     d.value=""; d.oninput(); d.blur(); return resumePicker(p);
   }
-  if (!mergeConfirmed && pendingDirect.has(key)) {
-    return question("终端可能有未提交的内容", pendingWarning, "仍然发送", () => {
-      if (current !== p || !d.isConnected || d.value !== text || targetID(p) !== key) return;
-      return send(p, true);
-    });
+  const retry = uncertainDrafts.get(key) === text;
+  const pending = pendingDirect.get(key);
+  if (!confirmed && (pending || retry)) {
+    return question(
+      retry ? "确认重发？" : "终端可能有未提交的内容",
+      [retry && retryWarning, pending && pendingWarning].filter(Boolean).join("\n"),
+      retry ? "确认重发" : "仍然发送",
+      () => {
+        if (current !== p || !d.isConnected || d.value !== text || targetID(p) !== key) return;
+        return send(p, true);
+      },
+    );
   }
   dispatchingDraft.add(key);
   d.oninput();
@@ -1365,11 +1481,14 @@ async function send(p, mergeConfirmed = false) {
       } else echoDraft(text, true);
     } else {
       const latest = await verifyPane(p);
-      if (current !== p || !d.isConnected) return;
-      await promptAgent(latest, text);
+      if (current !== p || !d.isConnected || targetID(p) !== key) return;
+      await deliverDraft(p, text, () => promptAgent(latest, text));
     }
-    if (mergeConfirmed) pendingDirect.delete(key);
-    if (drafts.get(key) === text) saveDraft(p, "");
+    if (confirmed && pendingDirect.get(key) === pending) pendingDirect.delete(key);
+    if (drafts.get(key) === text) {
+      holdComposerStop(p);
+      saveDraft(p, "");
+    }
   } finally {
     dispatchingDraft.delete(key);
     syncInline(p);
@@ -1548,20 +1667,37 @@ function moreActions(p) {
     ),
   );
 }
+function terminalKey(data) {
+  // Toolbar keys bypass the IME entirely. During candidate selection a raw
+  // Return would submit the line before xterm receives the committed text.
+  const helper = $(".xterm-helper-textarea");
+  if (helper?.composing) return toast("请先完成输入法选词");
+  if (helper?.committing) {
+    // xterm flushes compositionend on its next timer. Preserve the ordering
+    // for a toolbar tap in the same turn without replaying to a new session.
+    const session = tid, revision = modalRevision;
+    setTimeout(() => {
+      if (helper.isConnected && !helper.composing && directMode && !more &&
+          session === tid && revision === modalRevision) input(data);
+    }, 0);
+    return;
+  }
+  input(data);
+}
 function shortcutStrip(p) {
   const leading =
     Object.keys(shortKeys)
       .filter((k) => k !== "Enter")
       .map((k) => {
         const cap = k === "⌫" ? "退格" : keyGlyphs[k] ? icon(keyGlyphs[k]) : k;
-        return btn(cap, () => input(shortKeys[k]), "shortcut", k);
+        return btn(cap, () => terminalKey(shortKeys[k]), "shortcut", k);
       })
       .join("") + (p.agent ? ib("clipboard-paste", () => reviewClipboard(p), "粘贴") : "");
   return (
     '<div class="shortcuts"><div class="quickScroll">' +
     leading +
     '</div><div class="quickFixed">' +
-    btn("Enter", () => input("\r"), "", "Enter") +
+    btn("Enter", () => terminalKey("\r"), "", "Enter") +
     (p.agent ? ib("ellipsis", () => moreActions(p), "更多按键") : "") +
     "</div></div>"
   );
@@ -1621,7 +1757,7 @@ function keyboardRows(p) {
         : keyGlyphs[key]
           ? icon(keyGlyphs[key])
           : esc(character ? label.toUpperCase() : key);
-    return btn(face, () => input(data), character ? "glyph" : "", label);
+    return btn(face, () => terminalKey(data), character ? "glyph" : "", label);
   };
   const chars = (keys) => Array.from(keys, (k) => keyButton(k, true)).join("");
   const row = (s, cls = "") => '<div class="keyline ' + cls + '">' + s + "</div>";
@@ -1768,7 +1904,7 @@ function quickPad(p) {
       .map(([title, k]) =>
         btn(
           keyGlyphs[title] ? icon(keyGlyphs[title]) : title,
-          () => (mode === "chat" ? agentKey(p, k) : input(shortKeys[title === "退格" ? "⌫" : title])),
+          () => (mode === "chat" ? agentKey(p, k) : terminalKey(shortKeys[title === "退格" ? "⌫" : title])),
           "",
           title,
         ),
@@ -2053,16 +2189,20 @@ function echoDraft(text, enter) {
 
 async function reviewClipboard(p) {
   const session = tid,
-    instance = terminal;
+    instance = terminal,
+    revision = modalRevision;
   let text;
   if (window.Android) text = await call("clipboard");
   else if (navigator.clipboard) text = await navigator.clipboard.readText();
   if (!text) return toast("剪贴板没有文本");
-  if (p !== current || tid !== session || instance !== terminal) return;
+  if (p !== current || tid !== session || instance !== terminal || revision !== modalRevision) return;
   composeTerminal(p, text, true);
 }
+const unsafeTerminalText = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
 function composeTerminal(p, insert = "", paste = false) {
   if (p !== current || !terminal) return;
+  if (paste && (insert.length > 65536 || unsafeTerminalText.test(insert)))
+    return toast(insert.length > 65536 ? "剪贴板文本过长" : "请移除控制字符");
   if (more) setTools(p, false);
   terminal.blur();
   const key = targetID(p),
@@ -2073,6 +2213,13 @@ function composeTerminal(p, insert = "", paste = false) {
   // Clipboard review is a separate operation. Do not replace a pending message.
   const prior = cache.get(key) || "";
   let composing = false;
+  function warning(text, enter) {
+    const retry = uncertainDrafts.get(key) === text;
+    const merge = enter && pendingDirect.has(key);
+    if (retry) return "上次发送结果不确定，重发可能重复提交。" +
+      (merge ? "确认连同终端未提交的内容一起重发" : "确认重发");
+    return merge ? "确认连同终端中未提交的内容一起发送" : "";
+  }
   function close() {
     dismiss();
     if (p.agent) syncInline(p);
@@ -2080,12 +2227,14 @@ function composeTerminal(p, insert = "", paste = false) {
   const submit = async () => {
     if (!editor.isConnected || composing || dispatchingDraft.has(key) || !editor.value.trim()) return;
     const text = editor.value;
-    if (/[\x00-\x08\x0b-\x1f\x7f]/.test(text)) throw Error("请移除控制字符");
+    if (unsafeTerminalText.test(text)) throw Error("请移除控制字符");
     if (current !== p || terminal !== instance || (!demo && (!tid || tid !== session)))
       throw Error("终端已断开，请检查连接");
     if (!demo && p.backend !== "ssh" && !liveRow(p, attachedIdentity)) throw Error(staleAgent);
     const enter = $("#append-return").checked;
-    if (pendingDirect.has(key) && enter && !$("#merge-draft")?.checked) return;
+    const pending = pendingDirect.get(key);
+    const caution = warning(text, enter);
+    if (caution && (!$("#merge-draft").checked || $("#merge-label").textContent !== caution)) return update();
     dispatchingDraft.add(key);
     editor.readOnly = true;
     update();
@@ -2093,16 +2242,18 @@ function composeTerminal(p, insert = "", paste = false) {
       if (demo) echoDraft(text, enter);
       else {
         const latest = p.agent ? await verifyPane(p) : p;
-        if (!editor.isConnected || session !== tid || current !== p || instance !== terminal) return;
-        if (p.agent && enter && !paste) await promptAgent(latest, text);
+        if (!editor.isConnected || session !== tid || current !== p || instance !== terminal ||
+            targetID(p) !== key || editor.value !== text) return;
+        if (p.agent && enter && !paste) await deliverDraft(p, text, () => promptAgent(latest, text));
         else {
           const data = text.replace(/\n/g, "\r");
           const framed = instance.modes.bracketedPasteMode ? "\x1b[200~" + data + "\x1b[201~" : data;
-          await call("input", { tid: session, text: framed + (enter ? "\r" : "") });
+          await deliverDraft(p, text, () => call("input", { tid: session, text: framed + (enter ? "\r" : "") }), true);
         }
       }
-      if (enter) pendingDirect.delete(key);
-      else if (p.agent) pendingDirect.add(key);
+      if (enter) {
+        if (pendingDirect.get(key) === pending) pendingDirect.delete(key);
+      } else if (p.agent) pendingDirect.set(key, Symbol());
       if (!paste && cache.get(key) === text) {
         cache.delete(key);
         returnDisabled.delete(key);
@@ -2135,9 +2286,7 @@ function composeTerminal(p, insert = "", paste = false) {
       '<label class="return-option"><span class="grow">发送后按回车</span><input role="switch" type="checkbox" id="append-return" ' +
       (paste || (prior && returnDisabled.has(key)) ? "" : "checked") +
       "></label>" +
-      (pendingDirect.has(key)
-        ? '<label id="merge-warning"><input type="checkbox" id="merge-draft"> 确认连同终端中未提交的内容一起发送</label>'
-        : "") +
+      '<label id="merge-warning" hidden><input type="checkbox" id="merge-draft"><span id="merge-label"></span></label>' +
       '<small id="paste-hint"></small>' +
       (paste
         ? ""
@@ -2169,11 +2318,14 @@ function composeTerminal(p, insert = "", paste = false) {
       }
     }
     button.disabled = composing || dispatchingDraft.has(key) || !value.trim();
-    const confirm = $("#merge-draft");
-    if (confirm) {
-      $("#merge-warning").hidden = !enter.checked;
-      if (enter.checked && !confirm.checked) button.disabled = true;
+    const confirm = $("#merge-draft"), label = $("#merge-label"), caution = warning(value, enter.checked);
+    if (label.textContent !== caution) {
+      label.textContent = caution;
+      confirm.checked = false;
     }
+    $("#merge-warning").hidden = !caution;
+    confirm.disabled = dispatchingDraft.has(key);
+    if (caution && !confirm.checked) button.disabled = true;
     enter.disabled = dispatchingDraft.has(key);
     $("#charCount").textContent =
       (value ? value.split("\n").length : 0) + " 行，" + characterCount(value) + " 个字符";
@@ -2182,8 +2334,12 @@ function composeTerminal(p, insert = "", paste = false) {
     $("#paste-hint").textContent = unsafe ? "终端未开启括号粘贴，换行可能立即执行命令。" : "";
   }
   editor.value = paste ? insert : prior + insert;
-  if ($("#merge-draft")) $("#merge-draft").onchange = update;
-  enter.onchange = editor.oninput = update;
+  $("#merge-draft").onchange = update;
+  enter.onchange = editor.oninput = () => {
+    if (!editor.isConnected) return;
+    $("#merge-draft").checked = false;
+    update();
+  };
   editor.addEventListener("compositionstart", () => {
     composing = true;
     update();
@@ -2221,7 +2377,7 @@ function modifiedSequence(s) {
 }
 let attachedIdentity = "";
 function input(s) {
-  if (!terminal) return;
+  if (!terminal || overlay.childElementCount) return;
   if (!demo && current?.backend !== "ssh" && !liveRow(current, attachedIdentity))
     return toast(staleAgent);
   s = modifiedSequence(s);
@@ -2230,15 +2386,15 @@ function input(s) {
     paintDock(current);
   }
   if (demo) {
-    noteDirect(current, s);
+    noteDirect(current, s)?.();
     if (s === "\r") terminal.write("\r\n\x1b[32m❯\x1b[0m ");
     else if (s === "\x7f") terminal.write("\b \b");
     else if (s.charCodeAt(0) >= 32) terminal.write(s);
     return;
   }
   if (tid) {
-    noteDirect(current, s);
-    call("input", { tid, text: s }).catch(showError);
+    const acknowledge = noteDirect(current, s);
+    call("input", { tid, text: s }).then(acknowledge, showError);
   }
   else toast("终端未连接，请重新加载");
 }
@@ -2252,6 +2408,33 @@ function ended(id, reason) {
     tid = "";
     terminal.writeln("\r\n[" + reason + "]");
   }
+}
+function bindDirectInput(el, term, p) {
+  const helper = el.querySelector(".xterm-helper-textarea");
+  helper.addEventListener("compositionstart", () => { helper.composing = true; });
+  helper.addEventListener("compositionend", () => {
+    helper.composing = false;
+    helper.committing = true;
+    setTimeout(() => { helper.committing = false; }, 0);
+  });
+  helper.addEventListener("blur", () => { helper.composing = false; });
+  // Capture before xterm turns a native multiline paste into PTY Returns.
+  // Let xterm handle literal single lines, including its bracketed-paste mode.
+  function paste(event) {
+    const text = event.clipboardData?.getData("text/plain") ?? event.dataTransfer?.getData("text/plain") ?? event.data;
+    const active = p === current && terminal === term && directMode && !more && !overlay.childElementCount;
+    if (active && text && text.length <= 65536 && !unsafeTerminalText.test(text) && !/[\r\n\u2028\u2029]/.test(text)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (active && text) composeTerminal(p, text, true);
+  }
+  el.addEventListener("paste", paste, true);
+  el.addEventListener("beforeinput", event => {
+    // Some IMEs deliver clipboard suggestions as one insertText. WebView
+    // can split it at newlines before the later input events reach xterm.
+    if (event.inputType === "insertFromPaste" ||
+        (event.inputType === "insertText" && event.data?.length > 1)) paste(event);
+  }, true);
 }
 async function openTerminal(p, takeover) {
   attachedIdentity = targetID(p);
@@ -2270,6 +2453,7 @@ async function openTerminal(p, takeover) {
   terminal.open(el);
   setFace(terminal);
   const term = terminal;
+  bindDirectInput(el, term, p);
   bindZoom(el, term);
   bindTerminalTaps(el, term, p);
   if (main.classList.contains("agent-term")) {

@@ -267,6 +267,25 @@ main.detail.agent-term .caption > .bubble {
 .agent-term.detail #inputCard .composer .round { background-color: #ffffff18; border: 0; color: #e4e4e7 }
 .agent-term.detail #inputCard .composer .send:enabled { background: #008aff; color: white }
 .agent-term.detail #inputCard .composer .send:disabled { background-color: #ffffff18; color: #ffffff78 }
+/* A light app can still have a dark terminal palette. Keep the draft's
+   paper and ink together regardless of the terminal showing through. */
+.sLight .agent-term.detail #inputCard.inline {
+  background: #f8f8fbf5;
+  border-color: #17172120;
+  color: var(--ink);
+  --paper-muted: #54545d;
+}
+.sLight .agent-term.detail #inputCard.inline:before { background: #15151a38 }
+.sLight .agent-term #inputCard .composer textarea::placeholder { color: var(--paper-muted) }
+.sLight .agent-term.detail #inputCard .composer .round:not(.send),
+.sLight .agent-term.detail #inputCard .composer .send:disabled { background: #18182512; color: var(--paper-muted) }
+.sLight .agent-term.detail #inputCard.inline .strip { background: #1111220a; border-color: #11112214 }
+.sLight .agent-term .inline .strip .chip { color: var(--paper-muted) }
+.sLight .agent-term .inline .strip .chip.active { background: #11112212; color: var(--ink) }
+.sLight .agent-term .inline #inputButtons button { color: var(--ink) }
+.sLight .agent-term .inline #inputButtons:before { background: #11112222 }
+.sLight .agent-term #commandMenu { color: var(--ink); border-color: var(--line) }
+.sLight .agent-term #commandMenu :is(.commandTitle, .commandRow > small) { color: var(--paper-muted) }
 .agent-term .shortcuts .quickScroll { mask-image: linear-gradient(90deg, #000 calc(100% - 12px), transparent) }
 .emptyPhrases .createPhrase { padding-inline: 14px }
 @media (max-width: 390px) {

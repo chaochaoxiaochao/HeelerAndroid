@@ -56,6 +56,16 @@
 @media (max-height: 300px) {
   #commandMenu .commandRows { max-height: 47px }
 }
+/* On short IME viewports, put dismissal beside the scrollable suggestions.
+   Keep a complete suggestion visible even while typing a multiline draft. */
+@media (max-height: 230px) {
+  #commandMenu:not([hidden]) { display: flex; align-items: center; gap: 6px }
+  #commandMenu .commandTitle { order: 1; height: 36px; font-size: 0; letter-spacing: 0 }
+  #commandMenu .commandTitle button { width: 36px; height: 36px }
+  #commandMenu .commandRows { flex: 1; min-width: 0; max-height: 36px }
+  #commandMenu .commandRow { height: 36px; flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px }
+  #commandMenu .commandRow > span { flex: none; max-width: 68% }
+}
 @media (min-height: 511px) {
   .chat-view #commandMenu .commandTitle { height: 32px }
 }

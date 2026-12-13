@@ -215,6 +215,8 @@ public final class DeviceChecks extends Instrumentation {
   private void directChecks() throws Exception {
     eval("localStorage.agentInput='composer'");
     named("试用演示");
+    waitFor("document.querySelectorAll('#rows .row').length>=10");
+    capture("01-agents");
     openSearch();
     waitFor("mode==='terminal' && directMode && !softOpen && !!document.querySelector('.shortcuts') && !document.querySelector('#draft')");
     eval("window.firstTerm=terminal;true");
@@ -272,9 +274,62 @@ public final class DeviceChecks extends Instrumentation {
     waitFor("mode==='terminal' && directMode && !softOpen");
     pass("Chat switch and terminal input choice are independent");
     named("返回");
+    compareDemo();
     named("演示 · 退出");
     waitFor("document.querySelector('.welcome')");
     pass("Direct input checks complete");
+  }
+
+  // Pair with the upstream demo's working agent, using this demo's own data.
+  private void compareDemo() throws Exception {
+    waitFor("document.querySelectorAll('#rows .row').length>=10");
+    eval("(()=>{const b=[...document.querySelectorAll('#rows .agentHead b')]" +
+      ".find(e=>e.textContent.trim()==='Auth Service').closest('button'); b.id='workingAgent';" +
+      "b.scrollIntoView({block:'center'})})()");
+    touch("#workingAgent");
+    waitFor("current?.name==='Auth Service' && mode==='terminal' && directMode && !softOpen");
+    capture("02-agent");
+    touch("#inputButtons [aria-label=显示键盘]");
+    waitKeyboard();
+    capture("04-keyboard");
+    touch("#inputButtons [aria-label=显示输入框]");
+    waitFor("document.activeElement.id==='draft' && document.querySelector('.send[aria-label=停止]')");
+    waitKeyboard();
+    capture("05-draft");
+    sendStringSync("test123");
+    waitFor("document.querySelector('#draft').value==='test123' && document.querySelector('.send[aria-label=发送]')");
+    capture("06-text");
+    touch("#inputButtons [aria-label=收起键盘]");
+    waitFor("!softOpen");
+    capture("07-dismiss");
+    touch(".caption [aria-label=对话]");
+    waitFor("mode==='chat' && document.querySelector('#draft').value==='test123'");
+    capture("08-chat");
+    touch(".caption [aria-label=实时终端]");
+    waitFor("mode==='terminal' && document.querySelector('#draft').value==='test123'");
+    capture("09-return");
+    named("返回");
+    touch("nav [aria-label=终端]");
+    waitFor("tab===1 && document.querySelector('#content .group')");
+    capture("10-terminals");
+    touch("nav [aria-label=用量]");
+    waitFor("tab===3 && document.querySelector('.metric')");
+    capture("11-usage");
+    touch("nav [aria-label=主机]");
+    waitFor("tab===4 && document.querySelector('#content .cell')");
+    capture("12-hosts");
+    touch("nav [aria-label=设置]");
+    waitFor("document.querySelector('.sRoot')");
+    capture("13-settings");
+    touch(".sRoot [aria-label=外观]");
+    waitFor("main.classList.contains('sPage')");
+    capture("14-appearance");
+    named("返回");
+    touch(".sRoot [aria-label='Agent 列表字段']");
+    waitFor("main.classList.contains('sPage')");
+    capture("15-fields");
+    named("返回");
+    pass("Working agent stop/send, draft preservation and all five tabs");
   }
 
   void launch() throws Exception {
