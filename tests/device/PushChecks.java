@@ -88,8 +88,9 @@ final class PushChecks {
       out.write((m.device.line()+"\n").getBytes(StandardCharsets.UTF_8));
     }
     waitFor("fixture key ready", ()->m.getFileStreamPath("push.ready").exists());
+    boolean prepareIdle="1".equals(args.getString("prepareIdle"));
     JSONObject h=new JSONObject().put("id",ID).put("name","SSH fixture")
-      .put("addr","127.0.0.1").put("user",args.getString("pushUser"))
+      .put("addr",prepareIdle ? "10.0.2.2" : "127.0.0.1").put("user",args.getString("pushUser"))
       .put("port",Integer.parseInt(args.getString("pushPort"))).put("fp",args.getString("pushPin"));
     t.eval("window.pushLoaded=false;call('connect',"+h+").then(async c=>{hosts=[Object.assign(c,{online:true,items:[]})];"
         +"await inventory(hosts[0]);pushLoaded=hosts[0].backends.includes('Herdr TUI')}).catch(e=>{window.pushError=String(e)});true");
@@ -97,9 +98,17 @@ final class PushChecks {
     if (!"true".equals(t.eval("pushLoaded"))) throw new AssertionError("fixture SSH: "+t.eval("pushError"));
     Remote r=m.remote(ID);
     t.pass("Android established pinned SSH and discovered real Herdr TUI");
+    boolean provisioned=false;
     try {
       subscribe(t);
       t.pass("Subscribed from Settings, installed Herdr plugin and connected independent SSH stream");
+      if (prepareIdle) {
+        // Only the disposable AVD keeps this profile for the subsequent
+        // uninstrumented test. The entire AVD is discarded after the job.
+        provisioned=true;
+        t.pass("Subscription ready for cold start and sleep checks");
+        return;
+      }
       if (!t.getUiAutomation().performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
         throw new AssertionError("Cannot background activity");
       t.waitFor("document.hidden");
@@ -148,9 +157,11 @@ final class PushChecks {
       replay(t,r,"droid-execute","command-proof.txt");
       replay(t,r,"droid-create","ALPHA-DROID");
     } finally {
-      PushService.invalidate(m,ID,true);
+      if (!provisioned) {
+        PushService.invalidate(m,ID,true);
+        m.prefs.edit().remove("h"+ID).commit();
+      }
       m.disconnect(ID);
-      m.prefs.edit().remove("h"+ID).commit();
       m.deleteFile("push.pub");m.deleteFile("push.ready");
     }
   }

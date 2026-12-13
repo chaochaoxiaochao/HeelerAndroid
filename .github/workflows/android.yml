@@ -14,6 +14,10 @@ on:
         description: Use a dedicated emulator with a pairing image on its rear camera instead of the demo UI suite
         type: boolean
         default: false
+      pushIdle:
+        description: Run the standalone cold start, screen off and Doze checks instead of the other emulator tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -138,10 +142,11 @@ jobs:
             Tests/HeelerTests/ChatFixtures/screens/droid
           persist-credentials: false
       - name: Test input, approvals, QR and system notifications on an Android emulator
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.emulator || inputs.cameraFeed))
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.emulator || inputs.cameraFeed || inputs.pushIdle))
         timeout-minutes: 18
         env:
-          TEST_CAMERA_FEED: ${{ github.event_name == 'workflow_dispatch' && inputs.cameraFeed && '1' || '0' }}
+          TEST_CAMERA_FEED: ${{ github.event_name == 'workflow_dispatch' && inputs.cameraFeed && !inputs.pushIdle && '1' || '0' }}
+          TEST_PUSH_IDLE: ${{ github.event_name == 'workflow_dispatch' && inputs.pushIdle && '1' || '0' }}
         run: bash ci/emulator.sh
 
       - name: Check native encoding and Java fallback
