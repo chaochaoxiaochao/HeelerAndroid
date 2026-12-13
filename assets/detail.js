@@ -843,6 +843,9 @@ async function verifyPane(p, listTarget = null) {
     items = fromSnapshot(p.host, (await rpc(p.host, "session.snapshot")).snapshot);
   } else throw Error("该会话不支持 Agent 操作");
   const latest = items.find((x) => x.key === p.key);
+  if (p.kind === "devin" && p.backend === "tmux" && latest && targetID(p) === targetID(latest))
+    await discoverDevin(latest);
+  if (items.filter(x => x.id === p.id).length !== 1) throw Error(staleAgent);
   if (
     p.backend === "tmux" &&
     p.agent &&
@@ -850,7 +853,7 @@ async function verifyPane(p, listTarget = null) {
       latest.inMode !== "0" ||
       !latest.pid ||
       !latest.serverPid ||
-      !/^(codex|claude|claude-code|gemini|node|opencode|pi|grok|aider|amp|kiro-cli|droid|agy|omp|bun)$/i.test(
+      !/^(codex|claude|claude-code|gemini|node|opencode|pi|grok|aider|amp|kiro-cli|droid|devin|agy|omp|bun)$/i.test(
         latest.command,
       ))
   )
@@ -876,15 +879,26 @@ async function agentKey(p, k, expected) {
     if (!expected) return;
     const local = liveRow(p, expected.identity);
     if (!expected.active() || !local || local.status !== "blocked" || row.status !== "blocked" ||
+        (expected.binding && (approvalBinding(local) !== expected.binding || approvalBinding(row) !== expected.binding)) ||
         local.turn !== expected.turn || row.turn !== expected.turn || targetID(row) !== expected.identity)
       throw Error("远端问题已变化，请重新查看");
   };
-  let live = await verifyPane(p);
+  let live = await verifyPane(p), screen;
   check(live);
   if (expected && !demo) {
-    if ((await readOutput(p)).trimEnd() !== expected.text) throw Error("远端问题已变化，请重新查看");
-    live = await verifyPane(p);
-    check(live);
+    if (expected.binding) {
+      // A plain-text recheck would miss a change to a persistent scope.
+      screen = (await readApprovalOutput(p)).replace(/\n+$/, "");
+      live = await verifyPane(p);
+      check(live);
+      const menu = toolApproval(p.kind, screen, live);
+      if (!menu?.choices.some(([key]) => key === k) || JSON.stringify(menu) !== expected.menu)
+        throw Error("远端请求或选项已变化，请重新查看");
+    } else {
+      if ((await readOutput(p)).trimEnd() !== expected.text) throw Error("远端问题已变化，请重新查看");
+      live = await verifyPane(p);
+      check(live);
+    }
   }
   if (demo) {
     if (expected !== undefined) {
@@ -900,7 +914,8 @@ async function agentKey(p, k, expected) {
   };
   if (p.backend === "core") return coreKeys(p, [k], willWrite);
   willWrite(live);
-  if (p.backend === "tmux") await tmuxAction(p, "send-keys", [tmuxNames[k] || k], expected ? live.tmuxStatus : undefined);
+  if (p.backend === "tmux") await tmuxAction(live, "send-keys", [k === "ctrl+q" ? "C-q" : tmuxNames[k] || k],
+    expected ? live.tmuxStatus : undefined, screen, expected?.active);
   else await rpc(p.host, "agent.send_keys", { target: p.id, keys: [k] });
 }
 function quickKeys(p) {
@@ -980,7 +995,8 @@ function closePane(p, listTarget = null) {
 // A plain terminal read loses colour, focus attributes and tool IDs. Only offer
 // a shortcut for a complete, recognised permission menu with a unique cursor.
 // Preserve the original digit even if the product deliberately hides a choice.
-function approvalChoices(kind, text) {
+function approvalChoices(kind, text, pane) {
+  if (toolApprovalKind(kind)) return toolApproval(kind, text, pane)?.choices || [];
   if (demo && text === "是否继续运行测试？\n❯ 1. 继续\n  2. 停止") return [["1", "继续"], ["2", "停止"]];
   const rows = text.split(/\r?\n/).slice(-48).map(row => row.trim());
   if (rows.some(r => r.length > 2048 || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(r))) return [];
@@ -1058,27 +1074,50 @@ function approvalChoices(kind, text) {
   return labels.map((label,i) => [String(i+1),label]);
 }
 const approvalWrites = new Set();
+// A full page redraw or terminal reconnect can remount a submitted card.
+// Keep the last attempted call per target, including uncertain deliveries.
+const attemptedApprovals = new Map();
 function blockedCard(p, text, snapshot = p) {
   const panel = $("#blocked");
   const turn = snapshot.turn;
-  if (!panel || p !== current || (panel.dataset.last === text && panel.approvalTurn === turn)) return;
-  panel.dataset.last = text;
+  if (!panel || p !== current) return;
+  const isTool = toolApprovalKind(p.kind);
+  const request = isTool && toolApproval(p.kind, text, snapshot);
+  const binding = request && approvalBinding(snapshot);
+  const menu = request && JSON.stringify(request);
+  const shown = request ? JSON.stringify([binding,menu]) : text;
+  if (panel.approvalScreen === shown && panel.approvalTurn === turn) return;
+  panel.approvalScreen = shown;
   panel.approvalTurn = turn;
   const identity = targetID(p);
-  const choices = approvalChoices(p.kind, text);
-  let submitted = "";
+  const choices = isTool ? request?.choices || [] : approvalChoices(p.kind, text);
+  const excerpt = request?.body || (isTool ? approvalPlain(text) : text).split("\n").slice(-48).join("\n");
+  const ready = performance.now() + (p.kind === "omp" ? 650 : 0);
+  const token = request && JSON.stringify([binding,turn,request.title,request.body]);
+  let submitted = token && attemptedApprovals.get(identity) === token ? "已尝试发送，请在实时终端核对结果。" : "";
   const view = () => {
     let revision;
     const active = () => current === p && !document.hidden && panel === $("#blocked") &&
-      panel.dataset.last === text && panel.approvalTurn === turn && revision === modalRevision;
+      panel.approvalScreen === shown && panel.approvalTurn === turn && revision === modalRevision;
     const choose = async key => {
       if (submitted || approvalWrites.has(identity)) return;
       approvalWrites.add(identity);
       try {
         // A transport timeout can occur after the key has reached the terminal.
         // Only allow a retry if validation failed before dispatch.
-        const attempt = () => { submitted = "尚未确认结果，请查看实时终端。"; };
-        await agentKey(p, key, {text, turn, active, identity, attempt});
+        const attempt = () => {
+          submitted = "尚未确认结果，请查看实时终端。";
+          if (token) {
+            attemptedApprovals.set(identity,token);
+            if (attemptedApprovals.size > 100) attemptedApprovals.delete(attemptedApprovals.keys().next().value);
+          }
+        };
+        // OMP ignores Ctrl+Q in the first 500 ms after drawing an approval.
+        const delay = ready - performance.now();
+        if (key === "ctrl+q" && delay > 0) await new Promise(resolve => setTimeout(resolve,delay));
+        if (!active()) throw Error("远端问题已变化，请重新查看");
+        if (token && attemptedApprovals.get(identity) === token) return;
+        await agentKey(p, key, {text, turn, active, identity, attempt, binding, menu});
         submitted = "已发送选择，等待终端更新。";
         if (active()) dismiss();
       } catch (err) {
@@ -1089,11 +1128,14 @@ function blockedCard(p, text, snapshot = p) {
       }
     };
     sheet(
-      "等待回应",
-      '<div class="approval"><pre>' + esc(text.split("\n").slice(-48).join("\n")) + "</pre>" +
+      request?.title || "等待回应",
+      '<div class="approval">' +
+        (request ? '<div class="label approvalTarget">' + esc(p.host.name + " · " + snapshot.cwd) + '</div>' : "") +
+        '<pre>' + esc(excerpt) + "</pre>" +
         (submitted ? '<p class="muted">' + submitted + '</p>' :
          choices.length ? card(choices.map(([key, title]) =>
-           cell("", key + ". " + title, () => choose(key))).join("")) :
+           request ? cell(key === "esc" ? "x" : "check", title, () => choose(key), "") :
+             cell("", key + ". " + title, () => choose(key))).join("")) :
          '<p class="muted">请在实时终端核对完整请求并操作。</p>') + "</div>" +
         btn("查看实时终端", () => showAgentSurface(p, "terminal"), "secondary"),
     );
@@ -1557,12 +1599,15 @@ function loadChat(p) {
         return;
       }
       const blocked = latest.status === "blocked";
-      const output = blocked || !history ? (await readOutput(p)).trimEnd() : "";
+      const styled = blocked && toolApprovalKind(p.kind);
+      const raw = styled ? (await readApprovalOutput(p).catch(() => "无法核对当前审批内容")).replace(/\n+$/, "") :
+        blocked || !history ? (await readOutput(p)).trimEnd() : "";
+      const output = styled ? approvalPlain(raw) : raw;
       if (!live()) throw Error(staleAgent);
-      if (blocked) blockedCard(p, output, latest);
+      if (blocked) blockedCard(p, raw, latest);
       else if ($("#blocked").childElementCount) {
         mount($("#blocked"), "");
-        delete $("#blocked").dataset.last;
+        delete $("#blocked").approvalScreen;
       }
       const key = JSON.stringify([latest.status, latest.group, latest.cwd, latest.branch, latest.permissionMode, latest.diff, latest.host.ms]);
       if (statusKey !== key) {

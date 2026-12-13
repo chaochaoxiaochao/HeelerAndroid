@@ -98,6 +98,9 @@ internal class PushTransport(
                     else -> throw IOException("无法识别主机事件")
                 }
             }
+            // SSH stream EOF and exit-status are separate protocol messages.
+            val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(750)
+            while (!ch.isClosed && ch.exitStatus < 0 && System.nanoTime() < end) Thread.sleep(10)
             if (ch.exitStatus == 42) throw Removed()
             throw IOException("订阅已断开")
         } finally {

@@ -50,6 +50,14 @@ jobs:
           PATH="/usr/lib/llvm-18/bin:$PATH" bash cpp/build.sh
           ./gradlew --no-daemon --max-workers=2 assembleDebug assembleDebugAndroidTest
 
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.emulator)
+        with:
+          repository: ZingerLittleBee/Heeler
+          ref: f9e383386fcfe94de1288caad96f97a770f0655e
+          path: fixture-helper
+          sparse-checkout: plugin/helper
+          persist-credentials: false
       - name: Test input, approvals, QR and system notifications on an Android emulator
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.emulator)
         timeout-minutes: 15

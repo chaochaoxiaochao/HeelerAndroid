@@ -7,9 +7,10 @@ d=$(mktemp -d "$HOME/hpush.XXXXXX")
 port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 cleanup() {
   adb reverse --remove "tcp:$port" >/dev/null 2>&1 || :
-  for pid in "${keypid:-}" "${sshpid:-}" "${herdrpid:-}"; do
+  for pid in "${clipid:-}" "${keypid:-}" "${sshpid:-}" "${herdrpid:-}"; do
     if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi
   done
+  if [[ -d "$d/mobile" ]]; then TMUX_TMPDIR="$d/mobile" tmux -N kill-server 2>/dev/null || :; fi
   python3 -c 'import shutil,sys;shutil.rmtree(sys.argv[1])' "$d"
 }
 trap cleanup EXIT
@@ -34,7 +35,7 @@ KbdInteractiveAuthentication no
 UsePAM no
 StrictModes yes
 AllowStreamLocalForwarding yes
-SetEnv HOME=$d PATH=$d/bin:/usr/bin:/bin LC_ALL=C.UTF-8
+SetEnv HOME=$d PATH=$d/bin:/usr/bin:/bin TMUX_TMPDIR=$d/mobile LC_ALL=C.UTF-8
 CONF
 /usr/sbin/sshd -D -e -f "$d/sshd.conf" 2>"$d/log" &
 sshpid=$!
@@ -46,6 +47,11 @@ for step in {1..100};do
 done
 [[ -s "$d/pid" && -S "$d/.config/herdr/herdr.sock" ]]
 adb reverse "tcp:$port" "tcp:$port"
+curl -fsSL --retry 3 --max-time 100 'https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.5.1.tgz' -o "$d/open.tgz"
+[[ "$(openssl dgst -sha512 -binary "$d/open.tgz" | openssl base64 -A)" = 'U0NG5ofVscMnoZoDas9NUfZ+6dDc26Tm1yhBBpcR2LioteLzy4dyKjxYVFTFjS0UinqiKLn0iJfbDzG4XUONjg==' ]]
+tar -xzf "$d/open.tgz" -C "$d" package/bin/opencode
+OPENCODE_BIN="$d/package/bin/opencode" HEELER_IOS="$PWD/fixture-helper" node tests/functional/opencode.cjs --android-ci "$d" &
+clipid=$!
 (
   for i in {1..180}; do
     if adb exec-out run-as dev.heeler cat files/push.pub >"$d/pub" 2>/dev/null &&
@@ -59,7 +65,10 @@ adb reverse "tcp:$port" "tcp:$port"
   exit 1
 ) &
 keypid=$!
-adb shell am instrument -w -r -e pushPort "$port" -e pushUser "$(id -un)" -e pushPin "$fp" \
+adb shell am instrument -w -r -e direct 1 -e pushPort "$port" -e pushUser "$(id -un)" -e pushPin "$fp" \
   dev.heeler.test/dev.heeler.DeviceChecks | tee "$OUT/push.log"
 grep -Fq 'PASS Remote notification reopened app' "$OUT/push.log"
 grep -Fq 'INSTRUMENTATION_CODE: -1' "$OUT/push.log"
+grep -Fq 'PASS Android and SSH OpenCode write-reject' "$OUT/push.log"
+wait "$clipid"
+clipid=

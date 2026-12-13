@@ -284,6 +284,12 @@ async function inventory(h) {
     // Only enabled services may publish panes, notifications or Git probes.
     if (typeof filterHostServices === "function") items = filterHostServices(h, detected, items);
     else h.backends = detected.length ? detected : ["SSH"];
+    if (typeof discoverDevin === "function") {
+      for (const pane of items) if (pane.kind === "devin" && pane.backend === "tmux")
+        await discoverDevin(pane);
+      if (!h.online) return;
+      if (typeof filterHostServices === "function") items = filterHostServices(h, detected, items);
+    }
     for (let p of items) {
       let old = h.items?.find((a) => a.key === p.key);
       if (old) {
@@ -405,7 +411,7 @@ function tmuxAction(p, action, args = [], approvalStatus, approvalScreen, stillA
     "tmux -N " + action + " -t " + target + " " + args.map((a) => quote(a.replace(/;$/, "\\;"))).join(" ");
   const guard = tmuxGuard(p, input, approvalStatus);
   if (approvalScreen === undefined) return exec(p.host, "/bin/sh -c " + quote(guard + command));
-  if (!input || !approvalStatus || typeof approvalScreen !== "string" || !approvalScreen ||
+  if (!input || (!approvalStatus && !p.pendingCall) || typeof approvalScreen !== "string" || !approvalScreen ||
       approvalScreen.includes("\0")) throw Error(tmuxChanged);
   // Comparing only @heeler-status misses focus changes during an approval.
   // Hash on both sides. No terminal content is embedded in the shell command.
@@ -440,7 +446,17 @@ function tmuxAction(p, action, args = [], approvalStatus, approvalScreen, stillA
   const bytes = new TextEncoder().encode(rows.join("\n"));
   return crypto.subtle.digest("SHA-256", bytes).then(hash => {
     const expected = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+    let pending = "";
+    if (p.pendingCall) {
+      if (p.kind !== "devin" || !/^[a-f0-9]{64}$/.test(p.pendingCall.binding)) throw Error(tmuxChanged);
+      const probe = devinPendingCommand(p);
+      if (!probe) throw Error(tmuxChanged);
+      pending = "binding=$(" + probe +
+        " | python3 -I -S -B -c " + quote('import sys,json;print(json.load(sys.stdin)["binding"])') +
+        ") && [ \"$binding\" = " + quote(p.pendingCall.binding) + " ] || exit 1";
+    }
     const check = [
+      pending,
       "screen=$(tmux -N capture-pane -t " + target + " -p -e) || exit 1",
       normalize ? "screen=$(printf '%s\\n' \"$screen\" | sed " + quote(normalize) + ") || exit 1" : "",
       "if command -v sha256sum >/dev/null; then digest=$(printf '%s' \"$screen\" | sha256sum); " +

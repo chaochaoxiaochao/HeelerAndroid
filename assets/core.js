@@ -578,10 +578,12 @@ async function coreCheck(p){
     throw Error("Herdr Core 前台程序已改变，请重新打开");
   return next;
 }
-async function coreRead(p){
+async function coreRead(p, lines=400){
   await coreCheck(p);
-  const result=await coreRPC(p.host,p.core,"terminal.read",{terminal:p.id,lines:400});
+  const result=await coreRPC(p.host,p.core,"terminal.read",{terminal:p.id,lines});
   if(typeof result.text!=="string")throw Error("Herdr Core 读取失败");
+  if (lines === 0 && (result.complete !== true || result.how !== "screen"))
+    throw Error("Herdr Core 无法确认当前屏幕内容");
   return result.text;
 }
 async function corePrompt(p,text){

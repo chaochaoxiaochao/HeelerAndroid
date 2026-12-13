@@ -29,7 +29,13 @@ function main() {
         encoding: "utf8", timeout: 4000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024,
         stdio: ["ignore", "pipe", "ignore"],
       }).trim();
-    } catch {
+    } catch (e) {
+      if (args[0] === "agent" && e.stdout) {
+        // A pane can close while the hook sleeps.
+        try {
+          if (JSON.parse(e.stdout)?.error?.code === "agent_not_found") return "{}";
+        } catch {}
+      }
       throw Error("Herdr 调用失败，请检查路径、版本和会话");
     }
   }
@@ -93,7 +99,7 @@ function main() {
     const fd = fs.openSync(join(root, "state.json"), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     try {
       const file = fs.fstatSync(fd);
-      if (!file.isFile() || file.uid !== process.getuid() || file.size > 2 * 1024 * 1024) {
+      if (!file.isFile() || file.uid !== process.getuid() || (file.mode & 0o077) || file.size > 2 * 1024 * 1024) {
         throw Error("通知记录无效");
       }
       const state = JSON.parse(fs.readFileSync(fd, "utf8"));
@@ -186,12 +192,21 @@ function main() {
     if (!before) return;
     const reported = String(data.agent_status).toLowerCase();
     const alert = status => ["blocked", "done", "error"].includes(status);
-    if (!alert(reported) && reported !== "idle" && !before.events.some(e => e.pane === pane)) return;
+    const prior = before.events.findLast(e => e.pane === pane);
+    if (!alert(reported) && reported !== "idle" && !prior?.revision) return;
     const ts = Math.floor(Date.now() / 1000);
+    function confirmed() {
+      const agent = JSON.parse(cli("agent", "get", pane))?.result?.agent;
+      if (agent?.pane_id === pane && agent.agent_status?.toLowerCase() === reported) return agent;
+    }
+    const observed = confirmed();
+    if (!observed) return;
     await sleep(5000);
-    // Like Heeler's notify hook, never alert on an unconfirmed transition.
-    const current = JSON.parse(cli("agent", "get", pane))?.result?.agent;
-    if (current?.pane_id !== pane || current.agent_status?.toLowerCase() !== reported) return;
+    // A blocked → working → blocked flap has the same text but a new
+    // revision. Only the latest hook may post after its own debounce.
+    const current = confirmed();
+    if (!current || observed.terminal_id !== current.terminal_id ||
+        observed.state_change_seq !== current.state_change_seq) return;
     const seq = current.state_change_seq;
     // On Herdr 0.9.5 the focused pane can report idle on completion.
     const status = reported === "idle" && Number.isSafeInteger(seq) && seq > 0 &&
@@ -245,6 +260,7 @@ function main() {
       }
     }
     function check() {
+      if (!fs.existsSync(socket)) throw Error("Herdr 会话不可用");
       if (!active(plugin()) || !fs.existsSync(join(root, "push.cjs"))) missing();
     }
     check();
@@ -300,7 +316,8 @@ function main() {
 
   function fail(e) {
     if (hook && e.code === "ENOENT") process.exit(0);
-    console.error(e.code ? "Herdr 通知服务不可用 (" + e.code + ")" : e.message);
+    if (e instanceof SyntaxError) console.error("Herdr 通知数据无效");
+    else console.error(e.code ? "Herdr 通知服务不可用 (" + e.code + ")" : e.message);
     process.exit(e.exitCode || (operation === "watch" && e.code === "ENOENT" ? 42 : 1));
   }
   process.stdout.on("error", () => process.exit(0));

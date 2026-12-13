@@ -273,7 +273,14 @@ public class Main extends Activity {
       synchronized (hostTickets) {
         requireCurrent(id, ticket);
         if (editing) {
-          if (prefs.contains("h" + id)) PushService.invalidate(this, id, true);
+          if (prefs.contains("h" + id)) {
+            JSONObject before = host(id);
+            for (String field : new String[]{"addr","port","user","fp","sock","herdr","jump"}) {
+              if (before.optString(field).equals(h.optString(field))) continue;
+              PushService.invalidate(this, id, true);
+              break;
+            }
+          }
           save("h" + id, h.toString().getBytes(UTF_8));
         }
         previous = connections.put(id, r);

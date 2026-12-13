@@ -227,7 +227,7 @@ class PushService : Service() {
                 .setContentTitle("Heeler · " + e.kind).setContentText(title)
                 .setContentIntent(open()).setAutoCancel(true).setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).build()
-            manager.notify("push:$id:${e.pane}:${e.status}", 1, note)
+            manager.notify("push:$id:${e.pane}:${e.status}", e.cursor.toInt(), note)
             save(e.cursor)
         }
 
