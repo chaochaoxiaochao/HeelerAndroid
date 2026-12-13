@@ -38,6 +38,8 @@ for test in session target; do
 done
 run_case chat node tests/chat/test.cjs
 run_case approval032 node tests/pages/approval032.cjs "$out/approval032"
+run_case approval033 node tests/pages/approval033.cjs
+run_case push033 node tests/pages/push033.cjs "$out"
 run_case approval-pty node tests/functional/approval-pty.cjs
 run_case notification-poll node tests/pages/notification-poll.cjs
 run_case history031 node tests/pages/history031.cjs "$out/history031"

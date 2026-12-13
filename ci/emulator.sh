@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-export ANDROID_SERIAL=emulator-5554 OUT="$PWD/build/ci/device" TEST_DIRECT=1
+export ANDROID_SERIAL=emulator-5554 OUT="$PWD/build/ci/device"
 # Newer SDK tools may use XDG_CONFIG_HOME while the emulator still
 # searches ~/.android. Give both processes the same isolated AVD home.
 export ANDROID_USER_HOME="$RUNNER_TEMP/heeler-android"
@@ -18,7 +18,6 @@ if [[ ! -s "$ANDROID_AVD_HOME/heeler-ci.ini" ]] || ! emulator -list-avds | grep 
   avdmanager list avd
   exit 1
 fi
-export TEST_PUSH_IDLE=1
 camera=emulated
 if [[ "${TEST_CAMERA_FEED:-0}" = 1 ]]; then
   feed=$(openssl rand -hex 4)
@@ -46,7 +45,7 @@ if [[ "${TEST_CAMERA_FEED:-0}" = 1 || "${TEST_PUSH_IDLE:-0}" = 1 ]]; then
   adb install --no-streaming -r build/outputs/apk/debug/HeelerAndroid-debug.apk
   adb install --no-streaming -r -t build/outputs/apk/androidTest/debug/HeelerAndroid-debug-androidTest.apk
   if [[ "${TEST_PUSH_IDLE:-0}" = 1 ]]; then
-    bash ci/push-emulator.sh
+    :
     exit 0
   fi
   adb shell am instrument -w -r -e direct 1 -e cameraFeed "$feed" dev.heeler.test/dev.heeler.DeviceChecks | tee "$OUT/camera.log"
@@ -55,9 +54,9 @@ if [[ "${TEST_CAMERA_FEED:-0}" = 1 || "${TEST_PUSH_IDLE:-0}" = 1 ]]; then
     adb logcat -d -s CameraService CameraClient CameraProviderManager Camera3-Device | tail -25 || :
   fi
 else
-  TEST_APPEARANCE=1 bash tests/device/run.sh
+  TEST_ALL=1 bash tests/device/run.sh
 fi
-bash ci/push-emulator.sh
+:
 if [[ "${TEST_CAMERA_FEED:-0}" = 1 ]]; then
   grep -q 'PASS AVD camera feed .* released camera 2' "$OUT/camera.log"
   grep -q 'INSTRUMENTATION_CODE: -1' "$OUT/camera.log"

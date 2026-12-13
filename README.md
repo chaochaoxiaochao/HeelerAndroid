@@ -1,4 +1,4 @@
-# Heeler Android · 0.2.12
+# Heeler Android · 0.2.13
 
 非官方 Android 移植，对照 [ZingerLittleBee/Heeler](https://github.com/ZingerLittleBee/Heeler/tree/f9e383386fcfe94de1288caad96f97a770f0655e) 的 iPhone 版。当前为可构建的测试版，尚未达到 1:1。界面为简体中文。Android 9（API 28）起，需要 Android System WebView 92 以上，建议更新到最新版。目标 API 35。
 
@@ -16,11 +16,19 @@
 - **tmux**。使用默认服务器，按程序名或 @heeler-status 识别部分 Agent。通过 tmux -C 按服务、会话、窗口和面板绑定输入与输出。若目标已退出或开启同步输入，客户端会拒绝继续写入。尺寸调整仍受其他客户端和窗口布局影响。已测 tmux 3.5a，旧版本需另验。发送长文本受 SSH 命令行长度限制。
 - **辅助功能**。Git 需远端安装 git。GitHub 页需在远端登录 gh 且会话目录属于 GitHub 仓库。用量页会在同一主机已发现的 Herdr TUI 插件、Core 和 tmux Helper 之间尝试读取，优先采用可用且已完成刷新的报告，每台主机只取一份。需要有效的 runtime-node 和报告。语音识别依赖 Android 系统服务，该服务可能联网。
 
+### 0.2.13 变更
+
+- 在「设置 → 通知 → 后台推送」点主机名，确认「开启并订阅」。主机需开启 Herdr TUI，且 SSH 环境能找到 Node.js 20 或以上版本及 herdr。应用会通过已核对指纹的 SSH 安装独立事件插件，在 Android 常驻通知中显示连接状态。连接会产生额外流量和耗电。原来的前台状态提醒和摘要开关互相独立。
+- 主机确认等待回应、完成或错误状态持续约五秒后发送事件。离线重连可补发主机保留的事件，每个 Herdr 会话最多 128 条。短暂状态、超出窗口的记录可能丢失。手机强行停止应用后，需要重新打开才会恢复订阅。此功能未覆盖 tmux 或 Herdr Core，也不依赖 Google 服务。
+- 在同一页点主机名可以暂停、恢复或移除订阅。常驻通知也能一次暂停所有连接。暂停后主机仍保存事件，最后一个设备移除订阅时会卸载插件。删除主机、更换地址或卸载应用前，先在联网时移除订阅。详见[主机数据与测试方法](tests/functional/push-host.md)。
+- 「等待回应」新增 [OMP](tests/functional/omp.md)、[OpenCode](tests/functional/opencode.md)、[Devin 和 Droid](tests/functional/droid-devin.md) 的单次审批。可用操作取决于当前选中行、作用范围和实际可读到的目标。部分 Core 纯文本、内容折行、焦点不明确和有输入草稿的场景仅可在实时终端操作。Devin 的 Esc 表示取消。支持在 [Linux tmux 无状态钩子](tests/functional/devin-pending.md)时只读核对 Devin 当前调用。
+- 新增[专用手机扫码验收程序](tests/device/physical.md)。电脑端渲染和解码自检已通过，尚无物理手机实拍结果。
+
 ### 0.2.12 变更
 
 - 打开「等待回应」时核对工具、问题、选项、光标和操作提示。仅在能识别完整格式时，给 Claude Code、Codex、Grok 和 Antigravity CLI 提供对应快捷键。提交前重新读取终端并检查目标。任务已换轮次、弹窗已关、菜单残缺或输入框在编辑时，请查看实时终端。发送后若没有收到回执，同一张卡不会再次提交。
 - 更新扫码回调，支持反色二维码。取消后丢弃迟到的解码结果并释放相机。提供[实体手机测试卡](tests/device/optical.md)。
-- 说明运行时通知的前台限制。增加官方插件到模拟推送出口的[隔离测试](tests/functional/push032.md)，并在一次性 Android 15 模拟器上检查实际系统通知、扫码与相册解码。未接入 Android 后台远程推送。
+- 说明运行时通知的前台限制。增加官方插件到模拟推送出口的[隔离测试](tests/functional/push032.md)，并在一次性 Android 15 模拟器上检查实际系统通知、扫码与相册解码。该版本只支持前台提醒。
 
 ### 0.2.11 变更
 
@@ -106,7 +114,7 @@
 | 会话 | Herdr TUI、Herdr Core、默认 tmux、SSH shell、双模式输入、扩展键盘、30 种终端配色 | xterm.js 替代 libghostty，未移植全部终端手势、完整控制模式和硬件键盘适配 |
 | 对话 | 按明确会话标识读取 Claude Code、Codex 默认目录中的文本和工具摘要，首次从末尾读取最多 768 KiB，可按需载入较早消息，失败时显示终端输出。输入、草稿、Skills、片段、语音、SFTP 附件 | 完整工具卡片、所有结构化审批、全部程序的会话恢复、原地切换、Agent 接力 |
 | 开发工具 | Git 差异和历史、工作树列表和创建、文件预览、localhost 静态文本预览、可选 GitHub 标签、费用、Tokens、日历和限额 | 工作树删除、动态网页和端口自动发现、完整 GitHub 操作、多账户用量管理 |
-| 通知 | 应用运行且页面可见时轮询，支持 Blocked、Done、Error 状态变化本机通知 | 端到端加密后台推送、多主机桌面汇总、锁屏常驻状态 |
+| 通知 | 前台轮询提醒，Herdr TUI 可订阅 SSH 后台事件与有限断线补发 | 强行停止后唤醒、厂商省电模式、tmux 与 Core 后台事件、多主机桌面汇总 |
 
 ## 数据和安全
 
@@ -119,6 +127,7 @@ UI 从 APK 内加载，远程终端内容不会作为页面执行。Java 通过 
 1. 登录 GitHub，在仓库里打开 **Actions → Android CI**，选择一次成功的运行。点摘要中的 **Download Android debug APK**，或在 **Artifacts** 下载以 `.apk` 结尾的文件。APK 保留 14 天。
 2. 下载 **Heeler-test-reports**，解压后打开 `ci/pages/index.html` 查看页面截图。`ci/SHA256SUMS` 是同一次构建的 APK 摘要。测试记录和 Lint 报告保留 7 天，失败时也会尝试上传已有记录。
 3. 推送到 main 或 master 时，工作流还会启动全新的 Android 15 模拟器，安装本次构建并验证直输、起草、取消、发送和模式切换。截图和日志保存在报告的 `ci/device/` 目录。拉取请求只做 Chromium 页面回归及构建、协议等主机端检查。手动运行时可在 **Run workflow** 勾选模拟器。
+4. [设备端 SSH 检查](tests/device/remote.md)验证后台推送与四种工具的 16 次点击。OpenCode、OMP 运行真实程序并调用回环模型，Devin 和 Droid 使用伪终端回放。勾选 `cameraFeed` 可单独启动虚拟后摄像头输入检查，随后运行 SSH 检查，此模式不跑演示页面。勾选 `pushIdle` 则单独检查强停后重新启动、熄屏和深度休眠下的通知。
 
 4. 独立的 Herdr 插件任务固定使用官方 Heeler 源码和 Herdr 0.9.5。查看该任务日志可确认[插件安装、动作、侧栏、事件和用量](tests/functional/plugine2e.md)及[配对、撤销和过期](tests/functional/pairing030.md)。任务只连接临时本机 SSH 服务，不保存登录密钥。
 

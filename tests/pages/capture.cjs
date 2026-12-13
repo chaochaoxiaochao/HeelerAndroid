@@ -29,7 +29,7 @@ function digest(file) {
 const snapshot = () =>
   Object.fromEntries(
     fs
-      .readdirSync(assets)
+      .readdirSync(assets, {recursive:true})
       .sort()
       .filter((f) => fs.statSync(path.join(assets, f)).isFile())
       .map((f) => [f, digest(path.join(assets, f))]),
