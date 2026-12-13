@@ -279,10 +279,10 @@ async function exercise(tool, allow, width, changeFocus = false) {
 
 (async()=>{
   if (device) {
-    for (const allow of [true,false]) {
-      const name = "write-" + (allow ? "allow" : "reject");
+    for (const tool of ["read","write"]) for (const allow of [true,false]) {
+      const name = tool+"-" + (allow ? "allow" : "reject");
       await waitFor(()=>fs.existsSync(path.join(device,name+".start")),"Missing Android test signal",180);
-      await exercise("write",allow,100);
+      await exercise(tool,allow,100);
     }
     return;
   }

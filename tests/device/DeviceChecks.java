@@ -669,6 +669,11 @@ public final class DeviceChecks extends Instrumentation {
       }
       launch();
       pass("WebView ready");
+      if (args != null && args.containsKey("cameraFeed")) {
+        ScannerChecks.cameraFeed(this, args.getString("cameraFeed"));
+        status = Activity.RESULT_OK;
+        return;
+      }
       if (args != null && args.containsKey("pushPort")) {
         testingNotifications = true;
         PushChecks.run(this, args);

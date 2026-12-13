@@ -51,3 +51,5 @@ OPENCODE_QA="$tools/report-legacy" TMPDIR=/tmp node tests/functional/opencode.cj
 ```
 
 1.19.6 Linux 二进制 SHA-256 为 `aab0a58cd7fc5a1f17495b76c08e79989d331653d8b63156aca2f6e9e36d1173`。
+
+[Android 设备流程](../device/remote.md)使用 2.5.1 和 100 列终端，由手机端经 SSH 操作读写的单次允许与拒绝。焦点变化的拦截仍通过移动视口 Chromium 测试。

@@ -15,11 +15,17 @@ assert.ok(process.env.HEELER_IOS, "Set HEELER_IOS to the upstream Heeler checkou
 const listenerPath = path.resolve(process.env.HEELER_IOS, "plugin/helper/tmux/pipe-reader.js");
 const omp = process.env.OMP_CLI ? path.resolve(process.env.OMP_CLI) : "omp";
 const output = process.env.OMP_QA;
+const mobile = process.argv[2]==="--android-ci" ? path.resolve(process.argv[3],"mobile") : null;
+if (mobile) {
+  assert.equal(process.env.RUNNER_ENVIRONMENT,"github-hosted");
+  assert.ok(fs.statSync(mobile).isDirectory());
+}
 const cleanup = [];
 if (output) fs.mkdirSync(output, {recursive:true});
 
-async function waitFor(check, description) {
-  for (let i = 0; i < 250; ++i) {
+async function waitFor(check, description, seconds=15) {
+  const deadline = Date.now() + seconds * 1000;
+  while (Date.now() < deadline) {
     if (check()) return;
     await delay(60);
   }
@@ -60,10 +66,13 @@ function modelServer(tool, calls) {
 
 async function scenario(page, tool, approve) {
   const name = tool + (approve ? "-once" : "-deny");
+  if (mobile) {
+    await waitFor(()=>fs.existsSync(path.join(mobile,name+".start")),"Android start "+name,240);
+  }
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "heeler-omp-"));
   const cwd = path.join(home, "work");
   const config = path.join(home, ".omp/agent");
-  const env = {PATH:process.env.PATH, HOME:home, TMUX_TMPDIR:home, TMPDIR:home,
+  const env = {PATH:process.env.PATH, HOME:home, TMUX_TMPDIR:mobile||home, TMPDIR:home,
     OMP_DAEMON_IDLE_GRACE_MS:"500", OMP_DAEMON_RESUME_LEASE_GRACE_MS:"500",
     SHELL:"/bin/bash", LC_ALL:"C.UTF-8", TERM:"xterm-256color", OMP_SKIP_SETUP:"1",
     HTTP_PROXY:"http://127.0.0.1:1", HTTPS_PROXY:"http://127.0.0.1:1", NO_PROXY:"127.0.0.1"};
@@ -105,60 +114,67 @@ async function scenario(page, tool, approve) {
     await waitFor(() => status().startsWith("state=blocked:app=omp:kind=permission:") &&
       capture().includes("Allow tool: " + tool), "OMP permission");
     const before = status();
-    const bridge = "local_" + name.replace("-","_");
-    await page.exposeFunction(bridge, cmd => {
-      if (!cmd.startsWith("/bin/sh -c ") || !/tmux (list-panes|-N (display-message|capture-pane))/.test(cmd))
-        throw Error("Unexpected exec request");
-      if (cmd.includes("send-keys")) {
-        assert.ok(cmd.includes("@heeler-status") && cmd.includes("capture-pane"));
-        const key = approve ? "C-q" : "Escape";
-        assert.match(cmd, new RegExp("send-keys.*%0.*" + key + "[\\\\']*$"));
-        assert.equal(sent.length,0);
-        sent.push(key);
+    if (mobile) {
+      assert.equal(calls.length,1);
+      assert.deepEqual(calls[0].tools,[tool]);
+      assert.ok(!fs.existsSync(result));
+      fs.writeFileSync(path.join(mobile,name+".ready"),"");
+    } else {
+      const bridge = "local_" + name.replace("-","_");
+      await page.exposeFunction(bridge, cmd => {
+        if (!cmd.startsWith("/bin/sh -c ") || !/tmux (list-panes|-N (display-message|capture-pane))/.test(cmd))
+          throw Error("Unexpected exec request");
+        if (cmd.includes("send-keys")) {
+          assert.ok(cmd.includes("@heeler-status") && cmd.includes("capture-pane"));
+          const key = approve ? "C-q" : "Escape";
+          assert.match(cmd, new RegExp("send-keys.*%0.*" + key + "[\\\\']*$"));
+          assert.equal(sent.length,0);
+          sent.push(key);
+        }
+        try { return run("/bin/sh","-c",cmd); }
+        catch (error) { dispatchError = error; throw error; }
+      });
+      await page.evaluate(async bridge => {
+        window.Android = {call(id,op,raw){
+          if (op === "resize" || op === "close") return reply(id,true);
+          if (op !== "exec") return reply(id,null,"Unexpected bridge method");
+          window[bridge](JSON.parse(raw).cmd).then(answer => reply(id,answer), e => reply(id,null,e.message));
+        }};
+        demo = false;
+        const host = {id:bridge, online:true, demo:true, home:"/fixture", name:"Private tmux"};
+        hosts = [host];
+        host.items = fromTmux(host,await exec(host,tmuxInventoryCommand()));
+        const [p] = host.items;
+        if (host.items.length !== 1 || !p.foreground || !p.agent || p.kind !== "omp" ||
+          p.status !== "blocked" || p.id !== "%0") throw Error("Unexpected OMP pane");
+        openPane(p,"chat");
+        clearInterval(poller);
+      }, bridge);
+      await page.locator("#blocked .answer").tap();
+      const menu = page.locator(".approval");
+      const buttons = menu.locator("button.cell");
+      const labels = await buttons.allTextContents();
+      assert.equal(labels.length,2,await menu.innerText());
+      assert.match(labels[0],/Ctrl\+Q/);
+      assert.match(labels[1],/Esc/);
+      assert.ok((await menu.innerText()).includes(tool === "read" ? "input.txt" : "result.txt"));
+      if (tool === "write") assert.ok((await menu.innerText()).includes("WRITE-MARKER"));
+      if (output) {
+        fs.writeFileSync(path.join(output,name + ".ansi"),capture());
+        await page.screenshot({path:path.join(output,name + ".png"),animations:"disabled"});
       }
-      try { return run("/bin/sh","-c",cmd); }
-      catch (error) { dispatchError = error; throw error; }
-    });
-    await page.evaluate(async bridge => {
-      window.Android = {call(id,op,raw){
-        if (op === "resize" || op === "close") return reply(id,true);
-        if (op !== "exec") return reply(id,null,"Unexpected bridge method");
-        window[bridge](JSON.parse(raw).cmd).then(answer => reply(id,answer), e => reply(id,null,e.message));
-      }};
-      demo = false;
-      const host = {id:bridge, online:true, demo:true, home:"/fixture", name:"Private tmux"};
-      hosts = [host];
-      host.items = fromTmux(host,await exec(host,tmuxInventoryCommand()));
-      const [p] = host.items;
-      if (host.items.length !== 1 || !p.foreground || !p.agent || p.kind !== "omp" ||
-        p.status !== "blocked" || p.id !== "%0") throw Error("Unexpected OMP pane");
-      openPane(p,"chat");
-      clearInterval(poller);
-    }, bridge);
-    await page.locator("#blocked .answer").tap();
-    const menu = page.locator(".approval");
-    const buttons = menu.locator("button.cell");
-    const labels = await buttons.allTextContents();
-    assert.equal(labels.length,2,await menu.innerText());
-    assert.match(labels[0],/Ctrl\+Q/);
-    assert.match(labels[1],/Esc/);
-    assert.ok((await menu.innerText()).includes(tool === "read" ? "input.txt" : "result.txt"));
-    if (tool === "write") assert.ok((await menu.innerText()).includes("WRITE-MARKER"));
-    if (output) {
-      fs.writeFileSync(path.join(output,name + ".ansi"),capture());
-      await page.screenshot({path:path.join(output,name + ".png"),animations:"disabled"});
+      assert.equal(status(),before);
+      assert.equal(calls.length,1);
+      assert.deepEqual(calls[0].tools,[tool]);
+      assert.deepEqual(sent,[]);
+      assert.ok(!fs.existsSync(result));
+      await buttons.nth(approve ? 0 : 1).tap();
     }
-    assert.equal(status(),before);
-    assert.equal(calls.length,1);
-    assert.deepEqual(calls[0].tools,[tool]);
-    assert.deepEqual(sent,[]);
-    assert.ok(!fs.existsSync(result));
-    await buttons.nth(approve ? 0 : 1).tap();
     await waitFor(() => {
       if (dispatchError) throw dispatchError;
       return calls.length >= 2 && status().startsWith("state=done:app=omp:");
-    }, "tool result");
-    assert.deepEqual(sent,[approve ? "C-q" : "Escape"]);
+    }, "tool result",mobile ? 60 : 15);
+    if (!mobile) assert.deepEqual(sent,[approve ? "C-q" : "Escape"]);
     assert.equal(calls.length,2);
     assert.equal(calls[1].role,"tool");
     assert.equal(calls[1].id,"call_heeler_" + tool);
@@ -167,13 +183,14 @@ async function scenario(page, tool, approve) {
     assert.equal(fs.readFileSync(input,"utf8"),"READ-MARKER");
     if (tool === "write" && approve) assert.equal(fs.readFileSync(result,"utf8"),"WRITE-MARKER");
     else assert.ok(!fs.existsSync(result));
-    console.log("PASS",name,before,"->",sent[0],"->",calls[1].result,"->",status());
+    if (mobile) fs.writeFileSync(path.join(mobile,name+".verified"),"");
+    console.log("PASS",name,before,"->",mobile ? "Android SSH" : sent[0],"->",calls[1].result,"->",status());
   } catch (error) {
-    console.error(name, await page.locator("#toast").textContent(), sent);
+    console.error(name, page && await page.locator("#toast").textContent(), sent);
     try {console.error(status(),tmux("capture-pane","-p","-t","%0"));} catch {}
     throw error;
   } finally {
-    await page.evaluate(() => {if (current) leave(); dismiss();}).catch(() => {});
+    if (page) await page.evaluate(() => {if (current) leave(); dismiss();}).catch(() => {});
     try {tmux("kill-server");} catch {}
     server.close();
     server.closeAllConnections();
@@ -183,8 +200,9 @@ async function scenario(page, tool, approve) {
   }
 }
 
-withFixturePage(async page => {
+async function suite(page) {
   for (const tool of ["read","write"]) {
     for (const approve of [true,false]) await scenario(page,tool,approve);
   }
-}).finally(() => Promise.all(cleanup)).catch(e => {console.error(e); process.exitCode = 1;});
+}
+(mobile ? suite(null) : withFixturePage(suite)).finally(() => Promise.all(cleanup)).catch(e => {console.error(e); process.exitCode = 1;});

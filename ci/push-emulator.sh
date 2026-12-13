@@ -7,7 +7,7 @@ d=$(mktemp -d "$HOME/hpush.XXXXXX")
 port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 cleanup() {
   adb reverse --remove "tcp:$port" >/dev/null 2>&1 || :
-  for pid in "${clipid:-}" "${keypid:-}" "${sshpid:-}" "${herdrpid:-}"; do
+  for pid in "${ptypid:-}" "${omppid:-}" "${clipid:-}" "${keypid:-}" "${sshpid:-}" "${herdrpid:-}"; do
     if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi
   done
   if [[ -d "$d/mobile" ]]; then TMUX_TMPDIR="$d/mobile" tmux -N kill-server 2>/dev/null || :; fi
@@ -50,8 +50,18 @@ adb reverse "tcp:$port" "tcp:$port"
 curl -fsSL --retry 3 --max-time 100 'https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.5.1.tgz' -o "$d/open.tgz"
 [[ "$(openssl dgst -sha512 -binary "$d/open.tgz" | openssl base64 -A)" = 'U0NG5ofVscMnoZoDas9NUfZ+6dDc26Tm1yhBBpcR2LioteLzy4dyKjxYVFTFjS0UinqiKLn0iJfbDzG4XUONjg==' ]]
 tar -xzf "$d/open.tgz" -C "$d" package/bin/opencode
+bash ci/omp-fixture/install.sh "$d/omp"
 OPENCODE_BIN="$d/package/bin/opencode" HEELER_IOS="$PWD/fixture-helper" node tests/functional/opencode.cjs --android-ci "$d" &
 clipid=$!
+for step in {1..100};do
+  if [[ -d "$d/mobile" ]];then break;fi
+  sleep .1
+done
+[[ -d "$d/mobile" ]]
+PATH="$d/omp/runtime/bin:$PATH" OMP_CLI="$d/omp/package/dist/cli.js" HEELER_IOS="$PWD/fixture-helper" node tests/functional/omp.cjs --android-ci "$d" &
+omppid=$!
+HEELER_IOS="$PWD/fixture-helper" node tests/functional/droid-devin-pty.cjs --android-ci "$d" &
+ptypid=$!
 (
   for i in {1..180}; do
     if adb exec-out run-as dev.heeler cat files/push.pub >"$d/pub" 2>/dev/null &&
@@ -70,5 +80,11 @@ adb shell am instrument -w -r -e direct 1 -e pushPort "$port" -e pushUser "$(id 
 grep -Fq 'PASS Remote notification reopened app' "$OUT/push.log"
 grep -Fq 'INSTRUMENTATION_CODE: -1' "$OUT/push.log"
 grep -Fq 'PASS Android and SSH OpenCode write-reject' "$OUT/push.log"
+grep -Fq 'PASS Android and SSH OMP write-deny' "$OUT/push.log"
+grep -Fq 'PASS Android and SSH droid-create-esc checked against PTY recorder only' "$OUT/push.log"
 wait "$clipid"
 clipid=
+wait "$omppid"
+omppid=
+wait "$ptypid"
+ptypid=

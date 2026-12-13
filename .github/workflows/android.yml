@@ -7,7 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       emulator:
-        description: Run the Android keyboard smoke test on a fresh emulator
+        description: Test keyboard, camera, notifications and SSH approvals on Android 15
+        type: boolean
+        default: false
+      cameraFeed:
+        description: Use a dedicated emulator with a pairing image on its rear camera instead of the demo UI suite
         type: boolean
         default: false
 
@@ -122,16 +126,22 @@ jobs:
           ./gradlew --no-daemon --max-workers=2 assembleDebug assembleDebugAndroidTest lintDebug
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.emulator)
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.emulator || inputs.cameraFeed))
         with:
           repository: ZingerLittleBee/Heeler
           ref: f9e383386fcfe94de1288caad96f97a770f0655e
           path: fixture-helper
-          sparse-checkout: plugin/helper
+          sparse-checkout: |
+            plugin/helper
+            integrations/droid
+            Tests/HeelerTests/ChatFixtures/screens/devin
+            Tests/HeelerTests/ChatFixtures/screens/droid
           persist-credentials: false
       - name: Test input, approvals, QR and system notifications on an Android emulator
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.emulator)
-        timeout-minutes: 15
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.emulator || inputs.cameraFeed))
+        timeout-minutes: 18
+        env:
+          TEST_CAMERA_FEED: ${{ github.event_name == 'workflow_dispatch' && inputs.cameraFeed && '1' || '0' }}
         run: bash ci/emulator.sh
 
       - name: Check native encoding and Java fallback

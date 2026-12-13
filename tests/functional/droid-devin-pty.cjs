@@ -10,8 +10,13 @@ const {setTimeout:delay} = require("node:timers/promises");
 const {withFixturePage} = require("../pages/approval032.cjs");
 const screens = path.resolve(process.env.HEELER_IOS || "upstream", "Tests/HeelerTests/ChatFixtures/screens");
 const fixture = name => fs.readFileSync(path.join(screens, name.split("-")[0], name + ".ansi"), "utf8");
+const mobile = process.argv[2]==="--android-ci" ? path.resolve(process.argv[3],"mobile") : null;
+if (mobile) {
+  assert.equal(process.env.RUNNER_ENVIRONMENT,"github-hosted");
+  assert.ok(fs.statSync(mobile).isDirectory());
+}
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "heeler-dd-"));
-const env = {PATH:process.env.PATH, HOME:home, TMUX_TMPDIR:home, LC_ALL:"C.UTF-8", TERM:"xterm-256color", SHELL:"/bin/bash"};
+const env = {PATH:process.env.PATH, HOME:home, TMUX_TMPDIR:mobile||home, LC_ALL:"C.UTF-8", TERM:"xterm-256color", SHELL:"/bin/bash"};
 const run = (cmd,...args) => execFileSync(cmd,args,{encoding:"utf8",env,cwd:home,timeout:5000,stdio:["ignore","pipe","pipe"]});
 const tmux = (...args) => run("tmux","-u","-f","/dev/null",...args);
 const read = name => fs.readFileSync(path.join(home,name),"utf8");
@@ -38,8 +43,9 @@ for state in ("idle","working","blocked"):
   assert.match(live,/^state=blocked:app=droid:turn=\d+:blocked=\d+$/);
   return live;
 }
-async function until(test) {
-  for (let n=0;n<100;n++) {
+async function until(test, seconds=3) {
+  const end = Date.now() + seconds*1000;
+  while (Date.now() < end) {
     if (test()) return;
     await delay(20);
   }
@@ -63,7 +69,7 @@ async function harness(page) {
   let serial=0, writes=0, beforeSend, failures=0, failureMessage;
   const capture = () => tmux("capture-pane","-t","%0","-p","-e");
   const status = value => tmux("set-option","-p","-t","%0","@heeler-status",value);
-  await page.exposeFunction("localDD",async cmd=>{
+  if (page) await page.exposeFunction("localDD",async cmd=>{
     assert.ok(cmd.startsWith("/bin/sh -c ") && /tmux (list-panes|-N (capture-pane|display-message))/.test(cmd),
       "Unexpected bridge request");
     if (cmd.includes("send-keys")) {
@@ -74,10 +80,12 @@ async function harness(page) {
     try {return run("/bin/sh","-c",cmd);}
     catch (e) {failures++; failureMessage=e.stderr; throw e;}
   });
-  const choices = page.locator(".approval button.cell");
+  const choices = page?.locator(".approval button.cell");
   async function scenario(name, action="", {screen,swap,flipTurn,scope,metadata}={}) {
     const kind = name.split("-")[0], start = read("bytes"), requests = writes, errors = failures;
     const initial = screen ?? fixture(name).replace("Write(/tmp/heeler-qa)", "Write("+home+")");
+    const marker = name+"-"+action+".";
+    if (mobile) await until(()=>fs.existsSync(path.join(mobile,marker+"start")),300);
     ++serial;
     write("screen",initial);
     const args = [process.execPath,"recorder.cjs",kind];
@@ -89,6 +97,21 @@ async function harness(page) {
     else status(live);
     const last = plain(initial).trimEnd().split("\n").pop().trim().slice(-20);
     await until(()=>plain(capture()).includes(last) && tmux("display-message","-p","-t","%0","#{pane_current_command}").trim()===kind);
+    if (mobile) {
+      // The app's native SSH transport and WebView do the approval. Never
+      // execute recorded commands. All user input ends at the byte recorder.
+      assert.ok(action==="enter" || action==="esc");
+      assert.ok(plain(capture()).includes(scope));
+      assert.equal(read("bytes"),start);
+      fs.writeFileSync(path.join(mobile,marker+"ready"),"");
+      await until(()=>read("bytes").length>start.length,60);
+      await delay(200);
+      const byte=action==="enter"?"\r":"\x1b";
+      assert.equal(read("bytes"),start+byte);
+      console.log("PASS Android SSH PTY replay",name,action,Buffer.from(byte).toString("hex"));
+      fs.writeFileSync(path.join(mobile,marker+"verified"),"");
+      return;
+    }
     beforeSend = flipTurn ? ()=>status(live.replace(/turn=\d+/, "turn=999")) : !swap ? null : async ()=>{
       const old = capture();
       write("screen",swap);
@@ -145,6 +168,10 @@ async function harness(page) {
     ["droid-execute","command-proof.txt"], ["droid-create","ALPHA-DROID"],
   ]);
   for (const [name,scope] of expected) for (const key of ["enter","esc"]) await scenario(name,key,{scope});
+  if (mobile) {
+    assert.equal(read("bytes"),"\r\x1b".repeat(4));
+    return;
+  }
   for (const kind of ["devin","droid"]) {
     const files = fs.readdirSync(path.join(screens,kind)).filter(s=>s.endsWith(".ansi")).sort();
     assert.equal(files.length,kind==="devin"?15:23,"Unexpected upstream corpus");
@@ -167,7 +194,7 @@ async function harness(page) {
   assert.equal(read("bytes"),"\r\x1b".repeat(4));
   console.log("PASS",serial,"scenarios, 8 single-byte writes, no external agents");
 }
-withFixturePage(harness).catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{
+(mobile ? harness(null) : withFixturePage(harness)).catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{
   try {tmux("kill-server");} catch {}
   fs.rmSync(home,{recursive:true,force:true});
 });

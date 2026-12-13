@@ -36,3 +36,5 @@ python3 -I -B "$HEELER_IOS/scripts/test-devin-session.py" -v
 - Droid 1.21.1 配置本机回环地址的[自定义模型](https://docs.factory.com/model-independence/byok.md)后仍提示登录 Factory 账号，本机探针请求数为 0。厂商[离线部署说明](https://docs.factory.com/enterprise/airgapped-deployment.md)注明免登录构建仅适用于企业定制部署。
 
 未登录，未使用真实凭据，也未对外部模型发起审批。以上结果不能证明真实 CLI 已完成工具操作、Android 设备经 SSH 的全链路行为或永久授权的效果。
+
+[Android 设备流程](../device/remote.md)另外在模拟器上经 SSH 对以上四份可操作样本进行八次单键回放。它同样不启动已登录的外部工具。

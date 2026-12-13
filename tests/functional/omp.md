@@ -31,3 +31,5 @@ node tests/functional/omp.cjs
 | write-deny | Escape | 回传 Tool call denied by user: write，result.txt 不存在 |
 
 测试使用 120×40 的默认动态终端。OMP 的启动图案和工作提示会变色，底部状态栏会刷新计时。读屏复核需要保留审批框内容和焦点，同时容许这些动画变化。测试未覆盖 Android 真机、SSH、远程模型、会话范围授权或窄屏。
+
+[Android 设备流程](../device/remote.md)使用同一套模型和结果断言，改由 Android WebView 点击和应用自带的 SSH 连接送键。GitHub 托管运行器使用[独立依赖目录](../../ci/omp-fixture/install.sh)。
