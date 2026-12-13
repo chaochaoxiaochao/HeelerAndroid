@@ -55,6 +55,57 @@ final class Reference: XCTestCase {
         Thread.sleep(forTimeInterval: 2)
     }
 
+    func buttonStarting(_ prefix: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", prefix)).firstMatch
+    }
+
+    func customAppearance() throws {
+        let increment = app.buttons["settings.chat.textSize-Increment"]
+        guard increment.waitForExistence(timeout: 3), increment.isHittable else {
+            try shot("20-missing-stepper")
+            return
+        }
+        increment.tap()
+        for (title, name, id) in [("深色模式", "Dracula", "20a-dark"), ("浅色模式", "Vesper", "20b-light")] {
+            let slot = buttonStarting(title)
+            guard slot.waitForExistence(timeout: 3), slot.isHittable else { break }
+            slot.tap()
+            let choice = buttonStarting(name)
+            if choice.waitForExistence(timeout: 4) {
+                if !choice.isHittable { app.swipeUp() }
+                if choice.isHittable { choice.tap() }
+            }
+            try shot(id)
+            back()
+        }
+        try shot("20-custom")
+    }
+
+    func compareUsage() throws {
+        let scope = element("用量范围", "Usage scope")
+        guard try visit(scope, "21-hosts") else { return }
+        // Match menu entries by their leading text. The tiles in the report
+        // start with a percentage, and must not be mistaken for menu items.
+        func select(_ label: String, _ state: String) throws -> Bool {
+            let matches = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label BEGINSWITH[c] %@", label))
+            for row in matches.allElementsBoundByIndex where row.isHittable {
+                if row.frame.midY < app.frame.height * 0.50 {
+                    row.tap()
+                    try shot(state)
+                    return true
+                }
+            }
+            return false
+        }
+        guard try select("Build Server", "22-single") else { return }
+        if scope.waitForExistence(timeout: 3), scope.isHittable {
+            scope.tap()
+            Thread.sleep(forTimeInterval: 1)
+            _ = try select("所有主机", "23-all")
+        }
+    }
+
     func testReference() throws {
         continueAfterFailure = true
         let folder = try XCTUnwrap(ProcessInfo.processInfo.environment["DRIVER_DIR"])
@@ -104,6 +155,12 @@ final class Reference: XCTestCase {
         if !app.tabBars.firstMatch.exists { startDemo() }
         try tab("设置", "Settings", "13-settings", 0.82)
         if try visit(element("外观","Appearance"), "14-appearance") { back() }
-        try visit(element("Agent 列表字段", "Agent List Fields"), "15-fields")
+        if try visit(element("Agent 列表字段", "Agent List Fields"), "15-fields") { back() }
+        if try visit(element("外观","Appearance"), "20-initial") {
+            try customAppearance()
+            back()
+        }
+        try tab("用量", "Usage", "21-initial", 0.5)
+        try compareUsage()
     }
 }

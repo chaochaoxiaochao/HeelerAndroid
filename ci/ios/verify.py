@@ -26,6 +26,10 @@ required = {
     "19-host-detail": ["服务器", "重新扫描", "重新连接", "Studio Mac"],
     "13-settings": ["Agent 与账户", "通知", "外观"],
     "14-appearance": ["浅色模式", "深色模式", "JetBrains Mono"],
+    "20-custom": ["浅色模式、Vesper", "深色模式、Dracula", "JetBrains Mono", "文字大小、8 pt", "文字大小、16 pt"],
+    "21-hosts": ["Studio Mac", "Build Server", "所有主机"],
+    "22-single": ["用量范围', value: Build Server", "预估费用"],
+    "23-all": ["用量范围', value: 所有主机", "预估费用"],
     "15-fields": ["每台主机各自决定", "Studio Mac"],
 }
 issues = []
