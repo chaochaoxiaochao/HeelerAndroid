@@ -24,6 +24,7 @@ PY
     sed -i '' '/isDynamicIslandLimitedInWidth) private var isLimited/s/.*/    private let isLimited = false/' "$widget"
     # Older Swift does not capture anonymous arguments inside defer.
     host=Packages/HeelerKit/Sources/HeelerTransport/Tmux/TmuxHostSession.swift
+    # shellcheck disable=SC2016
     sed -i '' '196s/withLock({$/withLock({ pending in/;197,198s/\$0/pending/g' "$host"
     grep -Fq 'defer { pending = nil }' "$host"
     # Move only the type-heavy, invisible background refresh into its own
@@ -65,6 +66,7 @@ items=[(tuple(map(int,r.split("iOS-")[1].split("-"))), -order.index(d["name"]) i
        for r,ds in devices.items() if ".iOS-" in r for d in ds if d["name"].startswith("iPhone")]
 print(max(items)[2])')"
 echo "iPhone simulator $udid"
+xcrun simctl list devices available | grep -F "$udid" | tee -a "$out/versions.txt"
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl ui "$udid" appearance dark
@@ -86,3 +88,6 @@ xcodebuild test -project SimDriver.xcodeproj -scheme Driver -destination "platfo
 grep -E 'REF |Test Case|TEST SUCCEEDED' "$temp/ui.log" | cut -c 1-370
 test -s "$out/01-agents.png"
 test -s "$out/02-agent.png"
+for page in 03-direct 04-keyboard 05-draft 06-text 07-dismiss 08-chat 09-return 10-terminals 11-usage 12-hosts 13-settings 14-appearance 15-fields; do
+  test -s "$out/$page.png" || { echo "Missing reference $page"; exit 1; }
+done
