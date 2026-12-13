@@ -198,6 +198,7 @@ function fromTmux(host, raw) {
       ] = line.split("\t");
       const tmuxQuotesDollar = dollarProbe === "\\$A";
       if (tmuxQuotesDollar) tmuxSession = tmuxSession.replace(/\\(\$[A-Za-z_{])/g, "$1");
+      const tmuxStatus = status;
       let command = kind;
       let meta = Object.fromEntries((status || "").split(":").map((w) => w.split("=")));
       status = meta.state || "";
@@ -217,6 +218,8 @@ function fromTmux(host, raw) {
         privateAttach,
         tmuxSession,
         tmuxQuotesDollar,
+        tmuxStatus,
+        turn: meta.turn,
         backend: "tmux",
         pid,
         inMode,
@@ -367,16 +370,18 @@ function tmuxForegroundCheck(p) {
   return 'LC_ALL=C ps -o tpgid= -p ' + p.pid +
     ' 2>/dev/null | grep -Eq "^[[:space:]]*' + p.foreground + '[[:space:]]*$"';
 }
-function tmuxGuard(p, forInput = false) {
+function tmuxGuard(p, forInput = false, approvalStatus) {
   const t = quote(tmuxTarget(p));
   const format =
     tmuxIDFormat +
     (forInput ? ":#{pane_in_mode}:#{synchronize-panes}" : "") +
-    (p.agent ? ":#{pane_current_command}:#{@heeler-session}" : "");
+    (p.agent ? ":#{pane_current_command}:#{@heeler-session}" : "") +
+    (approvalStatus === undefined ? "" : ":#{@heeler-status}");
   const value =
     tmuxIdentity(p) +
     (forInput ? ":0:0" : "") +
-    (p.agent ? ":" + p.command + ":" + tmuxSessionOutput(p) : "");
+    (p.agent ? ":" + p.command + ":" + tmuxSessionOutput(p) : "") +
+    (approvalStatus === undefined ? "" : ":" + approvalStatus);
   return (
     "state=$(tmux -N display-message -p -t " +
     t +
@@ -391,13 +396,13 @@ function tmuxGuard(p, forInput = false) {
     " >&2; exit 1; }\n"
   );
 }
-function tmuxAction(p, action, args = []) {
+function tmuxAction(p, action, args = [], approvalStatus) {
   if (!["send-keys", "rename-window", "kill-pane", "capture-pane"].includes(action)) throw Error(tmuxChanged);
   const input = action === "send-keys";
   const target = quote(tmuxTarget(p));
   const command =
     "tmux -N " + action + " -t " + target + " " + args.map((a) => quote(a.replace(/;$/, "\\;"))).join(" ");
-  return exec(p.host, "/bin/sh -c " + quote(tmuxGuard(p, input) + command));
+  return exec(p.host, "/bin/sh -c " + quote(tmuxGuard(p, input, approvalStatus) + command));
 }
 function forgetTmux(id) {
   tmuxPorts.delete(id);

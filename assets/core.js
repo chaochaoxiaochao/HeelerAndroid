@@ -592,8 +592,9 @@ async function corePrompt(p,text){
   if(["working","idle"].includes(current.status))params.if=current.status;
   await coreRPC(p.host,p.core,"terminal.send",params);
 }
-async function coreKeys(p,keys) {
-  await coreCheck(p);
+async function coreKeys(p,keys,validate) {
+  const live=await coreCheck(p);
+  if (validate) validate(live);
   const mapped=[].concat(keys).map(k=>String(k).toLowerCase().replace(/^escape$/,"esc").replace(/^c-/,"ctrl+"));
   await coreRPC(p.host,p.core,"terminal.keys",{terminal:p.id,keys:mapped});
 }

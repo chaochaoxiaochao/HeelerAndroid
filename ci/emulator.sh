@@ -20,7 +20,7 @@ if [[ ! -s "$ANDROID_AVD_HOME/heeler-ci.ini" ]] || ! emulator -list-avds | grep 
 fi
 adb start-server
 emulator -avd heeler-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
-  -gpu swiftshader -accel on > "$OUT/emulator.log" 2>&1 &
+  -camera-back emulated -gpu swiftshader -accel on > "$OUT/emulator.log" 2>&1 &
 emulator_pid=$!
 trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
 deadline=$((SECONDS + 300))

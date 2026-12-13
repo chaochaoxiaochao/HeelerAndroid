@@ -1,21 +1,24 @@
 package dev.heeler;
 
 import android.app.*;
-import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.hardware.Camera;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.*;
 import android.widget.*;
 import com.google.zxing.*;
 import com.google.zxing.common.HybridBinarizer;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 /** Live preview; preview frames stay in memory and are never saved. */
 @SuppressWarnings("deprecation")
-final class Scanner extends Dialog implements SurfaceHolder.Callback {
+final class Scanner extends Dialog implements SurfaceHolder.Callback, Camera.PreviewCallback {
 
+  private final Handler ui = new Handler(Looper.getMainLooper());
   final Executor executor;
   final Consumer<String> callback;
   Camera camera;
@@ -72,9 +75,9 @@ final class Scanner extends Dialog implements SurfaceHolder.Callback {
           s.width <= 1920 && (best == null || Math.abs(s.width - 1280) < Math.abs(best.width - 1280))
         ) best = s;
       if (best != null) p.setPreviewSize(best.width, best.height);
-      if (
-        p.getSupportedFocusModes().contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)
-      ) p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+      List<String> focusModes = p.getSupportedFocusModes();
+      if (focusModes != null && focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE))
+        p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
       camera.setParameters(p);
       Camera.CameraInfo info = new Camera.CameraInfo();
       Camera.getCameraInfo(0, info);
@@ -92,49 +95,46 @@ final class Scanner extends Dialog implements SurfaceHolder.Callback {
   void capture() {
     if (camera == null || finished) return;
     try {
-      camera.setOneShotPreviewCallback((bytes, c) -> {
-        if (finished || camera != c || bytes == null) return;
-        try {
-          Camera.Size s = c.getParameters().getPreviewSize();
-          executor.execute(() -> {
-            String code = null;
-            try {
-              LuminanceSource src = new PlanarYUVLuminanceSource(
-                bytes,
-                s.width,
-                s.height,
-                0,
-                0,
-                s.width,
-                s.height,
-                false
-              );
-              for (int i = 0; i < 2; i++) {
-                try {
-                  BinaryBitmap img = new BinaryBitmap(new HybridBinarizer(i == 0 ? src : src.invert()));
-                  code = new com.google.zxing.qrcode.QRCodeReader()
-                    .decode(img, Collections.singletonMap(DecodeHintType.TRY_HARDER, true))
-                    .getText();
-                  break;
-                } catch (ReaderException ignored) {}
-              }
-            } catch (RuntimeException ignored) {}
-            String found = code;
-            getWindow()
-              .getDecorView()
-              .post(() -> {
-                if (finished || camera != c) return;
-                if (found != null) finish(found);
-                else capture();
-              });
-          });
-        } catch (RuntimeException error) {
-          finish("");
-        }
+      camera.setOneShotPreviewCallback(this);
+    } catch (RuntimeException error) {
+      finish("");
+    }
+  }
+
+  @Override
+  public void onPreviewFrame(byte[] bytes, Camera c) {
+    if (finished || camera != c || c == null || bytes == null) return;
+    try {
+      Camera.Size s = c.getParameters().getPreviewSize();
+      executor.execute(() -> {
+        String found = decodeFrame(bytes, s.width, s.height);
+        // A cancel can detach the dialog while the worker is decoding.
+        ui.post(() -> {
+          if (finished || camera != c) return;
+          if (found != null) finish(found);
+          else capture();
+        });
       });
     } catch (RuntimeException error) {
       finish("");
     }
+  }
+
+  /** Read the Y plane of a preview frame. A miss keeps the scanner running. */
+  static String decodeFrame(byte[] bytes, int width, int height) {
+    if (bytes == null || width <= 0 || height <= 0 || (long) width * height > bytes.length) return null;
+    try {
+      LuminanceSource src = new PlanarYUVLuminanceSource(bytes, width, height, 0, 0, width, height, false);
+      for (int i = 0; i < 2; i++) {
+        try {
+          BinaryBitmap img = new BinaryBitmap(new HybridBinarizer(i == 0 ? src : src.invert()));
+          return new com.google.zxing.qrcode.QRCodeReader()
+            .decode(img, Collections.singletonMap(DecodeHintType.TRY_HARDER, true))
+            .getText();
+        } catch (ReaderException ignored) {}
+      }
+    } catch (RuntimeException ignored) {}
+    return null;
   }
 
   @Override

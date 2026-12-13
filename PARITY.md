@@ -1,4 +1,4 @@
-# Heeler Android 0.2.11 复核清单
+# Heeler Android 0.2.12 复核清单
 
 ### 本版验收范围
 
@@ -6,6 +6,9 @@
 
 | 功能 | 验证入口与操作 | 边界 |
 | --- | --- | --- |
+| 权限菜单 | [审批操作](tests/pages/approval032.cjs) 覆盖目标复用、换轮、重复点击、关闭、丢回执、传输错误等。[官方样本](tests/pages/screens032.cjs) 对 61 屏检查 38 个按键与 48 屏无快捷操作，另测 2 份合成样本 | 仅核验客户端出站，未确认真实工具已接受。直接工具权限 16 类中，Claude、Codex、Grok、agy 的 12 类有识别路径，含合成的 Claude 创建文件和 Codex 联网。OMP、OpenCode、Devin、Droid 仅显示实时终端入口。未覆盖全部版本、焦点、语言或行宽 |
+| 扫码与相册 | [模拟器预览](tests/device/ScannerChecks.java) 读取两帧后注入测试图，验证取消、重开、旋转、反色及填表。[相册](tests/device/AlbumChecks.java) 替换系统选图结果，验证取消、空图、MediaStore 真 PNG 内容解码 | 不保存真实主机，不拍摄个人画面。没有实体手机对焦、镜头方向或厂商相册验证。[实机步骤](tests/device/optical.md) |
+| 通知链路 | [系统通知](tests/device/NotificationChecks.java) 走用户拒绝、系统授权、应用前台发布、Home、通知栏点击与取消。[插件和中继](tests/functional/push032.md) 核验加密发送、接收向量、重复和失效令牌 | 仅在临时模拟器授权。中继出口是模拟 APNs，手机端没有后台远程接收服务，不能声称退到后台或进程终止后会收到新事件 |
 | 草稿与键盘 | [selection031](tests/pages/selection031.cjs)、[input029](tests/pages/input029.cjs) 覆盖插入、取消、过期语音结果、跨页选区、输入法提交与退出顺序。设备测试保留已选文字后切到对话再返回 | 本机临时草稿，未接语音服务，未测物理中文九宫格 |
 | 用量 | [usage031](tests/pages/usage031.cjs) 合并账单、分主机限额、重复来源、选定掉线主机、读数晚到和日期不一致。设备测试依次查看所有主机、Build Server、所有主机 | 浏览器使用合成报告，设备用演示主机。各主机报告以当地日期分组，截止日不同优先采用今天，否则选最近一天 |
 | 对话 | [history031](tests/pages/history031.cjs) 检查 JSONL 解析、工具调用和结果合并、补丁统计、增量与分页、已结束轮次的中间步骤 | 测试用 Codex 和 Claude Code 样例。没有完整复制所有后台任务或审批卡片，不展示原始工具参数和结果 |

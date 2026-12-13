@@ -136,7 +136,7 @@ function settingsHome() {
         ),
     ) +
     settingGroup(
-      settingRow("版本", null, { symbol: "circle-help", value: "0.2.11" }) +
+      settingRow("版本", null, { symbol: "circle-help", value: "0.2.12" }) +
         settingRow("电脑端设置", setupGuide, { symbol: "book-open" }) +
         settingRow(
           "Heeler · GitHub",
@@ -362,7 +362,7 @@ function notificationSettings() {
           ? settingRow("系统通知设置", () => call("notificationSettings"), { indicator: "outside" })
           : ""),
       "Agent 状态",
-      "状态通知在 Agent 等待回应、出错或完成时提醒。状态摘要仅在前台刷新，停止更新 90 秒后消失。接收提醒还需在 Android 系统设置中允许通知。",
+      "应用在前台检测到 Agent 等待回应、出错或完成时会提醒。暂不支持后台远程推送。状态摘要仅在前台刷新，停止更新 90 秒后消失。接收提醒还需在 Android 系统设置中允许通知。",
     ),
   );
 }

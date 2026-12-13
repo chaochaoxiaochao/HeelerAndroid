@@ -132,7 +132,7 @@ async function test() {
           agent: "codex",
         };
         window.snap = { agents: [a], panes: [a], workspaces: [{ workspace_id: "w1", label: "Main" }] };
-        window.screenText = "Continue with this action?\n❯ 1. Yes\n  2. No";
+        window.screenText = "Would you like to run the following command?\n$ swift test\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\nPress enter to confirm or esc to cancel";
         window.Android = {
           call(n, op, raw) {
             const { cmd, method, params, text } = JSON.parse(raw);

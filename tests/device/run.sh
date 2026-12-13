@@ -30,8 +30,12 @@ adb install --no-streaming -r "$mainApk"
 adb install --no-streaming -r -t "$testApk"
 adb shell dumpsys webviewupdate > "$out/webview.txt"
 adb shell getprop ro.build.fingerprint > "$out/android.txt"
+extensions=0
+if [[ "${TEST_DIRECT:-0}" = 1 && "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
+  extensions=1
+fi
 adb shell am instrument -w -r -e ime "${TEST_IME:-0}" -e pages "${TEST_PAGES:-0}" -e direct "${TEST_DIRECT:-0}" \
-  -e appearance "${TEST_APPEARANCE:-0}" "$runner" | tee "$out/instrumentation.log"
+  -e extensions "$extensions" -e appearance "${TEST_APPEARANCE:-0}" "$runner" | tee "$out/instrumentation.log"
 # Export only this run's captured states, never a stale failure from an earlier test.
 while IFS= read -r file; do
   case "$file" in
@@ -48,6 +52,16 @@ done < <(adb shell run-as "$app" ls files | tr -d '\r')
 grep -q 'INSTRUMENTATION_CODE: -1' "$out/instrumentation.log"
 if grep -q 'FAIL ' "$out/instrumentation.log"; then exit 1; fi
 if [[ "${TEST_DIRECT:-0}" = 1 ]]; then
+  if [[ "$extensions" = 1 ]]; then
+    for name in 30-approval 31-camera 32-album 33-notification; do
+      test -s "$out/$name.png" || { echo "Missing screenshot $name" >&2; exit 1; }
+    done
+    for step in 'PASS Demo approval' 'PASS Scanner synthetic NV21' 'PASS Scanner received two Android emulator' \
+      'PASS Scanner cancel released' 'PASS Scanner reopened via WebView' 'PASS Album picker cancellation' \
+      'PASS Android notification denial' 'PASS Foreground local notification survived Home'; do
+      grep -Fq "$step" "$out/instrumentation.log"
+    done
+  fi
   grep -q 'PASS Direct input checks complete' "$out/instrumentation.log"
   for name in 01-default 02-direct-ime 03-composer-ime 04-draft 04b-confirm 05-draft-down \
     01-agents 02-agent 04-keyboard 05-draft 06-text 07-dismiss 08-chat 09-return \

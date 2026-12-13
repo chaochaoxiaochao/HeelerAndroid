@@ -872,11 +872,19 @@ const tmuxNames = {
   backspace: "BSpace",
 };
 async function agentKey(p, k, expected) {
-  const live = await verifyPane(p);
-  if (expected !== undefined) {
-    if (live.status !== "blocked" || (!demo && (await readOutput(p)).trimEnd() !== expected) || p !== current)
+  const check = row => {
+    if (!expected) return;
+    const local = liveRow(p, expected.identity);
+    if (!expected.active() || !local || local.status !== "blocked" || row.status !== "blocked" ||
+        local.turn !== expected.turn || row.turn !== expected.turn || targetID(row) !== expected.identity)
       throw Error("远端问题已变化，请重新查看");
-    if (!demo && (await verifyPane(p)).status !== "blocked") throw Error(staleAgent);
+  };
+  let live = await verifyPane(p);
+  check(live);
+  if (expected && !demo) {
+    if ((await readOutput(p)).trimEnd() !== expected.text) throw Error("远端问题已变化，请重新查看");
+    live = await verifyPane(p);
+    check(live);
   }
   if (demo) {
     if (expected !== undefined) {
@@ -886,8 +894,13 @@ async function agentKey(p, k, expected) {
     }
     return;
   }
-  if (p.backend === "tmux") await tmuxAction(p, "send-keys", [tmuxNames[k] || k]);
-  else if (p.backend === "core") await coreKeys(p, [k]);
+  const willWrite = row => {
+    check(row);
+    expected?.attempt();
+  };
+  if (p.backend === "core") return coreKeys(p, [k], willWrite);
+  willWrite(live);
+  if (p.backend === "tmux") await tmuxAction(p, "send-keys", [tmuxNames[k] || k], expected ? live.tmuxStatus : undefined);
   else await rpc(p.host, "agent.send_keys", { target: p.id, keys: [k] });
 }
 function quickKeys(p) {
@@ -964,38 +977,128 @@ function closePane(p, listTarget = null) {
     },
   );
 }
-function blockedCard(p, text) {
-  const panel = $("#blocked");
-  if (!panel || p !== current || panel.dataset.last === text) return;
-  panel.dataset.last = text;
-  // Only expose digit keys when we see a contiguous, numbered question.
-  // Always show the actual terminal context before submitting a choice.
-  const rows = text.split("\n").slice(-14);
-  const choices = [];
-  for (const row of rows) {
-    const m = /^\s*[❯>›]?\s*([1-9])[.)]\s+(.+)$/.exec(row);
-    if (m && Number(m[1]) === choices.length + 1) choices.push([m[1], m[2].trim()]);
+// A plain terminal read loses colour, focus attributes and tool IDs. Only offer
+// a shortcut for a complete, recognised permission menu with a unique cursor.
+// Preserve the original digit even if the product deliberately hides a choice.
+function approvalChoices(kind, text) {
+  if (demo && text === "是否继续运行测试？\n❯ 1. 继续\n  2. 停止") return [["1", "继续"], ["2", "停止"]];
+  const rows = text.split(/\r?\n/).slice(-48).map(row => row.trim());
+  if (rows.some(r => r.length > 2048 || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(r))) return [];
+  const clipped = s => /…|\.\.\./.test(s);
+  if (kind === "grok") {
+    const footer = rows.pop()?.match(/^1\/([345]):select\s+│\s+Tab:next option\s+.*Ctrl\+c:cancel\s+│\s+Esc:scrollback$/);
+    if (rows[rows.length-1] === "") rows.pop();
+    if (!footer || rows.pop() !== "┃") return [];
+    const menu = rows.slice(-Number(footer[1])).map(r => /^┃\s+([1-5]) \(([●○])\) (.+)$/.exec(r));
+    if (menu.length !== Number(footer[1]) || !menu.every((m,i) => m && +m[1] === i+1) ||
+        menu.filter(m => m[2] === "●").length !== 1 ||
+        !menu[0][3].endsWith("(always-approve mode)") ||
+        !rows.slice(0,-menu.length).some(r => /^┃\s+›\s+./.test(r))) return [];
+    const context = rows.slice(0,-menu.length);
+    if (context.some(r => /^┃\s+[›│]/.test(r) && clipped(r))) return [];
+    if (menu.length === 4 ? !context.some(r => /^┃\s+›\s+Allow Edit to .+\?$/.test(r))
+                          : !context.some(r => /^┃\s+│\s+./.test(r))) return [];
+    const labels = menu.map(m => m[3]);
+    const allow = labels.findIndex(s => /^Yes(?:, proceed)?$/.test(s));
+    if (allow < 1 || labels[allow+1] !== "No, reject (type to add feedback)" ||
+        (allow+2 < labels.length && !/^Never allow: .+/.test(labels[allow+2]))) return [];
+    return menu.filter(([,key,,title]) => +key === allow+1 || +key === allow+2 ||
+      (+key === allow && (/^Always allow: .+/.test(title) && !/…|\.\.\./.test(title) ||
+        title === "Yes, allow all edits during this session"))).map(([,key,,title]) => [key,title]);
   }
-  const view = () =>
+  const numbered = /^([❯›>]?)\s*([1-9])\. (.+)$/;
+  let first = rows.length - 1;
+  while (first > 0 && numbered.exec(rows[first])?.[2] !== "1") first--;
+  if (first <= 0) return [];
+  const labels = [], cursors = [];
+  let i = first;
+  for (; i < rows.length; i++) {
+    const m = numbered.exec(rows[i]);
+    if (!m) break;
+    if (+m[2] !== labels.length+1 || /…|\.\.\./.test(m[3])) return [];
+    if (m[1]) cursors.push(m[1]);
+    labels.push(m[3]);
+  }
+  if (cursors.length !== 1 || labels.length < 2 || labels.length > 4) return [];
+  const before = rows.slice(0,first).filter(Boolean);
+  const question = before[before.length-1];
+  const footer = rows.slice(i).filter(Boolean).join("\n");
+  const last = labels[labels.length-1];
+  const middle = labels.slice(1,-1);
+  if (kind === "claude" || kind === "claude-code") {
+    const heading = before.map(s => /^(Bash command|Read file|Create file|Edit file|Fetch)$/.test(s)).lastIndexOf(true);
+    if (heading < 0 || before.slice(heading).some(clipped) || !before.slice(heading+1,-1).some(s => !/^[╌─]+$/.test(s))) return [];
+    if (cursors[0] !== "❯" || !/^Do you want to (proceed|make this edit to .+|create .+|allow Claude to fetch this content)\?$/.test(question) ||
+        labels[0] !== "Yes" || !middle.every(s => /^Yes, and (always allow .+|don't ask again for .+|switch to .+)$/.test(s)) ||
+        !(last === "No" && footer === "Esc to cancel · Tab to amend" ||
+          last === "No, and tell Claude what to do differently (esc)" && !footer)) return [];
+  } else if (kind === "codex") {
+    const request = before.map(s => /^(Would you like to (run the following command|make the following edits)|Do you want to approve network access to "[^"]+")\?$/.test(s)).lastIndexOf(true);
+    if (request < 0 || before.slice(request).some(clipped) || cursors[0] !== "›") return [];
+    const body = before.slice(request+1);
+    if (before[request].includes("following command") && !body.some(s => /^\$ \S/.test(s))) return [];
+    if (before[request].includes("following edits") && !body.some(s => /^Destination: \S/.test(s))) return [];
+    if (labels[0] !== "Yes, proceed (y)" || !middle.every(s => /^Yes, and don't ask again for .+ \([ap]\)$/.test(s)) ||
+        last !== "No, and tell Codex what to do differently (esc)" || footer !== "Press enter to confirm or esc to cancel") return [];
+  } else if (kind === "agy") {
+    if (cursors[0] !== ">" || !/^↑\/↓ Navigate · (?:tab Amend · ctrl\+g edit\/expand command|f full diff)\nesc to cancel(?: .*)?$/.test(footer)) return [];
+    if (question === "Run this command?") {
+      const prompt = before.lastIndexOf("Requesting permission for:");
+      if (prompt < 0 || prompt >= before.length-2 || before.slice(prompt).some(clipped) || !footer.includes("tab Amend") ||
+          labels[0] !== "Yes, run command" || last !== "No, cancel" ||
+          !middle.every(s => /^Yes, and always allow .+/.test(s))) return [];
+    } else {
+      const header = before.lastIndexOf(question === "Accept this file edit?" ? "Pending edit" : "Create file");
+      if (header < 0 || header >= before.length-2 || !before.slice(header+1,-1).find(s => !/^─+$/.test(s))?.startsWith("/") ||
+          before.slice(header).some(clipped) || !(labels.length === 2 && footer.includes("f full diff") &&
+      (question === "Accept this file edit?" && labels[0] === "Yes, accept this change" && last === "No, reject this change" ||
+       question === "Allow creation of this file?" && labels[0] === "Yes, allow creation" && last === "No, deny creation"))) return [];
+    }
+  } else return [];
+  return labels.map((label,i) => [String(i+1),label]);
+}
+const approvalWrites = new Set();
+function blockedCard(p, text, snapshot = p) {
+  const panel = $("#blocked");
+  const turn = snapshot.turn;
+  if (!panel || p !== current || (panel.dataset.last === text && panel.approvalTurn === turn)) return;
+  panel.dataset.last = text;
+  panel.approvalTurn = turn;
+  const identity = targetID(p);
+  const choices = approvalChoices(p.kind, text);
+  let submitted = "";
+  const view = () => {
+    let revision;
+    const active = () => current === p && !document.hidden && panel === $("#blocked") &&
+      panel.dataset.last === text && panel.approvalTurn === turn && revision === modalRevision;
+    const choose = async key => {
+      if (submitted || approvalWrites.has(identity)) return;
+      approvalWrites.add(identity);
+      try {
+        // A transport timeout can occur after the key has reached the terminal.
+        // Only allow a retry if validation failed before dispatch.
+        const attempt = () => { submitted = "尚未确认结果，请查看实时终端。"; };
+        await agentKey(p, key, {text, turn, active, identity, attempt});
+        submitted = "已发送选择，等待终端更新。";
+        if (active()) dismiss();
+      } catch (err) {
+        if (submitted && active()) view();
+        throw err;
+      } finally {
+        approvalWrites.delete(identity);
+      }
+    };
     sheet(
       "等待回应",
-      "<pre>" +
-        esc(rows.join("\n")) +
-        "</pre>" +
-        (choices.length > 1
-          ? card(
-              choices
-                .map(([key, title]) =>
-                  cell("", key + ". " + title, async () => {
-                    await agentKey(p, key, text);
-                    if (current === p) dismiss();
-                  }),
-                )
-                .join(""),
-            )
-          : "") +
+      '<div class="approval"><pre>' + esc(text.split("\n").slice(-48).join("\n")) + "</pre>" +
+        (submitted ? '<p class="muted">' + submitted + '</p>' :
+         choices.length ? card(choices.map(([key, title]) =>
+           cell("", key + ". " + title, () => choose(key))).join("")) :
+         '<p class="muted">请在实时终端核对完整请求并操作。</p>') + "</div>" +
         btn("查看实时终端", () => showAgentSurface(p, "terminal"), "secondary"),
     );
+    revision = modalRevision;
+  };
   mount(panel, btn(icon("message-square-code") + " 等待回应 " + icon("chevron-right"), view, "answer"));
 }
 const example =
@@ -1456,7 +1559,7 @@ function loadChat(p) {
       const blocked = latest.status === "blocked";
       const output = blocked || !history ? (await readOutput(p)).trimEnd() : "";
       if (!live()) throw Error(staleAgent);
-      if (blocked) blockedCard(p, output);
+      if (blocked) blockedCard(p, output, latest);
       else if ($("#blocked").childElementCount) {
         mount($("#blocked"), "");
         delete $("#blocked").dataset.last;

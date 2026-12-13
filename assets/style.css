@@ -1089,3 +1089,12 @@ select:focus-visible {
 .dirNav label{display:flex;align-items:center;gap:4px;margin-left:auto}
 .dirNav input {width:18px;height:18px;accent-color:var(--blue)}
 .dirPicker .cell .grow{white-space:normal;overflow-wrap:anywhere}
+.approval .cell .grow {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+.approval pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

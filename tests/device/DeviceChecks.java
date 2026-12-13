@@ -17,6 +17,7 @@ import org.json.JSONObject;
 public final class DeviceChecks extends Instrumentation {
 
   private Main main;
+  private boolean testingNotifications;
   Main mainForTest() { return main; }
   private Bundle args;
   private final StringBuilder log = new StringBuilder();
@@ -277,8 +278,35 @@ public final class DeviceChecks extends Instrumentation {
     named("返回");
     compareDemo();
     if ("1".equals(args.getString("appearance"))) verifyCustomAppearance();
+    boolean extensions = "1".equals(args.getString("extensions"));
+    if (extensions) {
+      if ("true".equals(eval("tab!==0"))) named("Agent");
+      waitFor("document.querySelectorAll('#rows .row').length>=10");
+      eval("(()=>{const b=[...document.querySelectorAll('#rows .agentHead b')]" +
+        ".find(e=>e.textContent.trim()==='Storefront').closest('button'); b.id='blockedAgent';" +
+        "b.scrollIntoView({block:'center'})})()");
+      touch("#blockedAgent");
+      waitFor("current?.name==='Storefront' && current.status==='blocked'");
+      if ("true".equals(eval("mode==='terminal'"))) touch(".caption [aria-label=对话]");
+      waitFor("document.querySelector('#blocked .answer')");
+      touch("#blocked .answer");
+      waitFor("document.querySelectorAll('#overlay .approval .cell').length===2");
+      capture("30-approval");
+      touch("#overlay .approval .cell");
+      waitFor("current?.status==='running' && current.messages.filter(x=>x==='已选择 1').length===1 && !overlay.childElementCount");
+      pass("Demo approval card accepted one touch and continued the same agent");
+      named("返回");
+      waitFor("!current && document.querySelector('#rows .row')");
+    }
     named("演示 · 退出");
     waitFor("document.querySelector('.welcome')");
+    if (extensions) {
+      ScannerChecks.run(this);
+      AlbumChecks.run(this);
+      testingNotifications = true;
+      NotificationChecks.run(this);
+      testingNotifications = false;
+    }
     pass("Direct input checks complete");
   }
 
@@ -814,7 +842,7 @@ public final class DeviceChecks extends Instrumentation {
     } catch (Throwable t) {
       log.append("FAIL ").append(android.util.Log.getStackTraceString(t));
       try {
-        if (main != null) capture("failure");
+        if (main != null && !testingNotifications) capture("failure");
       } catch (Throwable e) { log.append("Capture failed ").append(e.toString()); }
     } finally {
       result.putString("stream", "\n" + log);
