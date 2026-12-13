@@ -669,6 +669,11 @@ public final class DeviceChecks extends Instrumentation {
       }
       launch();
       pass("WebView ready");
+      if ("1".equals(args.getString("avdImage"))) {
+        CameraImageChecks.run(this);
+        status = Activity.RESULT_OK;
+        return;
+      }
       eval("localStorage.removeItem('demo.agent.surface');localStorage.removeItem('demo.agent.inputMode')");
       if (args != null && "1".equals(args.getString("direct"))) {
         directChecks();

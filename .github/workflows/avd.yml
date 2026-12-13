@@ -1,0 +1,48 @@
+name: Independent Android camera and visibility test
+on:
+  push:
+    branches: [avd-check]
+    paths: ['.github/workflows/avd.yml','ci/avd/**','tests/device/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  avd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build the unchanged app and camera-only instrumentation
+        run: |
+          set -euo pipefail
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          command -v setfacl || (sudo apt-get update -qq && sudo apt-get install -y acl)
+          bash ci/deps.sh
+          java -Djava.awt.headless=true -cp libs/core-3.5.3.jar ci/avd/Frame.java "$RUNNER_TEMP/frame.png"
+          echo "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
+          ./gradlew --no-daemon --max-workers=2 assembleDebug assembleDebugAndroidTest
+      - name: Feed a PNG to the emulated back camera and scan twice through the app
+        run: |
+          set -euo pipefail
+          sed -i 's/-camera-back emulated/-camera-back "imagefile:$RUNNER_TEMP\/frame.png"/' ci/emulator.sh
+          sed -i 's/-e extensions "$extensions"/-e avdImage 1/; /if \[\[ "\$extensions" = 1 \]\]; then/,$d' tests/device/run.sh
+          cat >> tests/device/run.sh <<'CHECK'
+            grep -Fq 'PASS Two imagefile camera reads' "$out/instrumentation.log"
+            test -s "$out/40-image-0.png" && test -s "$out/40-image-1.png"
+          fi
+          CHECK
+          bash -n tests/device/run.sh
+          bash ci/emulator.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: Heeler-camera
+          path: build/ci/device/
+          retention-days: 7
+          if-no-files-found: warn
