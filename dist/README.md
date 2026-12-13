@@ -10,9 +10,9 @@
 
 - **后台推送**　在「设置 → 通知 → 后台推送」点主机名，选择「开启并订阅」。需已连接的 Herdr TUI 主机，并能通过 SSH 使用 herdr 和 Node.js 20 以上版本。订阅会安装事件插件并保持 SSH 连接，请留意常驻通知、额外耗电和流量。可随时暂停。删除或更换主机前请先在线移除订阅。强行停止后需重新打开应用。tmux 和 Herdr Core 尚无此推送。
 - **工具审批**　在「等待回应」中增加 OMP、OpenCode、Devin 和 Factory Droid 的快捷操作。只在能确认请求、焦点和目标时显示。无法确认时可进入实时终端。Devin 的 Esc 表示取消。
-- **验证范围**　Android 15 模拟器已通过 SSH 后台收件、通知打开和移除订阅测试。另在模拟器经 SSH 操作 OMP 和 OpenCode，核对两个 CLI 的读写允许和拒绝。模型由本地测试程序提供。Devin 和 Droid 未登录，在模拟器经 SSH 做了 8 次终端回放。模拟后摄像头已连续两次识别同一张随机配对码。实体手机扫码、锁屏长时间送达仍待实测。
+- **验证范围**　Android 15 模拟器已通过 SSH 后台收件、通知打开和移除订阅测试。另在模拟器经 SSH 操作 OMP 和 OpenCode，核对两个 CLI 的读写允许和拒绝。模型由本地测试程序提供。Devin 和 Droid 未登录，在模拟器经 SSH 做了 8 次终端回放。模拟后摄像头已连续两次识别同一张随机配对码。熄屏及 93 秒强制深度休眠期间各收到两条通知，强停期间的两条在手动启动后补齐。实体手机扫码、长时间锁屏及厂商省电策略仍待实测。
 
-[对应源码](https://github.com/chaochaoxiaochao/HeelerAndroid/tree/f30f4eda7b1f536ea642861044b6af3483e71159) · [完整 CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49103782724) · [验证范围](https://github.com/chaochaoxiaochao/HeelerAndroid/blob/f30f4eda7b1f536ea642861044b6af3483e71159/PARITY.md) · [Android 15 集成测试](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49101548186) · [虚拟后摄像头验证](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49102776728)
+[对应源码](https://github.com/chaochaoxiaochao/HeelerAndroid/tree/9c8821cf43332e4fae20807062fb81b7bc225935) · [完整 CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49106328320) · [验证范围](https://github.com/chaochaoxiaochao/HeelerAndroid/blob/9c8821cf43332e4fae20807062fb81b7bc225935/PARITY.md) · [Android 15 集成测试](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49101548186) · [虚拟后摄像头验证](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49102776728) · [强停与休眠验证](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/runs/49105610261)
 
 ## 试用新版
 
