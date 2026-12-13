@@ -1,0 +1,37 @@
+name: Native iOS reference
+on:
+  push:
+    branches: [ios-check]
+    paths: ['.github/workflows/ios-reference.yml', 'ci/ios/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-reference-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ZingerLittleBee/Heeler
+          ref: f9e383386fcfe94de1288caad96f97a770f0655e
+          path: upstream
+          persist-credentials: false
+      - name: Build the pinned upstream app for iOS Simulator
+        run: bash ci/ios/reference.sh build
+      - name: Drive the stock demo using XCUITest
+        run: bash ci/ios/reference.sh test
+      - name: Save screenshots and accessibility evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Heeler-native-iOS
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: warn
