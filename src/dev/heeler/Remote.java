@@ -124,11 +124,63 @@ final class Remote {
     }
   }
 
+  /** Answers one keyboard-interactive round, or returns null to cancel the sign-in. */
+  interface Asker {
+    String[] ask(String name, String instruction, String[] prompts, boolean[] echo);
+  }
+
+  static final class Prompter implements UserInfo, UIKeyboardInteractive {
+
+    final Asker asker;
+
+    Prompter(Asker asker) {
+      this.asker = asker;
+    }
+
+    public String[] promptKeyboardInteractive(
+      String destination,
+      String name,
+      String instruction,
+      String[] prompt,
+      boolean[] echo
+    ) {
+      return asker.ask(name, instruction, prompt, echo);
+    }
+
+    public String getPassphrase() {
+      return null;
+    }
+
+    public String getPassword() {
+      return null;
+    }
+
+    public boolean promptPassword(String message) {
+      return false;
+    }
+
+    public boolean promptPassphrase(String message) {
+      return false;
+    }
+
+    public boolean promptYesNo(String message) {
+      return false;
+    }
+
+    public void showMessage(String message) {}
+  }
+
   final Session session;
   final Pin pin;
   String socket, home;
 
   Remote(JSONObject h, Device device) throws Exception {
+    this(h, device, null);
+  }
+
+  // Without an asker, as in the background push service, a Host that asks a
+  // second sign-in question fails instead of waiting for nobody.
+  Remote(JSONObject h, Device device, Asker asker) throws Exception {
     JSch ssh = new JSch();
     pin = new Pin(h.optString("fp"));
     ssh.setHostKeyRepository(pin);
@@ -136,7 +188,9 @@ final class Remote {
     if (password.isEmpty()) ssh.addIdentity(device, null);
     session = ssh.getSession(h.getString("user"), h.getString("addr"), h.getInt("port"));
     session.setConfig("StrictHostKeyChecking", "yes");
-    session.setConfig("PreferredAuthentications", password.isEmpty() ? "publickey" : "password");
+    String first = password.isEmpty() ? "publickey" : "password";
+    session.setConfig("PreferredAuthentications", asker == null ? first : first + ",keyboard-interactive");
+    if (asker != null) session.setUserInfo(new Prompter(asker));
     session.setConfig(
       "server_host_key",
       "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256"

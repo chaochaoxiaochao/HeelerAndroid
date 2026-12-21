@@ -5,17 +5,40 @@ const paneButtons = new WeakMap();
 const statusFilter = new Set();
 const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const normalStatus = s => s === "working" ? "running" : (s || "unknown");
-let pins = [], swipe = null, gesture = null;
+let pins = [], workspacePins = [], swipe = null, gesture = null;
 function resetTouches() {
   closeSwipe();
   statusFilter.clear();
   pins = [];
+  workspacePins = [];
   if (!demo) {
-    try {
-      const saved = JSON.parse(localStorage.heelerPins || "[]");
-      if (Array.isArray(saved)) pins = saved.filter(k => typeof k === "string").slice(0,500);
-    } catch {}
+    const load = key => {
+      try {
+        const saved = JSON.parse(localStorage[key] || "[]");
+        if (Array.isArray(saved)) return saved.filter(k => typeof k === "string").slice(0,500);
+      } catch {}
+      return [];
+    };
+    pins = load("heelerPins");
+    workspacePins = load("heelerWorkspacePins");
   }
+}
+// iOS PinnedWorkspacesStore: a pinned workspace lifts its Agents and
+// Terminals above others, ranked by pin order, after individually pinned rows.
+const workspaceKey = p => (p.workspace ?? p.group) == null ? "" :
+  JSON.stringify([p.host.id,p.backend,p.core?.session,p.workspace ?? p.group]);
+const isWorkspacePinned = p => !!workspaceKey(p) && workspacePins.includes(workspaceKey(p));
+function workspaceOrder(a,b) {
+  const pos = p => isWorkspacePinned(p) ? workspacePins.indexOf(workspaceKey(p)) : workspacePins.length;
+  return pos(a) - pos(b);
+}
+function setWorkspacePin(p,on) {
+  const key = workspaceKey(p);
+  if (!key) return;
+  workspacePins = workspacePins.filter(k => k !== key);
+  if (on) workspacePins.unshift(key);
+  workspacePins.length = Math.min(workspacePins.length,500);
+  if (!demo) try { localStorage.heelerWorkspacePins = JSON.stringify(workspacePins); } catch { toast("置顶只在本次运行中生效"); }
 }
 const pinKey = p => JSON.stringify([p.host.id,p.backend,p.core?.session,p.key]);
 const isPinned = p => p.agent && pins.includes(pinKey(p));
@@ -142,9 +165,17 @@ function rowMenu(entry) {
     return fn(latest);
   },"");
   let body = p.agent ? option(pinned ? "pin-off" : "pin",pinned ? "取消置顶" : "置顶",() => togglePin(entry)) : "";
+  if (!chip && workspaceKey(p)) {
+    const on = isWorkspacePinned(p);
+    body += option(on ? "pin-off" : "pin",on ? "取消置顶工作区" : "置顶工作区",v => {
+      setWorkspacePin(v,!on);
+      refresh();
+    });
+  }
   if (!chip) {
     if (canClose(p) && ((p.agent && p.backend !== "core") || p.backend === "tmux"))
       body += option("square-pen",p.backend === "tmux" ? "重命名窗口" : "重命名",v => renamePane(v,id));
+    if (renamesTab(p)) body += option("square-pen","重命名标签",v => renameTab(v,id));
     if (!p.agent || p.host.backends?.some(b => ["Herdr TUI","Herdr Core","Tmux"].includes(b)))
       body += option("plus",p.agent ? "新建 Agent" : "在此目录新建终端",v => newPane(p.agent,v));
     const copy = text => call("copy",{text}).then(() => toast("已复制"));
@@ -194,6 +225,70 @@ function reveal(g,dx) {
   swipe.button.style.transform = "translateX(" + (right ? shift : -shift) + "px)";
   swipe.full = shift >= Math.max(120,width*.63);
   swipe.tray.classList.toggle("full",swipe.full);
+}
+// xterm 6 does not scroll on touch. As iOS TerminalTouchScroll does, a
+// vertical drag scrolls local scrollback on the normal screen, and otherwise
+// becomes wheel reports when the program tracks the mouse, or arrow keys.
+function bindTerminalScroll(el,term) {
+  let drag = null, rest = 0, glide = 0;
+  const stop = () => { cancelAnimationFrame(glide); glide = 0; };
+  const line = () => (el.querySelector(".xterm-screen")?.clientHeight || 0) / term.rows;
+  function scroll(dy,x,y) {
+    const size = line();
+    if (!size) return;
+    rest += dy;
+    const rows = -Math.trunc(rest/size);
+    rest += rows*size;
+    if (!rows) return;
+    if (term.buffer.active.type === "normal" && term.modes.mouseTrackingMode === "none")
+      return term.scrollLines(rows);
+    const screen = el.querySelector(".xterm-screen");
+    term.scrolling = true;
+    try {
+      for (let i = Math.min(Math.abs(rows),3); i > 0; i--)
+        screen.dispatchEvent(new WheelEvent("wheel",{deltaY:Math.sign(rows),deltaMode:WheelEvent.DOM_DELTA_LINE,
+          clientX:x,clientY:y,bubbles:true,cancelable:true}));
+    } finally {
+      term.scrolling = false;
+    }
+  }
+  el.addEventListener("touchstart",e => {
+    stop();
+    rest = 0;
+    const t = e.touches[0];
+    drag = e.touches.length === 1 ? {x:t.clientX,y:t.clientY,last:t.clientY,time:performance.now(),v:0,axis:""} : null;
+  },{passive:true,capture:true});
+  el.addEventListener("touchmove",e => {
+    if (!drag || e.touches.length !== 1) return void (drag = null);
+    const t = e.touches[0];
+    if (!drag.axis) {
+      const dx = t.clientX-drag.x, dy = t.clientY-drag.y;
+      if (Math.hypot(dx,dy) < 8) return;
+      drag.axis = Math.abs(dy) > Math.abs(dx) ? "y" : "x";
+    }
+    if (drag.axis !== "y") return;
+    if (e.cancelable) e.preventDefault();
+    const now = performance.now(), dy = t.clientY-drag.last;
+    drag.v = .8*dy/Math.max(1,now-drag.time) + .2*drag.v;
+    drag.last = t.clientY;
+    drag.time = now;
+    drag.at = [t.clientX,t.clientY];
+    scroll(dy,...drag.at);
+  },{passive:false,capture:true});
+  el.addEventListener("touchend",() => {
+    const g = drag;
+    drag = null;
+    if (g?.axis !== "y" || Math.abs(g.v) < .3 || matchMedia("(prefers-reduced-motion:reduce)").matches) return;
+    let v = g.v, time = performance.now();
+    const frame = now => {
+      scroll(v*(now-time),...g.at);
+      time = now;
+      v *= .95;
+      glide = Math.abs(v) > .02 && el.isConnected ? requestAnimationFrame(frame) : 0;
+    };
+    glide = requestAnimationFrame(frame);
+  });
+  el.addEventListener("touchcancel",() => { drag = null; });
 }
 function bindTerminalTaps(el,term,p) {
   const viewport = el.querySelector(".xterm-viewport");

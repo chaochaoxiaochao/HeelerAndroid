@@ -60,6 +60,24 @@ assert.equal(
   )[0].text,
   "yes",
 );
+{
+  const e = (id, parentId, message, type = "message") => JSON.stringify({ type, id, parentId, message });
+  const pi = [
+    JSON.stringify({ type: "session", version: 3, id: "s" }),
+    e("a", null, null, "model_change"),
+    e("b", "a", { role: "user", content: [{ type: "text", text: "first" }] }),
+    e("c", "b", { role: "assistant", content: [{ type: "thinking", thinking: "x" }, { type: "text", text: "run" },
+      { type: "toolCall", id: "t1", name: "bash", arguments: {} }], stopReason: "toolUse" }),
+    e("d", "c", { role: "toolResult", toolCallId: "t1", toolName: "bash", isError: true, content: [] }),
+    e("f", "d", { role: "assistant", content: [{ type: "text", text: "abandoned" }], stopReason: "stop" }),
+    e("g", "d", null, "custom"),
+    e("h", "g", { role: "assistant", content: [{ type: "text", text: "kept" }], stopReason: "aborted" }),
+  ].join("\n");
+  const rows = ctx.transcriptMessages(pi, "pi");
+  assert.deepEqual(Array.from(rows, r => r.role + ":" + r.text),
+    ["user:first", "assistant:run", "tool:执行命令 · 失败", "assistant:kept"]);
+  assert.equal(rows[3].ending, "failed");
+}
 console.log("Snapshot, tmux, quoting, transcript checks passed");
 for (const q of ["\x1b[?1016$p\x1b[c", "\x1b[?1016$p\x1b[?u\x1b[c"]) {
   const filter = ctx.probeFilter();

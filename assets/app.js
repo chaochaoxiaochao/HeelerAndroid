@@ -78,7 +78,7 @@ function mount(el, content) {
   el.innerHTML = content;
   if (el === overlay) {
     // aria-modal alone does not stop WebView from activating a covered key.
-    for (const background of [main, nav]) background.toggleAttribute("inert", !!el.childElementCount);
+    for (const background of [main, nav, $("#hostIssues")]) background.toggleAttribute("inert", !!el.childElementCount);
   }
   if (el === overlay || el.id === "dirPicker") {
     const sheet = el === overlay ? el.querySelector(".sheet") : el;
@@ -126,6 +126,8 @@ function sheet(title, content) {
 }
 function dismiss() {
   closeSwipe();
+  const signIn = $("#signIn") && signInQueue[0];
+  if (signIn && !signIn.answered) answerSignIn(signIn, null);
   if ($("#dirPicker")) return $("#dirPicker").closePicker();
   mount(overlay, "");
 }
@@ -503,6 +505,7 @@ function render() {
   else if (tab === 3) usage();
   else if (tab === 5) mount($("#content"), settingsBody());
   else hostList();
+  paintHostIssues();
 }
 // Project the same slots for the import preview and the list. Keep values
 // as text until the last step, including terminal titles and plugin tokens.
@@ -574,6 +577,7 @@ function agents() {
   rows.sort(
     (a, b) =>
       pinOrder(a,b) ||
+      workspaceOrder(a,b) ||
       (order.indexOf(a.status) + 1 || 10) - (order.indexOf(b.status) + 1 || 10) ||
       (demo ? parseInt(a.key.slice(4)) - parseInt(b.key.slice(4)) : 0),
   );
@@ -616,8 +620,9 @@ function agents() {
         ()=>openPane(p),"row"));
     }
   }
-  mount($("#rows"), html || empty("sparkles", query?"未找到匹配的 Agent":"暂无 Agent",
-    query?"换个关键词试试":"连接运行 Herdr TUI 或 tmux 的主机。",query?"":btn("查看主机",()=>go(4),"blue")));
+  // A Host still connecting or failing is not a known-empty inventory.
+  mount($("#rows"), html || (!query && hostsPending() ? "" : empty("sparkles", query?"未找到匹配的 Agent":"暂无 Agent",
+    query?"换个关键词试试":"连接运行 Herdr TUI 或 tmux 的主机。",query?"":btn("查看主机",()=>go(4),"blue"))));
   bindRows(visible);
 }
 function machineHeader(h,id) {
@@ -627,12 +632,12 @@ function machineHeader(h,id) {
       refresh();
     },"machineHeader");
 }
-function group(name, sub, id, body) {
+function group(name, sub, id, body, mark = "") {
   return (
     btn(
       "<b>" +
         esc(name) +
-        '</b><span class="sub grow clip">' +
+        "</b>" + mark + '<span class="sub grow clip">' +
         esc(sub) +
         "</span>" +
         icon(collapsed.has(id) ? "chevron-right" : "chevron-down"),
@@ -658,23 +663,25 @@ function terminals() {
   for (const h of hosts.filter(hostVisible)) {
     const own=[...groups].filter(([,entry]) => entry.first.host===h);
     if (!own.length) continue;
+    if (!byHost) own.sort(([,a],[,b]) => workspaceOrder(a.first,b.first));
     for (const [id,{first,rows}] of own) {
       if (!collapsed.has(id)) displayed.push(...rows);
       const target = byHost ? {host:h,cwd:h.home} : rows[0] || first;
       html += group(byHost?h.name:first.group,byHost?"":h.name,id,rows.map(p=>listButton(p,cell(
         "square-terminal", p.name, ()=>openPane(p), arrow, (byHost && p.backend ? p.backend+" · ":"") + p.cwd,
-      ))).join("") + btn(icon("plus")+" 新建终端",()=>newPane(false,target),"cell muted"));
+      ))).join("") + btn(icon("plus")+" 新建终端",()=>newPane(false,target),"cell muted"),
+        !byHost && isWorkspacePinned(first) ? '<span class="pinMark">' + icon("pin") + "</span>" : "");
     }
   }
   mount(
     $("#content"),
-    html ||
+    html || (hostsPending() ? "" :
       empty(
         "square-terminal",
         "暂无终端",
         "新建终端，或连接主机上的现有会话。",
         btn("新建终端", () => newPane(false), "blue"),
-      ),
+      )),
   );
   bindRows(displayed);
 }
@@ -745,6 +752,7 @@ function hostList() {
   });
 }
 function refresh() {
+  paintHostIssues();
   if (current || nav.hidden || !$("#content") || listBusy()) return;
   if (tab === 0) agents();
   else if (tab === 1) terminals();
@@ -753,6 +761,9 @@ function refresh() {
 }
 async function reconnect(h) {
   if (h.connecting) return;
+  clearTimeout(h.retryTimer);
+  h.retryTimer = 0;
+  h.paused = false;
   h.connecting = true;
   invalidateUsage(h);
   refresh();
@@ -760,16 +771,116 @@ async function reconnect(h) {
     const connection = await call("connect", { id: h.id });
     invalidateUsage(h);
     Object.assign(h, connection, { online: true, warning: "" });
+    h.wasOnline = true;
     await inventory(h);
+    if (h.online) h.retryAttempt = 0;
   } catch (e) {
     h.online = false;
     invalidateUsage(h);
     h.warning = e.message;
   } finally {
     h.connecting = false;
+    if (!h.online) scheduleReconnect(h);
     if (!current && [2, 3].includes(tab)) render();
     else refresh();
   }
+}
+// iOS ReconnectPolicy.default: 1 s doubling to 30 s, 25% jitter, unlimited
+// attempts. Failures that need the user stop instead of retrying forever.
+const needsUser = /auth fail|auth cancel|userauth fail|host ?key|fingerprint|invalid remote home|invalid jump host|expired qr|连接信息已变动/i;
+function scheduleReconnect(h) {
+  clearTimeout(h.retryTimer);
+  h.retryTimer = 0;
+  if (demo || h.demo || h.paused || h.removing || !hosts.includes(h) || needsUser.test(h.warning || "")) {
+    h.retryAttempt = 0;
+    return;
+  }
+  h.retryAttempt = (h.retryAttempt || 0) + 1;
+  const base = Math.min(30000, 1000 * 2 ** (h.retryAttempt - 1));
+  h.retryTimer = setTimeout(() => {
+    h.retryTimer = 0;
+    if (!hosts.includes(h) || h.online || h.paused) return;
+    if (document.hidden) h.retryTimer = -1;
+    else reconnect(h);
+  }, Math.min(30000, base * (1 + (Math.random() * 2 - 1) * 0.25)));
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || demo) return;
+  for (const h of hosts) if (h.retryTimer && !h.connecting) reconnect(h);
+});
+// ConsoleHostStatusPresentation and ConsoleHostIssueCornerBadge in iOS.
+const hostConditions = {
+  paused: ["已暂停", "台已暂停", "paused"],
+  connecting: ["连接中…", "台连接中", "pending"],
+  reconnecting: ["重连中…", "台重连中", "reconnecting"],
+  cannotConnect: ["无法连接", "台无法连接", "unavailable"],
+  syncIssue: ["同步异常", "台同步异常", "warning"],
+};
+const toneRank = ["paused", "pending", "reconnecting", "warning", "unavailable"];
+function hostIssue(h) {
+  if (h.demo || h.removing) return null;
+  let condition;
+  if (h.paused) condition = "paused";
+  else if (!h.online && h.wasOnline && (h.connecting || h.retryTimer)) condition = "reconnecting";
+  else if (!h.online && h.warning) condition = "cannotConnect";
+  else if (h.connecting || h.retryTimer || !h.online) condition = "connecting";
+  else if (h.warning) condition = "syncIssue";
+  else return null;
+  const [status, count, tone] = hostConditions[condition];
+  return {
+    h, condition, status, count, tone,
+    stationary: condition === "cannotConnect" || condition === "syncIssue",
+    navigates: !(condition === "paused" || condition === "connecting"),
+    message: condition === "reconnecting" ? "正在重新连接：" + h.warning : h.warning || status,
+  };
+}
+const hostIssues = () => demo ? [] : hosts.filter(hostVisible).map(hostIssue).filter(Boolean);
+const hostsPending = () => hostIssues().length > 0;
+let issueSeen = new Set(), issueOpen = false, issueTimer = 0;
+function expandHostIssues(open = true) {
+  clearTimeout(issueTimer);
+  issueOpen = open;
+  if (open) issueTimer = setTimeout(() => expandHostIssues(false), 3000);
+  paintHostIssues();
+}
+function paintHostIssues() {
+  const tile = $("#hostIssues");
+  const issues = hostIssues();
+  const keys = new Set(issues.map(i => i.h.id + (i.stationary ? "!" : "")));
+  const fresh = [...keys].some(k => !issueSeen.has(k));
+  issueSeen = keys;
+  if (!issues.length) {
+    clearTimeout(issueTimer);
+    issueOpen = false;
+    delete tile.dataset.key;
+    return mount(tile, "");
+  }
+  if (fresh) return expandHostIssues();
+  const many = issues.length > 1, first = issues[0];
+  const ranked = issues.slice().sort((a, b) => toneRank.indexOf(b.tone) - toneRank.indexOf(a.tone));
+  const tone = many ? ranked[0].tone : first.tone;
+  const stationary = issues.some(i => i.stationary);
+  const moving = !stationary && issues.some(i => i.condition !== "paused");
+  const title = many ? issues.length + (issues.some(i => i.h.online) ? " 台主机未就绪" : " 台主机未连接") : first.h.name;
+  const status = many ? "" : first.status;
+  const badge = many ? String(issues.length) : stationary && !issueOpen ? "!" : "";
+  const key = JSON.stringify([title, status, tone, moving, badge, issueOpen, issues.map(i => [i.h.id, i.condition])]);
+  if (tile.dataset.key === key) return;
+  tile.dataset.key = key;
+  const back = tab;
+  const open = h => hostInfo(h, () => go(back));
+  const action = many
+    ? () => sheet(title, card(ranked.map(i => cell("server", i.h.name, () => { dismiss(); open(i.h); }, i.status, i.message)).join("")))
+    : first.navigates ? () => open(first.h) : () => expandHostIssues(!issueOpen);
+  const label = many
+    ? title + "，" + [...new Set(ranked.map(i => i.condition))]
+      .map(c => ranked.filter(i => i.condition === c).length + hostConditions[c][1]).join("，")
+    : first.h.name + " · " + first.message;
+  mount(tile, btn(icon("server") +
+    (issueOpen ? '<span class="clip"><b>' + esc(title) + "</b>" + (status ? " · " + esc(status) : "") + "</span>" : "") +
+    '<i class="issueBar' + (moving ? " moving" : "") + '"><i></i></i>' +
+    (badge ? '<span class="issueBadge" aria-hidden="true">' + badge + "</span>" : ""),
+    action, "tone-" + tone + (issueOpen ? " open" : ""), label));
 }
 function hostInfo(h, returnToParent) {
   if (!hosts.includes(h) || h.removing) return;
@@ -782,6 +893,7 @@ function hostInfo(h, returnToParent) {
   page.machine = h;
   page.returnToParent = returnToParent || (() => go(4));
   if (!h.coreVersion && !h.scanWarning) hostCoreVersion(h);
+  hostPluginState(h);
   refreshHostDetails();
 }
 function guardDemo() {

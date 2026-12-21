@@ -24,6 +24,7 @@ run_case() {
 }
 
 run_case protocol node tests/protocol.cjs
+run_case pi-trust node tests/pi-trust.cjs
 run_case core node tests/core/test.cjs
 run_case widget node tests/pages/widget025.cjs
 run_case status node tests/pages/status025.cjs

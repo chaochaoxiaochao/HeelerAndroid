@@ -178,12 +178,12 @@ const old = { ...current, version: "0.12.0", enabled: false };
       { ...old, source: { ...old.source, owner: "Fork" } },
       { ...old, version: "???" },
     ])
-      assert.ok(!actions({ found }).some((a) => a.includes("更新")));
-    assert.deepEqual(actions({ found: old }), ["更新并启用插件", "启用插件"]);
+      assert.ok(!actions({ found }).some((a) => a.includes("安装")));
+    assert.deepEqual(actions({ found: old }), ["启用插件"]);
     passed(
-      "Installation requires Node 20+, npm, successful listing and no legacy hook; no replacement of local, fork, newer or unverified source",
+      "Installation requires Node 20+, npm, successful listing and no legacy hook; an installed plug-in is never replaced, whatever its version or source",
     );
-    installed = [old];
+    installed = [];
     let mutations = [];
     const command = (op, b) => {
       if (op === "rpc" && b.method === "plugin.list") return { plugins: installed };
@@ -193,10 +193,10 @@ const old = { ...current, version: "0.12.0", enabled: false };
         installed = [current];
         return {};
       }
-      if (op === "exec" && b.cmd.includes("FETCH_HEAD:herdr-plugin.toml")) return 'version = "0.13.0"';
+      assert.ok(!b.cmd?.includes("FETCH_HEAD"));
       if (op === "exec" && b.cmd.includes("plugin install")) {
         mutations.push("install");
-        installed = [{ ...current, enabled: false }];
+        installed = [current];
         return "";
       }
       if (op === "exec" && b.cmd.includes("command -v npm"))
@@ -204,40 +204,62 @@ const old = { ...current, version: "0.12.0", enabled: false };
       throw Error("unexpected operation");
     };
     bridge = command;
-    const update = ctx.pluginActions(await ctx.inspectPlugin(h))[0];
+    const install = ctx.pluginActions(await ctx.inspectPlugin(h))[0];
+    assert.equal(install.name, "安装插件");
     for (const enabled of [undefined, null, "true"]) {
       installed = [{ ...current, enabled }];
       const state = await ctx.inspectPlugin(h);
       assert.match(state.error, /无法确认/);
       assert.deepEqual(actions(state), []);
-      assert.throws(() => ctx.verifyPluginChange(update, { found: old }, { found: installed[0] }), /未确认/);
+      assert.throws(() => ctx.verifyPluginChange(install, {}, { found: installed[0] }), /未确认/);
     }
-    installed = [old];
+    installed = [];
     bridge = (op, b) => {
-      if (b.method === "plugin.enable") {
+      if (b.cmd?.includes("plugin install")) {
+        mutations.push("install");
         installed = [{ ...current, enabled: undefined }];
-        return {};
+        return "";
       }
       return command(op, b);
     };
-    await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /无法确认/);
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), install), /无法确认/);
     assert.deepEqual(mutations, ["install"]);
-    passed("Missing or invalid enabled flag cannot confirm an update, show pairing or offer further actions");
+    passed("Missing or invalid enabled flag cannot confirm an install, show pairing or offer further actions");
     mutations = [];
-    installed = [old];
+    installed = [];
     bridge = command;
     h.report = ["stale"];
-    const job = ctx.runPluginAction(h, endpoint(), update);
-    await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /正在执行/);
+    const job = ctx.runPluginAction(h, endpoint(), install);
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), install), /正在执行/);
     await job;
-    assert.deepEqual(mutations, ["install", "enable"]);
+    assert.deepEqual(mutations, ["install"]);
     assert.equal(h.report, null);
-    await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /已改变/);
-    assert.deepEqual(mutations, ["install", "enable"]);
-    passed(
-      "Confirmed update uses one install then plugin.enable RPC, post-checks state, invalidates cache and refuses stale retry",
-    );
-    installed = [old];
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), install), /已改变/);
+    assert.deepEqual(mutations, ["install"]);
+    passed("Confirmed install runs once, post-checks state, invalidates cache and refuses stale retry");
+    const pinned = "49e6c76c5808ba403fff4ec13764d32ce5284c91";
+    let sent = "";
+    for (const [result, ok] of [
+      [{ ...current, source: { ...current.source, resolved_commit: pinned } }, true],
+      [{ ...current, source: { ...current.source, resolved_commit: "0".repeat(40) } }, false],
+      [{ ...current, version: "0.16.0" }, false],
+    ]) {
+      installed = [];
+      bridge = (op, b) => {
+        if (b.cmd?.includes("plugin install")) {
+          sent = b.cmd;
+          installed = [result];
+          return "";
+        }
+        return command(op, b);
+      };
+      const job = ctx.runPluginAction(h, endpoint(), ctx.pluginActions(await ctx.inspectPlugin(h))[0]);
+      if (ok) await job;
+      else await assert.rejects(job, /已测试的 0\.13\.0/);
+      assert.ok(sent.endsWith("plugin install ZingerLittleBee/Heeler --ref " + pinned + " --yes"));
+    }
+    passed("Install fetches the tested commit and rejects any other commit or version Herdr reports");
+    installed = [];
     mutations = [];
     bridge = (op, b) => {
       if (b.cmd?.includes("plugin install")) {
@@ -246,76 +268,34 @@ const old = { ...current, version: "0.12.0", enabled: false };
       }
       return command(op, b);
     };
-    await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /lost/);
-    assert.deepEqual(mutations, ["install"]);
-    // The real preflight script, pointed exclusively at a local branch.
-    const repo = path.join(home, "source");
-    fs.mkdirSync(repo);
-    fs.writeFileSync(
-      path.join(repo, "herdr-plugin.toml"),
-      'id = "heeler"\nversion = "0.13.0"\n[info]\nversion = "0.2"',
-    );
-    local(
-      "cd source && git init -q -b plugin && git add herdr-plugin.toml && git -c user.name=Test -c user.email=test@example.invalid commit -qm fixture",
-    );
-    bridge = (op, b) => {
-      assert.equal(op, "exec");
-      const url = "https://github.com/ZingerLittleBee/Heeler.git";
-      assert.ok(b.cmd.includes(url));
-      return local(b.cmd.replace(url, "file://" + repo));
-    };
-    assert.equal(await ctx.publishedPluginVersion(h), "0.13.0");
-    passed(
-      "Official branch preflight shell reads a local Git manifest without confusing nested version keys",
-    );
-    for (const manifest of [
-      '[section]\nversion = "9.9.9"',
-      'version = "0.11.5"',
-      'version = "not-a-version"',
-      null,
-    ]) {
-      bridge = (op, b) => {
-        if (b.cmd?.includes("FETCH_HEAD:herdr-plugin.toml")) {
-          if (!manifest) throw Error("offline");
-          return manifest;
-        }
-        return command(op, b);
-      };
-      await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /未执行更新|已取消更新/);
-    }
-    assert.deepEqual(mutations, ["install"]);
-    passed("Unreadable, malformed or older published manifests cannot trigger updates");
-    bridge = (op, b) => {
-      if (b.cmd?.includes("FETCH_HEAD:herdr-plugin.toml")) installed = [{ ...old, version: "0.11.0" }];
-      return command(op, b);
-    };
-    await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /状态已改变/);
-    assert.deepEqual(mutations, ["install"]);
-    installed = [old];
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), install), /lost/);
+    installed = [];
     bridge = (op, b) => {
       if (b.cmd?.includes("plugin install")) {
-        installed = [{ ...current, enabled: false, source: { kind: "local" } }];
+        mutations.push("install");
+        installed = [{ ...current, source: { kind: "local" } }];
         return "";
       }
       return command(op, b);
     };
-    await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /本地链接/);
-    assert.deepEqual(mutations, ["install"]);
-    passed(
-      "Registry rechecked after branch lookup and before enable, even when the new version number matches",
-    );
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), install), /官方仓库/);
+    assert.deepEqual(mutations, ["install", "install"]);
+    passed("A lost or redirected install is reported from the registry and never retried");
     installed = [old];
+    mutations = [];
+    const enable = ctx.pluginActions(await ctx.inspectPlugin(h))[0];
+    assert.equal(enable.name, "启用插件");
     bridge = (op, b) => {
       if (b.method === "plugin.enable") {
-        installed = [current];
+        installed = [{ ...old, enabled: true }];
         mutations.push("enable");
         throw Error("lost response");
       }
       return command(op, b);
     };
-    assert.match(await ctx.runPluginAction(h, endpoint(), update), /已重新检查/);
-    assert.deepEqual(mutations, ["install", "install", "enable"]);
-    passed("Lost reply reconciled by registry read without a duplicate enable");
+    assert.match(await ctx.runPluginAction(h, endpoint(), enable), /已重新检查/);
+    assert.deepEqual(mutations, ["enable"]);
+    passed("Enabling an older plug-in keeps its version; a lost reply is reconciled without a duplicate enable");
     const legacy = { plugin_id: "herdr-mobile.pairing", name: "Pairing", version: "0.3.0", enabled: true,
       plugin_root: "/legacy", manifest_path: "/legacy/herdr-plugin.toml" };
     assert.deepEqual(actions({ found: old, legacy }), []);
@@ -464,18 +444,18 @@ const old = { ...current, version: "0.12.0", enabled: false };
     passed(
       "Sidebar v1 read from a quoted CLI path, two default rows only; diagnostics, oversized rows, unknown schema and old plugin blocked",
     );
-    installed = [old];
+    installed = [];
     ctx.hosts = [h];
     bridge = (op, b) => {
       if (b.method === "plugin.list") ctx.hosts = [{ ...h, user: "other" }];
       return command(op, b);
     };
-    await assert.rejects(ctx.runPluginAction(h, endpoint(), update), /已改变/);
+    await assert.rejects(ctx.runPluginAction(h, endpoint(), install), /已改变/);
     assert.equal(mutations.at(-1), "remove");
     ctx.hosts = [h];
     const before = endpoint();
     h.socket = "/changed";
-    await assert.rejects(ctx.runPluginAction(h, before, update), /已改变/);
+    await assert.rejects(ctx.runPluginAction(h, before, install), /已改变/);
     assert.equal(mutations.at(-1), "remove");
     passed("Uncertain install is neither retried nor followed by enable; changed endpoint refused");
     console.log(checks + " checks passed");

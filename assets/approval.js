@@ -322,3 +322,61 @@ function openCodeApproval(lines, rows, cwd) {
   }
   if (choices.length) return {title:"OpenCode · " + title, body:target, choices};
 }
+
+// Pi asks before it loads a project's .pi resources, before it reports a
+// session. Options have no digits: move the → marker, then press Enter.
+const piTrustNote = "This allows pi to load .pi settings and resources, install missing project packages, and execute project extensions.";
+const piParent = /^Trust parent folder \(/;
+const piParentEnd = /(?:\)|\.\.\.|…)$/;
+const piTrustLabel = label =>
+  label === "Trust" ? "信任" :
+  label === "Trust (this session only)" ? "仅本次会话信任" :
+  label === "Do not trust" ? "不信任" :
+  label === "Do not trust (this session only)" ? "本次会话不信任" :
+  piParent.test(label) && piParentEnd.test(label) ? "信任上级文件夹" : "";
+function piTrust(raw) {
+  const rows = approvalRows(raw);
+  if (!rows?.length) return;
+  const lines = rows.map(r => r.text);
+  const rule = s => s.length >= 10 && /^─+$/.test(s);
+  const bottom = lines.length - 1;
+  const top = lines.slice(0, bottom).map(rule).lastIndexOf(true);
+  if (!rule(lines[bottom]) || top < 0) return;
+  const blocks = [];
+  let block = [];
+  for (const s of lines.slice(top + 1, bottom)) {
+    if (s) block.push(s);
+    else if (block.length) { blocks.push(block); block = []; }
+  }
+  if (block.length) blocks.push(block);
+  if (blocks.length !== 4 || blocks[0][0] !== "Trust project folder?" || blocks[0].length < 2) return;
+  // A long path wraps wherever the row ends.
+  const path = blocks[0].slice(1).join("");
+  const hint = blocks[3].join(" ");
+  if (blocks[1].join(" ") !== piTrustNote || !hint.startsWith("↑↓ navigate") ||
+      !hint.includes("enter select") || !hint.includes("cancel")) return;
+  const options = [];
+  for (const s of blocks[2]) {
+    const focused = s === "→" || s.startsWith("→ ");
+    const text = focused ? s.slice(1).trim() : s;
+    if (!text) return;
+    const last = options[options.length - 1];
+    if (focused || piTrustLabel(text) || piParent.test(text)) options.push({ label: text, focused });
+    else if (last && piParent.test(last.label) && !piParentEnd.test(last.label)) last.label += text;
+    else return;
+  }
+  const labels = options.map(o => o.label);
+  if (options.some(o => !piTrustLabel(o.label)) || new Set(labels).size !== labels.length ||
+      !labels.includes("Trust") || !labels.includes("Do not trust") ||
+      options.filter(o => o.focused).length !== 1) return;
+  return {
+    path, options, focus: options.findIndex(o => o.focused),
+    // Moving the marker must not look like a different prompt.
+    fingerprint: JSON.stringify([path, labels]),
+  };
+}
+function piTrustKeys(dialog, index) {
+  if (!dialog?.options[index]) return;
+  const step = index - dialog.focus;
+  return [...Array(Math.abs(step)).fill(step < 0 ? "up" : "down"), "enter"];
+}

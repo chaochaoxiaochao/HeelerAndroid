@@ -98,7 +98,17 @@ def index():
             if r:rows.append(r)
     return sorted(rows,key=lambda r:r["time"],reverse=True)
 if action=="list":
-    print(json.dumps(index()))
+    rows=index()
+    # Bookmarked records older than the scan window are checked one by one.
+    seen={(r["kind"],r["id"].lower()) for r in rows}
+    extra=json.loads(sys.argv[2]) if len(sys.argv)>2 else []
+    for item in extra[:200] if isinstance(extra,list) else []:
+        try:r=inspect(item["kind"],item["path"]) if isinstance(item,dict) and item.get("kind") in roots else None
+        except (OSError,ValueError,KeyError,TypeError):continue
+        if r and (r["kind"],r["id"].lower()) not in seen:
+            seen.add((r["kind"],r["id"].lower()))
+            rows.append(r)
+    print(json.dumps(rows))
     sys.exit()
 row=json.loads(sys.argv[2])
 expected=row.pop("directory",None)
@@ -162,10 +172,34 @@ function historyCommand(action, data) {
     (data ? " " + quote(JSON.stringify(data)) : "")
   );
 }
+// iOS BookmarkedConversationStore: kept on this device per Host, so a
+// conversation stays reachable after it leaves the recent scan window.
+function historyBookmarks() {
+  try {
+    const saved = JSON.parse(localStorage.heelerBookmarks || "[]");
+    return Array.isArray(saved) ? saved.filter(b => b && typeof b.path === "string").slice(0, 200) : [];
+  } catch {
+    return [];
+  }
+}
+const bookmarkMatch = (host, row) => b =>
+  b.host === historyIdentity(host) && b.kind === row.kind && String(b.id).toLowerCase() === row.id.toLowerCase();
+const isBookmarked = (host, row) => !!row.id && historyBookmarks().some(bookmarkMatch(host, row));
+function setBookmark(host, row, on) {
+  const { data } = historyTicket(host, row);
+  const rest = historyBookmarks().filter(b => !bookmarkMatch(host, row)(b));
+  if (on) rest.unshift({ host: historyIdentity(host), kind: row.kind, id: row.id, path: data.path });
+  try {
+    localStorage.heelerBookmarks = JSON.stringify(rest.slice(0, 200));
+  } catch {
+    throw Error("书签无法保存");
+  }
+}
 async function listHistory(host) {
   if (!host?.online || host.demo) throw Error("请先连接主机");
   const identity = historyIdentity(host);
-  const raw = JSON.parse(await exec(host, historyCommand("list")));
+  const marked = historyBookmarks().filter(b => b.host === identity).map(({ kind, path }) => ({ kind, path }));
+  const raw = JSON.parse(await exec(host, historyCommand("list", marked.length ? marked : null)));
   if (!host.online || historyIdentity(host) !== identity) throw Error("主机已更改，请刷新");
   const result = [];
   for (const data of raw.slice(0, 128)) {

@@ -89,3 +89,41 @@ nav .selected::before { content:""; position:absolute; z-index:-1; inset:0 -4px;
 .sidebarSample { display:flex; align-items:center; gap:12px; padding:12px; border-radius:18px; background:var(--card); }
 .sidebarSample .agentHead b { font-size:17px; flex:1; }
 .sidebarSample .agentText :is(.sub, small) { font-size:12px; line-height:14.33px; }
+/* iOS ConsoleHostIssueCornerBadge: 38 pt squircle above the tab bar. */
+#hostIssues { position:fixed; z-index:2; right:max(16px,calc((100% - 770px)/2)); bottom:97px; }
+nav[hidden] ~ #hostIssues, main:not(.tab0):not(.tab1) ~ #hostIssues { display:none; }
+#hostIssues button {
+  position:relative; display:flex; align-items:center; gap:8px; min-width:38px; height:38px;
+  max-width:260px; padding:0 10px; border-radius:12px; font-size:12px; font-weight:500; color:var(--muted);
+  background:#1c1c1ce5; border:1px solid #ffffff24; box-shadow:0 4px 20px #0003;
+  backdrop-filter:blur(24px) saturate(1.5);
+}
+#hostIssues button.open { padding-right:12px; }
+#hostIssues button > svg { flex:none; width:18px; height:18px; color:var(--ink); }
+#hostIssues .tone-unavailable > svg { color:var(--red); }
+#hostIssues .tone-paused > svg { color:var(--muted); }
+#hostIssues b { color:var(--ink); font-weight:600; }
+#hostIssues .issueBar {
+  position:absolute; left:5px; right:5px; bottom:3px; height:2.5px; border-radius:2px; overflow:hidden;
+  --tone:#ff9f0ae6; background:var(--tone);
+}
+#hostIssues .tone-unavailable .issueBar { --tone:#ff514fe6; }
+#hostIssues :is(.tone-paused,.tone-connected) .issueBar { --tone:#98989f8c; }
+#hostIssues .issueBar.moving { background:color-mix(in srgb,var(--tone) 22%,transparent); }
+#hostIssues .issueBar > i { display:none; }
+#hostIssues .issueBar.moving > i {
+  display:block; width:52%; height:100%; border-radius:2px; background:var(--tone);
+  animation:issueSlide 1.6s ease-in-out infinite alternate;
+}
+@keyframes issueSlide { from { transform:translateX(0); } to { transform:translateX(92%); } }
+@media(prefers-reduced-motion:reduce) {
+  #hostIssues .issueBar.moving { background:var(--tone); }
+  #hostIssues .issueBar.moving > i { display:none; }
+}
+#hostIssues .issueBadge {
+  position:absolute; top:-5px; right:-5px; min-width:16px; height:16px; padding:0 4px; border-radius:8px;
+  font:700 10px/16px sans-serif; font-variant-numeric:tabular-nums; color:#fff; text-align:center; background:#ff9f0a;
+}
+#hostIssues .tone-unavailable .issueBadge { background:var(--red); }
+#hostIssues .tone-paused .issueBadge { background:var(--muted); }
+.sLight #hostIssues button { background:#ebebf0ed; border-color:#0000001a; }

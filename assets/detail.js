@@ -565,7 +565,9 @@ function menu(p) {
         (demo || ["herdr", "tmux", "core"].includes(p.backend)
           ? ((p.agent && p.backend !== "core") || p.backend === "tmux"
               ? cell("square-pen", p.backend === "tmux" ? "重命名窗口" : "重命名", () => renamePane(p))
-              : "") + cell("trash-2", "关闭远端窗格", () => closePane(p))
+              : "") +
+            (renamesTab(p) ? cell("square-pen", "重命名标签", () => renameTab(p)) : "") +
+            cell("trash-2", "关闭远端窗格", () => closePane(p))
           : ""),
     ),
   );
@@ -1009,10 +1011,38 @@ function quickKeys(p) {
     ),
   );
 }
+const renamesTab = p => p.backend === "herdr" && p.tabID != null;
+// iOS renames the herdr Tab first, so a refused title rename still leaves it named.
+async function renameTab(p, listTarget = null) {
+  sheet(
+    "重命名标签",
+    field("标签名称", "renameTab", p.tabLabel ?? "") +
+      btn(
+        "保存",
+        async () => {
+          const field = $("#renameTab");
+          const label = field.value.trim();
+          if (!label || /[\0-\x1f]/.test(label)) throw Error("请输入有效名称");
+          await verifyPane(p, listTarget);
+          if (!field.isConnected) return;
+          if (!demo) await rpc(p.host, "tab.rename", { tab_id: p.tabID, label });
+          p.tabLabel = label;
+          if (field.isConnected) dismiss();
+          toast("已重命名标签");
+          if (!current) refresh();
+        },
+        "primary",
+      ),
+  );
+}
 async function renamePane(p, listTarget = null) {
   sheet(
     "重命名",
     field("名称", "rename", p.name) +
+      (renamesTab(p)
+        ? '<label class="flex"><input id="renameTabToo" type="checkbox" style="width:auto">同时重命名标签</label>' +
+          '<p class="muted">把 Herdr 里这个标签的名称也改成这个名称，只需重命名一次。</p>'
+        : "") +
       btn(
         "保存",
         async () => {
@@ -1021,6 +1051,14 @@ async function renamePane(p, listTarget = null) {
           if (!name || /[\0-\x1f]/.test(name)) throw Error("请输入有效名称");
           await verifyPane(p, listTarget);
           if (!field.isConnected) return;
+          if ($("#renameTabToo")?.checked) {
+            try {
+              if (!demo) await rpc(p.host, "tab.rename", { tab_id: p.tabID, label: name });
+              p.tabLabel = name;
+            } catch (e) {
+              throw Error("无法重命名标签：" + e.message + " 名称未修改。");
+            }
+          }
           if (!demo) {
             if (p.backend === "tmux") await tmuxAction(p, "rename-window", ["--", name]);
             else await rpc(p.host, "agent.rename", { target: p.id, name });
@@ -1215,6 +1253,75 @@ function blockedCard(p, text, snapshot = p) {
     revision = modalRevision;
   };
   mount(panel, btn(icon("message-square-code") + " 等待回应 " + icon("chevron-right"), view, "answer"));
+}
+// Pi shows its trust prompt before it reports a session. Read the screen
+// only in that window, and recheck the prompt just before the keys go out.
+function piTrustAwaiting(p) {
+  return p.kind === "pi" && !p.session?.value && ["herdr","tmux","core"].includes(p.backend) &&
+    p.status !== "working" && p.status !== "blocked";
+}
+const piTrustWrites = new Set();
+function piTrustCard(p, raw) {
+  const panel = $("#blocked");
+  if (!panel || p !== current) return;
+  const dialog = piTrust(raw);
+  if (!dialog) {
+    if (panel.piTrust) {
+      mount(panel, "");
+      delete panel.piTrust;
+    }
+    return;
+  }
+  if (panel.piTrust === dialog.fingerprint) return;
+  panel.piTrust = dialog.fingerprint;
+  delete panel.approvalScreen;
+  const identity = targetID(p);
+  let submitted = "";
+  const view = () => {
+    let revision;
+    const active = () => current === p && !document.hidden && panel === $("#blocked") &&
+      panel.piTrust === dialog.fingerprint && revision === modalRevision;
+    const choose = async index => {
+      if (submitted || piTrustWrites.has(identity)) return;
+      piTrustWrites.add(identity);
+      try {
+        const changed = "远端问题已变化，请重新查看";
+        let live = await verifyPane(p);
+        if (!active() || targetID(live) !== identity || !piTrustAwaiting(live)) throw Error(changed);
+        const fresh = demo ? dialog : piTrust(await readApprovalOutput(live));
+        if (fresh?.fingerprint !== dialog.fingerprint || !active()) throw Error(changed);
+        const keys = index < 0 ? ["esc"] : piTrustKeys(fresh, index);
+        submitted = "尚未确认结果，请查看实时终端。";
+        if (demo) {}
+        else if (live.backend === "core") await coreKeys(live, keys);
+        else if (live.backend === "tmux") await tmuxAction(live, "send-keys", keys.map(k => tmuxNames[k] || k));
+        else await rpc(live.host, "agent.send_keys", { target: live.id, keys });
+        submitted = "已发送选择，等待终端更新。";
+        if (active()) dismiss();
+      } catch (err) {
+        if (submitted && active()) view();
+        throw err;
+      } finally {
+        piTrustWrites.delete(identity);
+      }
+    };
+    sheet(
+      "Pi · 信任项目文件夹？",
+      '<div class="approval">' +
+        '<div class="label approvalTarget">' + esc(p.host.name) + '</div>' +
+        "<pre>" + esc(dialog.path) + "</pre>" +
+        '<p class="muted">信任后，Pi 会加载项目里的 .pi 设置和资源、安装缺少的项目包，并运行项目扩展。</p>' +
+        (submitted ? '<p class="muted">' + submitted + "</p>" :
+          card(dialog.options.map((o, i) =>
+            cell(o.label.startsWith("Do not") ? "x" : o.label.startsWith("Trust parent") ? "folder" : "check",
+              piTrustLabel(o.label), () => choose(i), "", o.label)).join("") +
+            cell("x", "取消 · Esc", () => choose(-1), ""))) +
+        "</div>" +
+        btn("查看实时终端", () => showAgentSurface(p, "terminal"), "secondary"),
+    );
+    revision = modalRevision;
+  };
+  mount(panel, btn(icon("folder") + " 信任项目文件夹？ " + icon("chevron-right"), view, "answer"));
 }
 const example =
   "**检查结果**\n\n已检查库存同步逻辑。重试时，同一条记录可能重复写入。现在按事件 ID 去重，并保留第一次成功的结果。\n\n~~~js\nconst seen = new Set();\nfor (const item of events) {\n  if (seen.has(item.id)) continue;\n  seen.add(item.id);\n  await apply(item);\n}\n~~~\n\n**测试**\n\n• 覆盖了重复事件、空列表和重试场景。\n• npm test 通过，12 个测试全部成功。\n\n检查报告已保存到 `out/report`，可在「更改」中查看文件差异。";
@@ -1676,9 +1783,12 @@ function loadChat(p) {
       const raw = styled ? (await readApprovalOutput(p).catch(() => "无法核对当前审批内容")).replace(/\n+$/, "") :
         blocked || !history ? (await readOutput(p)).trimEnd() : "";
       const output = styled ? approvalPlain(raw) : raw;
+      const trust = !blocked && piTrustAwaiting(latest) &&
+        (await readApprovalOutput(p).catch(() => "")).replace(/\n+$/, "");
       if (!live()) throw Error(staleAgent);
       if (blocked) blockedCard(p, raw, latest);
-      else if ($("#blocked").childElementCount) {
+      else piTrustCard(p, trust || "");
+      if (!blocked && !$("#blocked").piTrust && $("#blocked").childElementCount) {
         mount($("#blocked"), "");
         delete $("#blocked").approvalScreen;
       }
@@ -2725,6 +2835,12 @@ function input(s) {
   }
   else toast("终端未连接，请重新加载");
 }
+// Wheel reports and arrow keys from a touch scroll, in any input mode.
+function scrollInput(s) {
+  if (demo || !tid || overlay.childElementCount) return;
+  if (current?.backend !== "ssh" && !liveRow(current, attachedIdentity)) return;
+  call("input", { tid, text: s }).catch(showError);
+}
 let filterOutput;
 function stream(id, b64) {
   if (id === tid) terminal.write(filterOutput(decode64(b64)));
@@ -2784,6 +2900,7 @@ async function openTerminal(p, takeover) {
   const helper = bindDirectInput(el, term, p);
   bindZoom(el, term);
   bindTerminalTaps(el, term, p);
+  bindTerminalScroll(el, term);
   if (main.classList.contains("agent-term")) {
     const next = $("#termFloat button:last-child");
     const sync = () => {
@@ -2800,7 +2917,11 @@ async function openTerminal(p, takeover) {
     sync();
   }
   fit.fit();
+  terminal.onBinary((s) => {
+    if (terminal === term && term.scrolling) scrollInput(s);
+  });
   terminal.onData((s) => {
+    if (terminal === term && term.scrolling) return scrollInput(s);
     if (terminal !== term || !directMode || more || overlay.childElementCount) return;
     // insertCompositionText is not cancelable. Review a multiline IME commit
     // at xterm's output boundary before any newline can reach the PTY.

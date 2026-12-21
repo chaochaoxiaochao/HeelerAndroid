@@ -221,6 +221,7 @@ public class Main extends Activity {
     h.remove("password");
     h.remove("seed");
     h.remove("exp");
+    h.put("savedSignIn", prefs.contains("k" + h.optString("id")));
     return h;
   }
 
@@ -252,6 +253,82 @@ public class Main extends Activity {
     if (closed || !Objects.equals(hostTickets.get(id), ticket)) throw new IOException("连接已取消");
   }
 
+  final Map<Integer, CompletableFuture<JSONObject>> signIns = new ConcurrentHashMap<>();
+  final java.util.concurrent.atomic.AtomicInteger signInSerial = new java.util.concurrent.atomic.AtomicInteger();
+
+  JSONObject savedAnswers(String id) {
+    try {
+      return prefs.contains("k" + id) ? new JSONObject(new String(read("k" + id), UTF_8)) : new JSONObject();
+    } catch (Exception e) {
+      return new JSONObject();
+    }
+  }
+
+  // One sign-in to a Host. A remembered answer is given at most once per
+  // sign-in, saved only after the sign-in succeeds and forgotten if it fails.
+  // Answers the server hides while typing are never saved.
+  final class SignIn implements Remote.Asker {
+
+    final String id, host;
+    final JSONObject saved;
+    final Set<String> fromSaved = new HashSet<>();
+    final JSONObject toSave = new JSONObject();
+
+    SignIn(String id, String host) {
+      this.id = id;
+      this.host = host;
+      saved = savedAnswers(id);
+    }
+
+    public String[] ask(String name, String instruction, String[] prompts, boolean[] echo) {
+      if (prompts == null || prompts.length == 0) return new String[0];
+      boolean visible = true;
+      for (boolean e : echo) visible &= e;
+      String question = name + "\n" + instruction + "\n" + String.join("\n", prompts);
+      JSONArray known = saved.optJSONArray(question);
+      if (visible && known != null && known.length() == prompts.length && fromSaved.add(question)) {
+        String[] answers = new String[prompts.length];
+        for (int i = 0; i < answers.length; i++) answers[i] = known.optString(i);
+        return answers;
+      }
+      int request = signInSerial.incrementAndGet();
+      CompletableFuture<JSONObject> reply = new CompletableFuture<>();
+      signIns.put(request, reply);
+      try {
+        if (closed) return null;
+        emit("signInPrompt", request, host, name, instruction, new JSONArray(Arrays.asList(prompts)),
+          new JSONArray(echo), visible);
+        JSONObject answer = reply.get(150, TimeUnit.SECONDS);
+        JSONArray values = answer == null ? null : answer.optJSONArray("answers");
+        if (values == null || values.length() != prompts.length) return null;
+        String[] answers = new String[prompts.length];
+        for (int i = 0; i < answers.length; i++) answers[i] = values.optString(i);
+        if (visible && answer.optBoolean("remember")) toSave.put(question, values);
+        return answers;
+      } catch (Exception e) {
+        return null;
+      } finally {
+        signIns.remove(request);
+        emit("signInClosed", request);
+      }
+    }
+
+    void finish(boolean succeeded) {
+      try {
+        synchronized (signIns) {
+          JSONObject current = savedAnswers(id);
+          if (succeeded) for (Iterator<String> k = toSave.keys(); k.hasNext(); ) {
+            String q = k.next();
+            current.put(q, toSave.get(q));
+          }
+          else for (String q : fromSaved) current.remove(q);
+          if (current.length() == 0) prefs.edit().remove("k" + id).commit();
+          else save("k" + id, current.toString().getBytes(UTF_8));
+        }
+      } catch (Exception ignored) {}
+    }
+  }
+
   Object connect(JSONObject p, int ticket) throws Exception {
     String id = p.getString("id");
     JSONObject h;
@@ -270,6 +347,21 @@ public class Main extends Activity {
       }
       h.remove("keepPassword");
     }
+    // A second factor would ask again on every redial. Keep a live session.
+    Remote live = connections.get(id);
+    if (!editing && !h.has("seed") && live != null && live.session.isConnected()) {
+      try {
+        live.exec("true");
+        synchronized (hostTickets) {
+          requireCurrent(id, ticket);
+        }
+        return summary(h).put("home", live.home).put("socket", live.socket);
+      } catch (IOException e) {
+        if ("连接已取消".equals(e.getMessage())) throw e;
+      } catch (Exception e) {
+        // A dead transport falls through to a fresh connection.
+      }
+    }
     String jump = h.optString("jump");
     if (jump.equals(id)) throw new IOException("Invalid jump host");
     if (h.has("seed")) {
@@ -278,7 +370,8 @@ public class Main extends Activity {
       ) throw new IOException("Invalid or expired QR");
       h.put("hasPassword", !h.optString("password").isEmpty());
       h.remove("password");
-      Remote boot = new Remote(h, new Remote.Device(Base64.getUrlDecoder().decode(h.getString("seed"))));
+      Remote boot = new Remote(h, new Remote.Device(Base64.getUrlDecoder().decode(h.getString("seed"))),
+        new SignIn(id, h.optString("name", h.optString("addr"))));
       if (!jump.isEmpty()) boot.session.setProxy(new Jump(remote(jump).session));
       try {
         if (!boot.connect()) throw new IOException("Missing fingerprint");
@@ -292,10 +385,17 @@ public class Main extends Activity {
       h.remove("seed");
       h.remove("exp");
     }
-    Remote r = new Remote(h, device);
+    SignIn signIn = new SignIn(id, h.optString("name", h.optString("addr")));
+    Remote r = new Remote(h, device, signIn);
     try {
       if (!jump.isEmpty()) r.session.setProxy(new Jump(remote(jump).session));
-      if (!r.connect()) return new JSONObject().put("verify", r.pin.found);
+      try {
+        if (!r.connect()) return new JSONObject().put("verify", r.pin.found);
+      } catch (Exception e) {
+        if (String.valueOf(e.getMessage()).startsWith("Auth fail")) signIn.finish(false);
+        throw e;
+      }
+      signIn.finish(true);
       r.init(h.optString("sock"));
       Remote previous;
       synchronized (hostTickets) {
@@ -359,6 +459,7 @@ public class Main extends Activity {
             !prefs
               .edit()
               .remove("h" + id)
+              .remove("k" + id)
               .commit()
           ) throw new IOException("删除失败");
           previous = connections.remove(id);
@@ -487,6 +588,14 @@ public class Main extends Activity {
             .build()
         );
         return true;
+      case "signInAnswer": {
+        CompletableFuture<JSONObject> reply = signIns.get(p.getInt("request"));
+        return reply != null && reply.complete(p.has("answers") ? p : null);
+      }
+      case "signInForget":
+        synchronized (signIns) {
+          return prefs.edit().remove("k" + id).commit();
+        }
       case "exit":
         runOnUiThread(() -> finish());
         return true;
@@ -742,6 +851,7 @@ public class Main extends Activity {
     }
     AgentStatus.update(this, null);
     if (scanner != null) scanner.finish("");
+    signIns.values().forEach(reply -> reply.complete(null));
     pool.execute(() -> connections.keySet().forEach(this::disconnect));
     pool.shutdown();
     keys.shutdown();

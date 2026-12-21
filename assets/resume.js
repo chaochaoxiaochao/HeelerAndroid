@@ -121,14 +121,18 @@ function resumePicker(origin=null) {
       if (active)
         groups.set(origin.cwd,[{title:origin.name,active:true,kind:origin.kind,cwd:origin.cwd}]);
     }
+    const marked=[];
     for(const r of records) {
       if (selectedKind && selectedKind!==r.kind) continue;
       if (![r.title,r.cwd,label(r)].join(" ").toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) continue;
+      if (!demo && !r.active && isBookmarked(host,r)) { marked.push(r); continue; }
       if(!groups.has(r.cwd)) groups.set(r.cwd,[]);
       groups.get(r.cwd).push(r);
     }
-    const rows=Array.from(groups,([cwd,list])=>
-      '<h3 class="clip">'+icon("folder")+" "+esc(cwd.split("/").pop()||"/")+' <span class="sub">'+esc(cwd)+'</span></h3>'+
+    const entries=[...(marked.length?[["",marked]]:[]),...groups];
+    const rows=entries.map(([cwd,list])=>
+      (cwd ? '<h3 class="clip">'+icon("folder")+" "+esc(cwd.split("/").pop()||"/")+' <span class="sub">'+esc(cwd)+'</span></h3>'
+        : '<h3 class="clip">'+icon("star")+" 书签</h3>")+
       card(list.map(row=>{
         const holders=row.active ? [] : historyOwners(host,row);
         const here=row.active || holders.some(p=>targetID(p)===owner);
@@ -147,7 +151,7 @@ function resumePicker(origin=null) {
             openPane(live,"chat");
           },arrow,"前往 Agent · "+p.name);
         }
-        const sub=label(row)+" · "+new Date(row.time).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
+        const sub=(cwd?"":(row.cwd.split("/").pop()||"/")+" · ")+label(row)+" · "+new Date(row.time).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
         return cell("message-square-code",row.title,()=>preview(row),arrow,sub);
       }).join(""))).join("");
     mount($("#historyList"),rows||'<p class="muted">没有匹配的对话</p>');
@@ -169,7 +173,16 @@ function resumePicker(origin=null) {
   }
   async function preview(row) {
     if (!valid() || historyMatch(host,row)) return toast("对话状态已改变，请刷新列表");
+    let marked=!demo && isBookmarked(host,row);
+    const mark=()=>icon("star")+(marked?" 移除书签":" 加入书签");
     sheet(row.title,btn("返回对话列表",()=>demo || historyTickets.has(row) ? list() : load(),"blue")+
+      (demo?"":btn(mark(),()=>{
+        setBookmark(host,row,!marked);
+        marked=!marked;
+        toast(marked?"已加入书签":"已移除书签");
+        const b=$(".bookmarkToggle");
+        if (b) { b.innerHTML=mark(); b.setAttribute("aria-label",marked?"移除书签":"加入书签"); }
+      },"blue bookmarkToggle",marked?"移除书签":"加入书签"))+
       '<div id="historyPreview" class="selectable">正在读取…</div><div id="resumeAction"></div>');
     $(".sheet").classList.add("historySheet");
     const node=$("#historyPreview");

@@ -18,7 +18,7 @@ const env = {
 const run = (exe, ...args) =>
   execFileSync(exe, args, { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const t = (...args) => run("tmux", ...args).trim();
-const ctx = vm.createContext({ window: {}, TextEncoder, TextDecoder });
+const ctx = vm.createContext({ window: {}, TextEncoder, TextDecoder, localStorage: {} });
 ctx.Android = ctx.window.Android = {
   call(n, op, text) {
     assert.equal(op, "exec");
@@ -93,6 +93,27 @@ let started = false;
   assert.deepEqual(Array.from(await ctx.listHistory(host), row => row.id), [b]);
   fs.unlinkSync(alias);
   ok("Ambiguous same-program UUIDs differing only by case are excluded");
+  const crowd = path.join(dir, ".codex/sessions/2026/09/08");
+  fs.mkdirSync(crowd);
+  for (let i = 0; i < 66; i++) {
+    const id = "67891012-abcd-1234-ef56-1000000000" + String(i).padStart(2, "0");
+    fs.writeFileSync(crowd + "/rollout-2026-09-08-" + id + ".jsonl", co(id));
+  }
+  fs.utimesSync(logB, new Date(0), new Date(0));
+  const old = (await ctx.listHistory(host)).find((r) => r.id === b);
+  assert.equal(old, undefined);
+  ctx.setBookmark(host, B, true);
+  assert(vm.runInContext("isBookmarked", ctx)(host, B));
+  assert(!vm.runInContext("isBookmarked", ctx)({ ...host, id: "other" }, B));
+  assert(!JSON.stringify(Array.from(await ctx.listHistory({ ...host, id: "other" }), (r) => r.id)).includes(b));
+  const kept = (await ctx.listHistory(host)).find((r) => r.id === b);
+  assert.equal(kept?.title, msg.content);
+  assert.equal((await ctx.previewHistory(host, kept))[0].text, msg.content);
+  ctx.setBookmark(host, kept, false);
+  assert(!(await ctx.listHistory(host)).some((r) => r.id === b));
+  fs.rmSync(crowd, { recursive: true });
+  fs.utimesSync(logB, new Date(), new Date());
+  ok("Bookmark keeps an old conversation listed per Host and can be removed");
   // A preview that was closed can return after a new preview of the same
   // record. Its stale directory identity must never replace the new one.
   const send = ctx.Android.call;
