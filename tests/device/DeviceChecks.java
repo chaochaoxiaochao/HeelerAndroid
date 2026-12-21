@@ -208,8 +208,8 @@ public final class DeviceChecks extends Instrumentation {
 
   private void openSearch() throws Exception {
     waitFor("document.querySelectorAll('#rows .row').length>=10");
-    eval("(()=>{const b=[...document.querySelectorAll('#rows .agentHead b')]" +
-      ".find(e=>e.textContent.trim()==='Search').closest('button'); b.id='searchAgent';" +
+    eval("(()=>{const b=[...document.querySelectorAll('#rows button.row')]" +
+      ".find(e=>paneButtons.get(e)?.p?.name==='Search'); b.id='searchAgent';" +
       "b.scrollIntoView({block:'center'})})()");
     touch("#searchAgent");
     waitFor("current?.name==='Search'");
@@ -282,8 +282,8 @@ public final class DeviceChecks extends Instrumentation {
     if (extensions) {
       if ("true".equals(eval("tab!==0"))) named("Agent");
       waitFor("document.querySelectorAll('#rows .row').length>=10");
-      eval("(()=>{const b=[...document.querySelectorAll('#rows .agentHead b')]" +
-        ".find(e=>e.textContent.trim()==='Storefront').closest('button'); b.id='blockedAgent';" +
+      eval("(()=>{const b=[...document.querySelectorAll('#rows button.row')]" +
+        ".find(e=>paneButtons.get(e)?.p?.name==='Storefront'); b.id='blockedAgent';" +
         "b.scrollIntoView({block:'center'})})()");
       touch("#blockedAgent");
       waitFor("current?.name==='Storefront' && current.status==='blocked'");
@@ -313,8 +313,8 @@ public final class DeviceChecks extends Instrumentation {
   // Pair with the upstream demo's working agent, using this demo's own data.
   private void compareDemo() throws Exception {
     waitFor("document.querySelectorAll('#rows .row').length>=10");
-    eval("(()=>{const b=[...document.querySelectorAll('#rows .agentHead b')]" +
-      ".find(e=>e.textContent.trim()==='Auth Service').closest('button'); b.id='workingAgent';" +
+    eval("(()=>{const b=[...document.querySelectorAll('#rows button.row')]" +
+      ".find(e=>paneButtons.get(e)?.p?.name==='Auth Service'); b.id='workingAgent';" +
       "b.scrollIntoView({block:'center'})})()");
     touch("#workingAgent");
     waitFor("current?.name==='Auth Service' && mode==='terminal' && directMode && !softOpen");
