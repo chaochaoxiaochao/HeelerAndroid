@@ -74,11 +74,51 @@ main.agent-term .caption > :is(.bubble, .round, .grow),
   background: color-mix(in srgb, var(--terminal-ink) 4%, var(--surface));
   border-color: color-mix(in srgb, var(--terminal-ink) 23%, transparent);
 }
-.detail #termFloat button:first-child {
+.detail #termFloat > button {
   height: 68px;
   top: var(--drawer-y);
 }
-.detail #termFloat button:nth-child(3) { top: calc(var(--jump-y) + 48px) }
+.detail #termFloat .jumpTab {
+  position: absolute;
+  right: 0;
+  top: var(--jump-y);
+  width: 30px;
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  border: 1px solid color-mix(in srgb, var(--terminal-ink) 23%, transparent);
+  border-right: none;
+  border-radius: 14px 0 0 14px;
+  background: color-mix(in srgb, var(--terminal-ink) 4%, var(--surface));
+  box-shadow: 0 4px 12px #0000004d;
+  transition: transform .18s, box-shadow .18s;
+}
+.detail #termFloat .jumpTab[hidden] { display: none }
+.detail #termFloat .jumpTab.lifted { transform: scale(1.08); box-shadow: 0 8px 22px #00000073; transition: transform .18s, box-shadow .18s, top 0s }
+.detail #termFloat .jumpTab.busy button { opacity: .45 }
+.detail #termFloat .jumpTab button {
+  position: relative;
+  top: auto;
+  width: 28px;
+  height: 44px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  -webkit-touch-callout: none;
+}
+.detail #termFloat .jumpTab button[hidden] { display: none }
+.detail #termFloat .jumpTab button:not([hidden]) + button:not([hidden]):before {
+  position: absolute;
+  content: "";
+  top: -.5px;
+  left: 7px;
+  width: 14px;
+  height: 1px;
+  background: color-mix(in srgb, var(--terminal-ink) 14%, transparent);
+}
 .detail #termFloat svg { width: 18px; height: 18px; stroke-width: 2.4; opacity: .52 }
 .detail #termFloat button:after { position: absolute; content: ""; inset: 0 0 0 -14px }
 #overlay > .sheet.workspaceOverview {
@@ -374,7 +414,7 @@ main.detail #keyDock {
   .agent-term .shortcuts button[aria-label="⌫"] { width: 40px; font-size: 12px }
 }
 
-.agent-term .xterm .xterm-scrollable-element > .scrollbar.vertical { opacity: .15; transform: scaleX(.25); transform-origin: right }
+.agent-term .xterm .xterm-scrollable-element > .scrollbar.vertical { display: none }
 /* Keep multiline drafts, IME actions and the terminal visible in landscape. */
 @media (orientation: landscape) and (max-height: 570px) {
   .agent-term.detail #inputCard .composer {

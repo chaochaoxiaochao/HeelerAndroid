@@ -34,7 +34,7 @@ function controls(n) {
     const items = [
       ["顶部工具栏",".caption .bubble",[451,78,122,67]],
       ["工作区侧键","#termFloat button:first-child",[546,side,45,102]],
-      ["上翻侧键","#termFloat button:nth-child(2)",[546,up,45,66]],
+      ["上翻侧键","#termFloat .jumpTab button:first-child",[546,up,45,66]],
     ];
     if (n===4 || n===7) {
       const y = n===4?500:980;

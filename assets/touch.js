@@ -229,6 +229,24 @@ function reveal(g,dx) {
 // xterm 6 does not scroll on touch. As iOS TerminalTouchScroll does, a
 // vertical drag scrolls local scrollback on the normal screen, and otherwise
 // becomes wheel reports when the program tracks the mouse, or arrow keys.
+// Remote TUIs (herdr, Pi) own their history: one wheel notch per row.
+function wheelRows(el,term,rows,x,y) {
+  const screen = el.querySelector(".xterm-screen");
+  if (!screen || !rows) return;
+  if (x == null) {
+    const r = screen.getBoundingClientRect();
+    x = r.left + r.width/2;
+    y = r.top + r.height/3;
+  }
+  term.scrolling = true;
+  try {
+    for (let i = Math.abs(rows); i > 0; i--)
+      screen.dispatchEvent(new WheelEvent("wheel",{deltaY:Math.sign(rows),deltaMode:WheelEvent.DOM_DELTA_LINE,
+        clientX:x,clientY:y,bubbles:true,cancelable:true}));
+  } finally {
+    term.scrolling = false;
+  }
+}
 function bindTerminalScroll(el,term) {
   let drag = null, rest = 0, glide = 0;
   const stop = () => { cancelAnimationFrame(glide); glide = 0; };
@@ -242,15 +260,8 @@ function bindTerminalScroll(el,term) {
     if (!rows) return;
     if (term.buffer.active.type === "normal" && term.modes.mouseTrackingMode === "none")
       return term.scrollLines(rows);
-    const screen = el.querySelector(".xterm-screen");
-    term.scrolling = true;
-    try {
-      for (let i = Math.min(Math.abs(rows),3); i > 0; i--)
-        screen.dispatchEvent(new WheelEvent("wheel",{deltaY:Math.sign(rows),deltaMode:WheelEvent.DOM_DELTA_LINE,
-          clientX:x,clientY:y,bubbles:true,cancelable:true}));
-    } finally {
-      term.scrolling = false;
-    }
+    wheelRows(el,term,Math.sign(rows)*Math.min(Math.abs(rows),3),x,y);
+    if (typeof noteRemoteScroll === "function") noteRemoteScroll(term,rows < 0);
   }
   el.addEventListener("touchstart",e => {
     stop();

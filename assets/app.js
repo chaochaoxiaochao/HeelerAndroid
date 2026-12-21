@@ -773,7 +773,10 @@ async function reconnect(h) {
     Object.assign(h, connection, { online: true, warning: "" });
     h.wasOnline = true;
     await inventory(h);
-    if (h.online) h.retryAttempt = 0;
+    if (h.online) {
+      h.retryAttempt = 0;
+      if (typeof resumeTerminal === "function") resumeTerminal(h);
+    }
   } catch (e) {
     h.online = false;
     invalidateUsage(h);
@@ -1342,11 +1345,17 @@ function newPane(agent, base) {
             const active = () => source.isConnected && h === targetHost && hosts.includes(h) &&
               historyIdentity(h) === identity;
             const created = await createPane(h, backend, cwd, kind, name, hasBase ? base.workspace : undefined, true);
-            const fresh = await refreshLaunchTargets(targetHost, active);
+            let fresh = await refreshLaunchTargets(targetHost, active);
+            // The backend can list a new pane a moment after creating it.
+            if (fresh && !createdPane(h, created, backend, cwd, kind)) {
+              await new Promise(resolve => setTimeout(resolve, 800));
+              fresh = await refreshLaunchTargets(targetHost, active);
+            }
             if (!active()) return;
             dismiss();
             refresh();
             const p = fresh && createdPane(h, created, backend, cwd, kind);
+            if (p) p.fresh = true;
             if (p && (!hasBase || (backend === "core" ? p.core.id === base.core?.id : sameCreationGroup(base,p))))
               openPane(p);
             else toast("已请求创建，无法确认新窗格，请在列表核对");

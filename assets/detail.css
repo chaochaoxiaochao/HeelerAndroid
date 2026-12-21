@@ -1029,3 +1029,22 @@
   animation: heelerStopWait 1s linear infinite;
 }
 @keyframes heelerStopWait { to { transform: rotate(360deg); } }
+
+/* The IME overlay covers the cell under xterm's cursor. Mark the insertion
+   point after the composing word, as native text fields do. */
+.xterm .composition-view.active {
+  background: var(--surface, #000);
+  color: var(--terminal-ink, #fff);
+  text-decoration: underline;
+}
+.xterm .composition-view.active::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  animation: heelerImeCaret 1s steps(1) infinite;
+}
+@keyframes heelerImeCaret { 50% { opacity: 0; } }

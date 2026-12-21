@@ -357,6 +357,7 @@ function stopDetail() {
   if (tid && window.Android) call("close", { tid }).catch(showError);
   if (tid && current?.backend === "tmux") forgetTmux(tid);
   tid = "";
+  resumeTarget = null;
   terminal?.dispose();
   terminal = null;
   current = null;
@@ -439,8 +440,9 @@ function openPane(p, view, takeover = false) {
         '<button hidden aria-label="下一条消息" title="长按跳到最新">' + icon("chevron-down") + '</button></div></div>' : "") +
       (p.agent ? '<aside id="termFloat">' +
         ib("chevron-left", () => workspaceOverview(p), "工作区终端") +
-        (live ? ib("chevron-up", () => scrollTerm(-1), "上一条输出") +
-          ib("chevron-down", () => scrollTerm(1), "下一条输出") : "") + '</aside>' : "") +
+        (live ? '<div class="jumpTab" title="长按跳到两端，长按拖动可移动">' +
+          ib("chevron-up", () => jumpTerm(-1, false), "上一条输出") +
+          ib("chevron-down", () => jumpTerm(1, false), "下一条输出") + '</div>' : "") + '</aside>' : "") +
       '<div id="blocked"></div>' +
       (live ? liveStatus(p) : '') +
       '<section id="inputCard"><div class="composerGrip" aria-hidden="true"></div>' +
@@ -510,6 +512,118 @@ function workspaceOverview(p) {
     }, key === targetID(p) ? icon("check") : arrow, x.cwd);
   }).join("") + cell("plus","新建终端",() => newPane(false,p))));
   $(".sheet").classList.add("workspaceOverview");
+}
+// Where the remote viewport sits, inferred like iOS MessageJumpReach: nothing
+// reports the remote offset, so a direction is dropped only once proven empty.
+let reach = {live: true, oldest: false}, jumping = 0, syncFloat = null;
+const remoteTracksMouse = (term) => term?.modes.mouseTrackingMode !== "none";
+function noteRemoteScroll(term, older) {
+  if (term !== terminal) return;
+  jumping = 0;
+  if (older) reach.live = false;
+  else reach.oldest = false;
+  syncFloat?.();
+}
+// Pi repaints its spinner at the bottom; compare only the scrolled transcript.
+function remoteFrame(term) {
+  const b = term.buffer.active;
+  let s = "";
+  for (let i = 0; i < Math.ceil(term.rows / 2); i++) s += b.getLine(b.viewportY + i)?.translateToString(true) + "\n";
+  return s;
+}
+async function remoteStep(term, rows, run) {
+  const before = remoteFrame(term);
+  wheelRows($("#screen"), term, rows);
+  for (let t = 0; t < 1500 && run === jumping && term === terminal; t += 60) {
+    await new Promise(r => setTimeout(r, 60));
+    if (remoteFrame(term) !== before) {
+      await new Promise(r => setTimeout(r, 120));
+      return true;
+    }
+  }
+  return false;
+}
+// A tap steps one screen; `edge` keeps going until the remote view stops moving.
+async function jumpTerm(direction, edge) {
+  const term = terminal;
+  if (!term) return;
+  if (!remoteTracksMouse(term)) {
+    if (!edge) return scrollTerm(direction);
+    return direction < 0 ? term.scrollToTop() : term.scrollToBottom();
+  }
+  if (jumping) return;
+  const run = jumping = Date.now();
+  $("#termFloat .jumpTab")?.classList.add("busy");
+  try {
+    const page = Math.max(1, term.rows - 2) * (edge ? 4 : 1);
+    let moved = false;
+    for (let n = edge ? 40 : 1; n > 0 && run === jumping && term === terminal; n--) {
+      if (!await remoteStep(term, page * direction, run)) {
+        if (run !== jumping) break;
+        if (direction < 0) reach.oldest = true;
+        else reach.live = true;
+        if (!moved) toast(direction < 0 ? "已经到最早的输出" : "已经是最新输出");
+        break;
+      }
+      moved = true;
+      if (direction < 0) reach.live = false;
+      else reach.oldest = false;
+    }
+  } finally {
+    if (run === jumping) jumping = 0;
+    $("#termFloat .jumpTab")?.classList.remove("busy");
+    syncFloat?.();
+  }
+}
+// Long press lifts the tab like iOS edgeDockLift: drag slides it along the
+// edge, a release in place jumps to the end the pressed arrow points at.
+function bindJumpTab(group) {
+  let press = null, liftEnd = 0;
+  group.addEventListener("click", e => {
+    if (performance.now() - liftEnd < 600) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
+  group.oncontextmenu = e => e.preventDefault();
+  group.addEventListener("pointerdown", e => {
+    const button = e.target.closest("button");
+    if (!e.isPrimary || e.button !== 0 || !button) return;
+    const p = press = {id: e.pointerId, y: e.clientY, top: group.offsetTop, lifted: false, moved: false,
+      dir: button.nextElementSibling ? -1 : 1};
+    p.timer = setTimeout(() => {
+      if (press !== p) return;
+      p.lifted = true;
+      group.classList.add("lifted");
+      navigator.vibrate?.(12);
+      try { group.setPointerCapture(p.id); } catch {}
+    }, 400);
+  });
+  group.addEventListener("pointermove", e => {
+    const p = press;
+    if (!p || e.pointerId !== p.id) return;
+    const dy = e.clientY - p.y;
+    if (!p.lifted) {
+      if (Math.abs(dy) > 10) { clearTimeout(p.timer); press = null; }
+      return;
+    }
+    const max = group.parentElement.clientHeight - group.offsetHeight - 8;
+    group.style.top = Math.max(8, Math.min(max, p.top + dy)) + "px";
+    p.moved ||= Math.abs(dy) > 6;
+  });
+  const end = e => {
+    const p = press;
+    if (!p || e.pointerId !== p.id) return;
+    clearTimeout(p.timer);
+    press = null;
+    if (!p.lifted) return;
+    liftEnd = performance.now();
+    group.classList.remove("lifted");
+    if (e.type !== "pointerup") return syncFloat?.();
+    if (!p.moved) return jumpTerm(p.dir, true);
+    const max = group.parentElement.clientHeight - group.offsetHeight - 16;
+    localStorage.jumpDock = max > 0 ? Math.min(1, Math.max(0, (group.offsetTop - 8) / max)).toFixed(3) : "1";
+    syncFloat?.();
+  };
+  group.addEventListener("pointerup", end);
+  group.addEventListener("pointercancel", end);
 }
 // Only scroll xterm's local transcript. Never synthesize cursor keys in the PTY.
 function scrollTerm(direction) {
@@ -2116,9 +2230,32 @@ function terminalKey(data) {
   // Toolbar keys bypass the IME entirely. During candidate selection a raw
   // Return would submit the line before xterm receives the committed text.
   const helper = $(".xterm-helper-textarea");
-  if (helper?.composing) return toast("请先完成输入法选词");
+  if (helper?.composing) return commitComposition(helper, () => terminalKey(data));
   if (afterDirectCommit(() => terminalKey(data))) return;
   input(data);
+}
+// Gboard composes Latin words too and usually commits when a toolbar button
+// is touched. Blurring would clear the textarea before xterm reads the commit,
+// so queue one key until compositionend and drop it if no commit follows.
+function commitComposition(helper, then) {
+  const queued = !!helper.queuedKey;
+  helper.queuedKey = then;
+  if (queued) return;
+  const term = terminal, session = tid;
+  const done = () => {
+    clearTimeout(timer);
+    const run = helper.queuedKey;
+    helper.queuedKey = null;
+    setTimeout(() => {
+      if (helper.isConnected && term === terminal && session === tid && !helper.composing) run();
+    }, 0);
+  };
+  const timer = setTimeout(() => {
+    helper.removeEventListener("compositionend", done);
+    helper.queuedKey = null;
+    if (term === terminal) toast("请先完成输入法选词");
+  }, 1500);
+  helper.addEventListener("compositionend", done, { once: true });
 }
 function shortcutStrip(p) {
   const leading =
@@ -2833,7 +2970,7 @@ function input(s) {
     const acknowledge = noteDirect(current, s);
     call("input", { tid, text: s }).then(acknowledge, showError);
   }
-  else toast("终端未连接，请重新加载");
+  else toast(resumeTarget ? "正在重新连接…" : "终端未连接，请重新加载");
 }
 // Wheel reports and arrow keys from a touch scroll, in any input mode.
 function scrollInput(s) {
@@ -2845,12 +2982,28 @@ let filterOutput;
 function stream(id, b64) {
   if (id === tid) terminal.write(filterOutput(decode64(b64)));
 }
+// A dropped attach channel leaves the pane running on the host. Reattach
+// once the host answers again; a plain SSH shell would come back empty.
+let resumeTarget = null, resumedAt = 0;
 function ended(id, reason) {
-  if (id === tid) {
-    if (current?.backend === "tmux") forgetTmux(id);
-    tid = "";
-    terminal.writeln("\r\n[" + reason + "]");
-  }
+  if (id !== tid) return;
+  if (current?.backend === "tmux") forgetTmux(id);
+  tid = "";
+  const p = current, h = p?.host;
+  if (demo || !h || p.backend === "ssh" || h.paused || !hosts.includes(h) || Date.now() - resumedAt < 10000)
+    return terminal.writeln("\r\n[" + reason + "]");
+  resumeTarget = p;
+  terminal.writeln("\r\n[连接中断，正在重新连接…]");
+  reconnect(h);
+}
+function resumeTerminal(h) {
+  const p = resumeTarget;
+  if (!p || p !== current || p.host !== h || tid || !terminal) return;
+  resumeTarget = null;
+  const row = liveRow(p, targetID(p));
+  if (!row) return terminal.writeln("[会话已结束，请返回列表重新打开]");
+  resumedAt = Date.now();
+  openPane(row, mode);
 }
 function bindDirectInput(el, term, p) {
   const helper = el.querySelector(".xterm-helper-textarea");
@@ -2901,19 +3054,37 @@ async function openTerminal(p, takeover) {
   bindZoom(el, term);
   bindTerminalTaps(el, term, p);
   bindTerminalScroll(el, term);
-  if (main.classList.contains("agent-term")) {
-    const next = $("#termFloat button:last-child");
-    const sync = () => {
-      if (term !== terminal) return;
+  reach = {live: true, oldest: false};
+  jumping = 0;
+  syncFloat = null;
+  const group = $("#termFloat .jumpTab");
+  if (main.classList.contains("agent-term") && group) {
+    const [prev, next] = group.children;
+    bindJumpTab(group);
+    const sync = syncFloat = () => {
+      if (term !== terminal || !group.isConnected) return;
       const b = term.buffer.active;
-      next.previousElementSibling.hidden = b.viewportY === 0;
-      next.hidden = b.viewportY >= b.baseY;
+      if (remoteTracksMouse(term)) {
+        prev.hidden = reach.oldest && !reach.live;
+        next.hidden = reach.live;
+      } else {
+        prev.hidden = b.viewportY === 0;
+        next.hidden = b.viewportY >= b.baseY;
+      }
+      group.hidden = prev.hidden && next.hidden;
       const side = $("#termFloat");
       side.style.height = el.clientHeight + "px";
       side.hidden = el.clientHeight < (next.hidden ? 173 : 221);
+      if (group.classList.contains("lifted")) return;
+      const f = parseFloat(localStorage.jumpDock);
+      const max = el.clientHeight - group.offsetHeight - 16;
+      group.style.top = Number.isFinite(f) && max > 0 ? Math.round(8 + f * max) + "px" : "";
     };
+    let queued = 0;
+    const later = () => queued ||= requestAnimationFrame(() => { queued = 0; sync(); });
     term.onScroll(sync);
     term.onResize(sync);
+    term.onWriteParsed(later);
     sync();
   }
   fit.fit();
@@ -2929,8 +3100,20 @@ async function openTerminal(p, takeover) {
       return composeTerminal(p, s, true);
     input(s);
   });
-  terminal.onResize(({ cols, rows }) => {
-    if (term === terminal && tid) call("resize", { tid, cols, rows }).catch(showError);
+  // Each PTY resize makes a shell redraw its prompt, and a wrapped prompt
+  // leaves copies behind. Send only the settled size, then clear a new shell.
+  let settle = 0, clearTid = "";
+  terminal.onResize(() => {
+    clearTimeout(settle);
+    settle = setTimeout(() => {
+      if (term !== terminal || !tid) return;
+      const sized = tid;
+      call("resize", { tid, cols: term.cols, rows: term.rows }).then(() => {
+        if (clearTid !== sized) return;
+        clearTid = "";
+        setTimeout(() => { if (term === terminal && tid === sized) call("input", { tid, text: "\x0c" }).catch(() => {}); }, 300);
+      }, showError);
+    }, 120);
   });
   watch = new ResizeObserver(() => {
     if (el.isConnected) fit.fit();
@@ -2977,6 +3160,8 @@ async function openTerminal(p, takeover) {
   }
   filterOutput = p.backend === "herdr" ? probeFilter() : (bytes) => bytes;
   let id = (tid = uid());
+  const fresh = !p.agent && (p.backend === "ssh" || p.fresh);
+  delete p.fresh;
   if (p.backend === "tmux") filterOutput = tmuxOutput(id);
   try {
     await call("open", {
@@ -2986,6 +3171,10 @@ async function openTerminal(p, takeover) {
       cols: terminal.cols,
       rows: terminal.rows,
     });
+    if (fresh && tid === id) {
+      clearTid = id;
+      setTimeout(() => { if (clearTid === id) clearTid = ""; }, 3000);
+    }
   } catch (e) {
     ended(id, e.message);
   }
