@@ -13,6 +13,10 @@
   --green: #33d366;
   --red: #ff514f;
   --amber: #ffbf3d;
+  --st-green: #a6e3a1;
+  --st-yellow: #f9e2af;
+  --st-red: #f38ba8;
+  --st-muted: #7f849c;
   --ink: #fafafa;
 }
 html,

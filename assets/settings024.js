@@ -189,6 +189,10 @@ function agentLayout(h) {
   } catch {
     /* A malformed preference should never hide the list. */
   }
+  // iOS follows the Herdr plugin, whose default rows are workspace · tab, then agent.
+  if (h.backends?.includes("Herdr TUI"))
+    return { v: 1, local: ["host", "diff"], rows: [[{ token: "workspace" }, { token: "tab" }], [{ token: "agent" }]],
+      rowGap: 0, hidden: [], defaults: true };
   const local = ["host", "diff", "group", "cwd"];
   if (h.items?.some(p => p.agent && p.kind === "pi")) local.push("kind");
   return { local, defaults: true };

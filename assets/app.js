@@ -196,16 +196,15 @@ const pages = ["Agent", "终端", "GitHub", "用量", "主机", "设置"],
 const all = () => hosts.flatMap((h) => (h.online ? h.items || [] : []));
 const hostVisible = (h) => !filter || (filter instanceof Set ? filter.has(h.id) : h.id === filter);
 const chosen = () => all().filter((p) => hostVisible(p.host));
+// iOS AgentStatusPalette: working is yellow, done green, idle muted.
 const palette = {
-  error: "var(--red)",
-  blocked: "var(--red)",
-  running: "var(--green)",
-  working: "var(--green)",
-  idle: "#a8b7db",
-  done: "var(--amber)",
-  unknown: "#414145",
+  error: "var(--st-red)",
+  blocked: "var(--st-red)",
+  running: "var(--st-yellow)",
+  working: "var(--st-yellow)",
+  done: "var(--st-green)",
 };
-const color = (p) => palette[p.status] || "#606068";
+const color = (p) => palette[p.status] || "var(--st-muted)";
 const agentStatusLabels = new Map([
   ["blocked", "等待回应"], ["working", "运行中"], ["running", "运行中"],
   ["done", "已完成"], ["idle", "空闲"], ["error", "错误"], ["unknown", ""],
@@ -1355,7 +1354,6 @@ function newPane(agent, base) {
             dismiss();
             refresh();
             const p = fresh && createdPane(h, created, backend, cwd, kind);
-            if (p) p.fresh = true;
             if (p && (!hasBase || (backend === "core" ? p.core.id === base.core?.id : sameCreationGroup(base,p))))
               openPane(p);
             else toast("已请求创建，无法确认新窗格，请在列表核对");

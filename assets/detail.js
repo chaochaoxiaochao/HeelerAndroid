@@ -3054,6 +3054,7 @@ async function openTerminal(p, takeover) {
   bindZoom(el, term);
   bindTerminalTaps(el, term, p);
   bindTerminalScroll(el, term);
+  bindTerminalSelect(el, term);
   reach = {live: true, oldest: false};
   jumping = 0;
   syncFloat = null;
@@ -3101,18 +3102,12 @@ async function openTerminal(p, takeover) {
     input(s);
   });
   // Each PTY resize makes a shell redraw its prompt, and a wrapped prompt
-  // leaves copies behind. Send only the settled size, then clear a new shell.
-  let settle = 0, clearTid = "";
+  // leaves copies behind. Send only the settled size, and never inject keys.
+  let settle = 0;
   terminal.onResize(() => {
     clearTimeout(settle);
     settle = setTimeout(() => {
-      if (term !== terminal || !tid) return;
-      const sized = tid;
-      call("resize", { tid, cols: term.cols, rows: term.rows }).then(() => {
-        if (clearTid !== sized) return;
-        clearTid = "";
-        setTimeout(() => { if (term === terminal && tid === sized) call("input", { tid, text: "\x0c" }).catch(() => {}); }, 300);
-      }, showError);
+      if (term === terminal && tid) call("resize", { tid, cols: term.cols, rows: term.rows }).catch(showError);
     }, 120);
   });
   watch = new ResizeObserver(() => {
@@ -3160,8 +3155,6 @@ async function openTerminal(p, takeover) {
   }
   filterOutput = p.backend === "herdr" ? probeFilter() : (bytes) => bytes;
   let id = (tid = uid());
-  const fresh = !p.agent && (p.backend === "ssh" || p.fresh);
-  delete p.fresh;
   if (p.backend === "tmux") filterOutput = tmuxOutput(id);
   try {
     await call("open", {
@@ -3171,10 +3164,6 @@ async function openTerminal(p, takeover) {
       cols: terminal.cols,
       rows: terminal.rows,
     });
-    if (fresh && tid === id) {
-      clearTid = id;
-      setTimeout(() => { if (clearTid === id) clearTid = ""; }, 3000);
-    }
   } catch (e) {
     ended(id, e.message);
   }

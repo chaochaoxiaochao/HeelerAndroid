@@ -70,6 +70,7 @@ main.sPage { padding:0 16px 126px; }
   color-scheme:light; --bg:#f2f2f7; --ink:#101012; --card:#fff;
   --muted:#696971; --dim:#86868d; --line:#d7d7dc; --blue:#007aff;
   --green:#21893d; --red:#d42a27;
+  --st-green:#40a02b; --st-yellow:#df8e1d; --st-red:#d20f39; --st-muted:#6c6f85;
 }
 .sLight :is(.sStep,.bubble,.round,nav,.sheet,.segment) { background:#ebebf0ed; }
 .sLight :is(.sCard,.sheet .card,.sheet .field input,.sheet .field select,.sheet .field textarea) { background:white; }

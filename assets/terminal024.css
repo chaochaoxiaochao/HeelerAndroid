@@ -440,3 +440,27 @@ main.detail #keyDock {
   .agent-term.with-dock.detail #inputCard .composer textarea { max-height: 30px }
   .agent-term.with-dock.detail #keyDock { height: min(46vh, calc(100vh - 116px)) }
 }
+.detail #screen .termSelectMenu {
+  position: fixed;
+  z-index: 4;
+  transform: translateX(-50%);
+  display: flex;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #2c2c2e;
+  box-shadow: 0 6px 18px #0000008c;
+}
+.detail #screen .termSelectMenu button {
+  min-width: 64px;
+  height: 40px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: #fafafa;
+  font-size: 15px;
+}
+.detail #screen .termSelectMenu button + button { border-left: 1px solid #ffffff26 }
+.sLight .detail #screen .termSelectMenu { background: #fff }
+.sLight .detail #screen .termSelectMenu button { color: #101012 }
+.sLight .detail #screen .termSelectMenu button + button { border-left-color: #0000001f }

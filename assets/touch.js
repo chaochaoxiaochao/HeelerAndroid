@@ -270,6 +270,7 @@ function bindTerminalScroll(el,term) {
     drag = e.touches.length === 1 ? {x:t.clientX,y:t.clientY,last:t.clientY,time:performance.now(),v:0,axis:""} : null;
   },{passive:true,capture:true});
   el.addEventListener("touchmove",e => {
+    if (term.selecting) return void (drag = null);
     if (!drag || e.touches.length !== 1) return void (drag = null);
     const t = e.touches[0];
     if (!drag.axis) {
@@ -300,6 +301,103 @@ function bindTerminalScroll(el,term) {
     glide = requestAnimationFrame(frame);
   });
   el.addEventListener("touchcancel",() => { drag = null; });
+}
+// As iOS (Ghostty) does: a long press selects the word under the finger, a
+// drag before lifting extends it, and lifting offers Copy and Select All.
+const wordBreak = /[\s()[\]{}<>"'`,;|│]/;
+function bindTerminalSelect(el,term) {
+  let hold = null, anchor = null, menu = null, ended = 0;
+  const screen = () => el.querySelector(".xterm-screen");
+  const cellAt = (x,y) => {
+    const r = screen().getBoundingClientRect(), b = term.buffer.active;
+    const col = Math.max(0,Math.min(term.cols-1,Math.floor((x-r.left)/(r.width/term.cols))));
+    const row = Math.max(0,Math.min(term.rows-1,Math.floor((y-r.top)/(r.height/term.rows))));
+    return {col,row:row+b.viewportY};
+  };
+  const word = ({col,row}) => {
+    const line = term.buffer.active.getLine(row);
+    const ch = i => line?.getCell(i)?.getChars() || " ";
+    if (line?.getCell(col)?.getWidth() === 0 && col > 0) col--;
+    if (wordBreak.test(ch(col))) return {row,start:col,end:col};
+    let start = col, end = col;
+    while (start > 0 && !wordBreak.test(ch(start-1))) start--;
+    while (end < term.cols-1 && (line.getCell(end+1)?.getWidth() === 0 || !wordBreak.test(ch(end+1)))) end++;
+    return {row,start,end};
+  };
+  const span = (a,b) => {
+    const [s,e] = a.row*term.cols+a.col <= b.row*term.cols+b.col ? [a,b] : [b,a];
+    term.select(s.col,s.row,(e.row-s.row)*term.cols+e.col-s.col+1);
+  };
+  const closeMenu = () => { menu?.remove(); menu = null; };
+  const clear = () => { closeMenu(); term.clearSelection(); };
+  const copy = () => {
+    const text = term.getSelection();
+    clear();
+    if (text) call("copy",{text}).then(() => toast("已复制"),showError);
+  };
+  function showMenu(y) {
+    closeMenu();
+    if (!term.hasSelection() || !el.isConnected) return;
+    menu = document.createElement("div");
+    menu.className = "termSelectMenu";
+    for (const [label,fn] of [["复制",copy],["全选",() => { term.selectAll(); showMenu(y); }]]) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.setAttribute("aria-label",label);
+      b.onclick = e => { e.stopPropagation(); fn(); };
+      menu.append(b);
+    }
+    el.append(menu);
+    const r = el.getBoundingClientRect();
+    menu.style.left = r.left + r.width/2 + "px";
+    menu.style.top = Math.max(r.top+4,Math.min(r.bottom-menu.offsetHeight-4,y-menu.offsetHeight-28)) + "px";
+  }
+  el.addEventListener("touchstart",e => {
+    clearTimeout(hold?.timer);
+    hold = null;
+    if (menu?.contains(e.target)) return;
+    if (term.hasSelection()) { clear(); ended = performance.now(); return; }
+    if (e.touches.length !== 1 || !screen()) return;
+    const t = e.touches[0], h = hold = {x:t.clientX,y:t.clientY};
+    h.timer = setTimeout(() => {
+      if (hold !== h || !el.isConnected) return;
+      term.selecting = true;
+      anchor = word(cellAt(h.x,h.y));
+      term.select(anchor.start,anchor.row,anchor.end-anchor.start+1);
+      haptic();
+    },450);
+  },{passive:true,capture:true});
+  el.addEventListener("touchmove",e => {
+    const t = e.touches[0];
+    if (term.selecting && anchor && t) {
+      if (e.cancelable) e.preventDefault();
+      const c = cellAt(t.clientX,t.clientY);
+      const before = c.row < anchor.row || (c.row === anchor.row && c.col < anchor.start);
+      span(before ? {col:anchor.end,row:anchor.row} : {col:anchor.start,row:anchor.row},c);
+      hold.y = t.clientY;
+    } else if (hold && t && Math.hypot(t.clientX-hold.x,t.clientY-hold.y) > 10) {
+      clearTimeout(hold.timer);
+      hold = null;
+    }
+  },{passive:false,capture:true});
+  const end = () => {
+    clearTimeout(hold?.timer);
+    if (term.selecting) {
+      term.selecting = false;
+      ended = performance.now();
+      showMenu(hold?.y ?? 0);
+    }
+    hold = anchor = null;
+  };
+  el.addEventListener("touchend",end,true);
+  el.addEventListener("touchcancel",end,true);
+  // The click that follows a long press or a dismissing tap must not focus
+  // the keyboard or reach the remote program.
+  el.addEventListener("click",e => {
+    if (performance.now()-ended < 700 && !menu?.contains(e.target)) e.stopImmediatePropagation();
+  },true);
+  el.addEventListener("contextmenu",e => e.preventDefault(),true);
+  term.onScroll(closeMenu);
 }
 function bindTerminalTaps(el,term,p) {
   const viewport = el.querySelector(".xterm-viewport");
