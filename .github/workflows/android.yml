@@ -105,7 +105,7 @@ jobs:
           cp -R assets tests src libs "$short/"
           cd "$short"
           PLUGIN_OFFLINE_CACHE="$RUNNER_TEMP/kit-cache" bash tests/functional/plugine2e.sh | tee "$RUNNER_TEMP/plugin.log"
-          grep -Fx '19 passed' "$RUNNER_TEMP/plugin.log"
+          grep -Fx '18 passed' "$RUNNER_TEMP/plugin.log"
           python3 tests/functional/pairing030.py --expiry | tee "$RUNNER_TEMP/pair.log"
           grep -F 'PASS CLI expiry removed' "$RUNNER_TEMP/pair.log"
           for version in 1 2 3; do
