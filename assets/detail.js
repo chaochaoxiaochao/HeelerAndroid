@@ -198,8 +198,8 @@ function setFace(t) {
   const family = face();
   t.options.fontFamily = family + ", monospace";
   const size = t.options.fontSize;
-  if (family === "monospace") return;
-  Promise.all([400, 700].map((weight) => document.fonts.load(weight + " " + size + 'px "' + family + '"')))
+  if (family === "monospace") return Promise.resolve();
+  return Promise.all([400, 700].map((weight) => document.fonts.load(weight + " " + size + 'px "' + family + '"')))
     .then(() => {
       if (t !== terminal || face() !== family) return;
       t.options.fontFamily = '"' + family + '", monospace';
@@ -358,6 +358,7 @@ function stopDetail() {
   if (tid && current?.backend === "tmux") forgetTmux(tid);
   tid = "";
   resumeTarget = null;
+  clearTimeout(resumeTimer);
   terminal?.dispose();
   terminal = null;
   current = null;
@@ -385,6 +386,25 @@ function showAgentSurface(p, view) {
   if (afterDirectCommit(() => showAgentSurface(p, view))) return;
   if (openPane(p, view)) agentPreference("surface", view);
 }
+// herdr keeps its own unseen completion; agent.focus is what clears Done.
+function markSeen(p) {
+  if (demo || p.backend !== "herdr" || !p.agent || p.status !== "done" || p.seenPending) return;
+  p.seenPending = true;
+  rpc(p.host, "agent.focus", { target: p.id })
+    .then(() => {
+      if (p.status === "done") {
+        p.status = "idle";
+        if (current === p) {
+          const meta = $(".agentMeta");
+          if (meta) mount(meta, liveStatusControls(p));
+          const activeDot = $(".switcher .active .dot");
+          if (activeDot) activeDot.style.color = color(p);
+        } else if (!current) render();
+      }
+    })
+    .catch(() => {})
+    .finally(() => { p.seenPending = false; });
+}
 function openPane(p, view, takeover = false) {
   if (p.backend !== "ssh" && !liveRow(p, targetID(p))) {
     toast(staleAgent);
@@ -396,6 +416,7 @@ function openPane(p, view, takeover = false) {
   dismiss();
   current = p;
   mode = view;
+  markSeen(p);
   nav.hidden = true;
   main.className = "detail";
   applyTheme();
@@ -440,9 +461,9 @@ function openPane(p, view, takeover = false) {
         '<button hidden aria-label="下一条消息" title="长按跳到最新">' + icon("chevron-down") + '</button></div></div>' : "") +
       (p.agent ? '<aside id="termFloat">' +
         ib("chevron-left", () => workspaceOverview(p), "工作区终端") +
-        (live ? '<div class="jumpTab" title="长按跳到两端，长按拖动可移动">' +
-          ib("chevron-up", () => jumpTerm(-1, false), "上一条输出") +
-          ib("chevron-down", () => jumpTerm(1, false), "下一条输出") + '</div>' : "") + '</aside>' : "") +
+        (live ? '<div class="jumpTab" title="长按拖动可移动">' +
+          ib("chevron-up", () => jumpTerm(-1), "上一条输出") +
+          ib("chevron-down", () => jumpTerm(1), "下一条输出") + '</div>' : "") + '</aside>' : "") +
       '<div id="blocked"></div>' +
       (live ? liveStatus(p) : '') +
       '<section id="inputCard"><div class="composerGrip" aria-hidden="true"></div>' +
@@ -462,8 +483,8 @@ function openPane(p, view, takeover = false) {
       '</div><div id="inputButtons"></div></div></section><div id="keyDock"></div>',
   );
   bindChips(switcher);
-  if (!chat) openTerminal(p, takeover).catch(showError);
   keyboard(p);
+  if (!chat) openTerminal(p, takeover).catch(showError);
   if (chat) {
     applyChatType($("#screen"));
     loadChat(p);
@@ -513,10 +534,27 @@ function workspaceOverview(p) {
   }).join("") + cell("plus","新建终端",() => newPane(false,p))));
   $(".sheet").classList.add("workspaceOverview");
 }
-// Where the remote viewport sits, inferred like iOS MessageJumpReach: nothing
-// reports the remote offset, so a direction is dropped only once proven empty.
-let reach = {live: true, oldest: false}, jumping = 0, syncFloat = null;
+// iOS MessageJumpControl. Up walks the remote TUI back until a message the
+// user sent comes into view; Down walks forward, and when nothing newer
+// remains the view is live again. Nothing reports the remote offset, so a
+// direction is hidden only once a walk has proven it empty.
+let reach = {live: true, oldest: false}, jumping = 0, syncFloat = null, sentMessages = [], sentSeed = null, typedLine = "";
 const remoteTracksMouse = (term) => term?.modes.mouseTrackingMode !== "none";
+const messageWeight = text => [...text].reduce((n, c) => n + (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(c) ? 2 : 1), 0);
+function noteSent(text) {
+  const normalized = String(text).replace(/\s+/g, " ").trim();
+  if (messageWeight(normalized) < 8 || sentMessages.includes(normalized)) return;
+  sentMessages.push(normalized);
+  if (sentMessages.length > 200) sentMessages.shift();
+}
+function noteTyped(s) {
+  for (const c of s) {
+    if (c === "\r") { noteSent(typedLine); typedLine = ""; }
+    else if (c === "\x7f" || c === "\b") typedLine = typedLine.slice(0, -1);
+    else if (c === "\x1b") typedLine = "";
+    else if (c >= " " && typedLine.length < 4096) typedLine += c;
+  }
+}
 function noteRemoteScroll(term, older) {
   if (term !== terminal) return;
   jumping = 0;
@@ -524,59 +562,80 @@ function noteRemoteScroll(term, older) {
   else reach.oldest = false;
   syncFloat?.();
 }
-// Pi repaints its spinner at the bottom; compare only the scrolled transcript.
+// The bottom rows hold the editor and a spinner that repaints on its own.
 function remoteFrame(term) {
-  const b = term.buffer.active;
-  let s = "";
-  for (let i = 0; i < Math.ceil(term.rows / 2); i++) s += b.getLine(b.viewportY + i)?.translateToString(true) + "\n";
-  return s;
+  const b = term.buffer.active, lines = [];
+  for (let i = 0; i < Math.max(1, term.rows - 4); i++) lines.push(b.getLine(b.viewportY + i)?.translateToString(true) ?? "");
+  return lines;
 }
-async function remoteStep(term, rows, run) {
-  const before = remoteFrame(term);
-  wheelRows($("#screen"), term, rows);
-  for (let t = 0; t < 1500 && run === jumping && term === terminal; t += 60) {
-    await new Promise(r => setTimeout(r, 60));
-    if (remoteFrame(term) !== before) {
-      await new Promise(r => setTimeout(r, 120));
-      return true;
+// AttachUserMessageIndex.visibleMessageKeys: prompt lines, plus messages
+// this app sent, matched by their first 64 or 24 characters.
+function messageKeys(lines) {
+  const keys = new Set();
+  for (const line of lines) {
+    const m = /^( {0,2})(?:[\u2500-\u259f]\s*)*[>\u203a\u276f]\s+(.+)$/.exec(line);
+    const text = m?.[2].split("  ")[0].replace(/\s+/g, " ").trim();
+    if (text && messageWeight(text) >= 8) keys.add("line:" + text);
+  }
+  const flat = lines.map(l => l.replace(/^[\s\u2500-\u259f>\u203a\u276f]+/, "").replace(/\s+/g, " ").trim());
+  const frame = flat.join(" "), compact = flat.join("").replace(/\s+/g, "");
+  sentMessages.forEach((text, i) => {
+    const tight = text.replace(/\s+/g, "");
+    if (frame.includes(text.slice(0, 64)) || flat.some(l => l.includes(text.slice(0, 24))) ||
+        (tight && compact.includes(tight.slice(0, 36))))
+      keys.add("sent:" + i);
+  });
+  return keys;
+}
+async function nextFrame(term, previous, run) {
+  for (let t = 0; t < 400 && run === jumping && term === terminal; t += 50) {
+    await new Promise(r => setTimeout(r, 50));
+    if (remoteFrame(term).join("\n") !== previous) {
+      await new Promise(r => setTimeout(r, 60));
+      return remoteFrame(term);
     }
   }
-  return false;
+  return null;
 }
-// A tap steps one screen; `edge` keeps going until the remote view stops moving.
-async function jumpTerm(direction, edge) {
+async function jumpTerm(direction) {
   const term = terminal;
-  if (!term) return;
-  if (!remoteTracksMouse(term)) {
-    if (!edge) return scrollTerm(direction);
-    return direction < 0 ? term.scrollToTop() : term.scrollToBottom();
+  if (!term || jumping) return;
+  if (!remoteTracksMouse(term)) return scrollTerm(direction);
+  const run = jumping = performance.now();
+  $("#termFloat .jumpTab")?.classList.toggle("older", direction < 0);
+  syncFloat?.();
+  if (sentSeed) {
+    await Promise.race([sentSeed, new Promise(r => setTimeout(r, 800))]);
+    if (run !== jumping || term !== terminal) return;
   }
-  if (jumping) return;
-  const run = jumping = Date.now();
-  $("#termFloat .jumpTab")?.classList.add("busy");
+  let frame = remoteFrame(term), previous = frame.join("\n"), seen = messageKeys(frame);
+  let unchanged = 0, moved = false, found = false;
   try {
-    const page = Math.max(1, term.rows - 2) * (edge ? 4 : 1);
-    let moved = false;
-    for (let n = edge ? 40 : 1; n > 0 && run === jumping && term === terminal; n--) {
-      if (!await remoteStep(term, page * direction, run)) {
-        if (run !== jumping) break;
-        if (direction < 0) reach.oldest = true;
-        else reach.live = true;
-        if (!moved) toast(direction < 0 ? "已经到最早的输出" : "已经是最新输出");
-        break;
+    for (let i = 0; i < 60 && run === jumping && term === terminal; i++) {
+      const rows = i < 2 ? 8 : Math.min(Math.max(8, term.rows - 2), 8 * 2 ** (i - 1));
+      wheelRows($("#screen"), term, rows * direction);
+      frame = await nextFrame(term, previous, run);
+      if (run !== jumping) return;
+      if (!frame) {
+        if (++unchanged >= 2) break;
+        continue;
       }
+      unchanged = 0;
       moved = true;
-      if (direction < 0) reach.live = false;
-      else reach.oldest = false;
+      previous = frame.join("\n");
+      const keys = messageKeys(frame);
+      if ([...keys].some(k => !seen.has(k))) { found = true; break; }
+      keys.forEach(k => seen.add(k));
     }
+    if (moved) reach[direction < 0 ? "live" : "oldest"] = false;
+    if (!found && unchanged >= 2) reach[direction < 0 ? "oldest" : "live"] = true;
   } finally {
     if (run === jumping) jumping = 0;
-    $("#termFloat .jumpTab")?.classList.remove("busy");
     syncFloat?.();
   }
 }
-// Long press lifts the tab like iOS edgeDockLift: drag slides it along the
-// edge, a release in place jumps to the end the pressed arrow points at.
+// iOS edgeDockLift: a 0.4 s press lifts the tab, a drag slides it along the
+// edge, and the release that ends a lift is never a jump.
 function bindJumpTab(group) {
   let press = null, liftEnd = 0;
   group.addEventListener("click", e => {
@@ -584,10 +643,8 @@ function bindJumpTab(group) {
   }, true);
   group.oncontextmenu = e => e.preventDefault();
   group.addEventListener("pointerdown", e => {
-    const button = e.target.closest("button");
-    if (!e.isPrimary || e.button !== 0 || !button) return;
-    const p = press = {id: e.pointerId, y: e.clientY, top: group.offsetTop, lifted: false, moved: false,
-      dir: button.nextElementSibling ? -1 : 1};
+    if (!e.isPrimary || e.button !== 0) return;
+    const p = press = {id: e.pointerId, y: e.clientY, top: group.offsetTop, lifted: false};
     p.timer = setTimeout(() => {
       if (press !== p) return;
       p.lifted = true;
@@ -604,9 +661,7 @@ function bindJumpTab(group) {
       if (Math.abs(dy) > 10) { clearTimeout(p.timer); press = null; }
       return;
     }
-    const max = group.parentElement.clientHeight - group.offsetHeight - 8;
-    group.style.top = Math.max(8, Math.min(max, p.top + dy)) + "px";
-    p.moved ||= Math.abs(dy) > 6;
+    group.style.top = Math.max(0, Math.min(group.lowest ?? 0, p.top + dy)) + "px";
   });
   const end = e => {
     const p = press;
@@ -616,10 +671,8 @@ function bindJumpTab(group) {
     if (!p.lifted) return;
     liftEnd = performance.now();
     group.classList.remove("lifted");
-    if (e.type !== "pointerup") return syncFloat?.();
-    if (!p.moved) return jumpTerm(p.dir, true);
-    const max = group.parentElement.clientHeight - group.offsetHeight - 16;
-    localStorage.jumpDock = max > 0 ? Math.min(1, Math.max(0, (group.offsetTop - 8) / max)).toFixed(3) : "1";
+    if (e.type === "pointerup" && group.lowest > 0)
+      localStorage.jumpDock = Math.min(1, Math.max(0, group.offsetTop / group.lowest)).toFixed(3);
     syncFloat?.();
   };
   group.addEventListener("pointerup", end);
@@ -700,28 +753,137 @@ window.addEventListener("resize", () => {
   if (d && d === document.activeElement && d.selectionStart === d.value.length)
     d.scrollTop = d.scrollHeight;
 });
+// ComposerImageStrip: files upload as soon as they are picked; their paths
+// join the prompt only when it is sent.
+const attachments = new Map();
+const paneAttachments = (p) => attachments.get(targetID(p)) || [];
+const readyPaths = (p) => paneAttachments(p).filter((a) => a.path).map((a) => a.path);
+const pendingAttachments = (p) => paneAttachments(p).some((a) => !a.path && !a.error);
+function composePrompt(draft, paths) {
+  if (!paths.length) return draft;
+  const joined = paths.join(" ") + " ";
+  if (!draft.trim()) return joined;
+  return /\s$/.test(draft) ? draft + joined : draft + " " + joined;
+}
+function fileSize(n) {
+  if (!(n >= 0)) return "";
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB";
+  return (n / 1024 / 1024).toFixed(1) + " MB";
+}
+function addAttachments(p, items) {
+  if (!Array.isArray(items) || !items.length) return;
+  const key = targetID(p), list = attachments.get(key) || [];
+  for (const item of items) {
+    const kind = item.mime?.startsWith("image/") ? "image" : item.mime?.startsWith("video/") ? "video" : "file";
+    list.push({ ...item, kind, key, progress: 0 });
+  }
+  attachments.set(key, list);
+  if (current === p) paintAttachments(p);
+}
+window.uploadEvent = (token, event) => {
+  for (const list of attachments.values()) {
+    const a = list.find((x) => x.token === token);
+    if (!a) continue;
+    if (event.progress != null) a.progress = event.progress;
+    if (event.path) Object.assign(a, { path: event.path, progress: 1, error: "" });
+    if (event.error) a.error = event.error;
+    if (current && targetID(current) === a.key) paintAttachments(current);
+    return;
+  }
+};
+function removeAttachment(p, a) {
+  const list = paneAttachments(p).filter((x) => x !== a);
+  if (list.length) attachments.set(targetID(p), list);
+  else attachments.delete(targetID(p));
+  call("uploadCancel", { token: a.token }).catch(() => {});
+  paintAttachments(p);
+}
+function retryAttachment(p, a) {
+  a.error = "";
+  a.progress = 0;
+  paintAttachments(p);
+  call("uploadRetry", { token: a.token }).catch((e) => {
+    a.error = e.message;
+    paintAttachments(p);
+  });
+}
+async function pickAttachment(p, op) {
+  if (demo) return toast("演示模式不上传文件");
+  dismiss();
+  addAttachments(p, await call(op, { id: p.host.id }));
+}
+function previewAttachment(p, a, title) {
+  const meta = [
+    a.name,
+    a.width && a.width + "×" + a.height,
+    fileSize(a.size),
+    a.path || (a.error ? "上传失败" : "上传中…"),
+  ].filter(Boolean).join(" · ");
+  const src = a.preview || a.thumb;
+  sheet(
+    title,
+    (src ? '<div class="attachPreviewBox"><img id="attachPreviewImg" alt="" src="' + esc(src) + '"></div>' : "") +
+      '<p class="attachPreviewMeta">' + esc(meta) + "</p>" +
+      (a.error ? btn("重试上传", () => { dismiss(); retryAttachment(p, a); }, "primary") : "") +
+      btn("移除附件", () => { dismiss(); removeAttachment(p, a); }, "secondary"),
+  );
+  if (a.kind === "image" && !a.preview && window.Android) {
+    const rev = modalRevision;
+    call("uploadPreview", { token: a.token })
+      .then((url) => {
+        if (!url) return;
+        a.preview = url;
+        const img = $("#attachPreviewImg");
+        if (rev === modalRevision && img) img.src = url;
+      })
+      .catch(() => {});
+  }
+}
+function paintAttachments(p) {
+  const strip = $("#attachStrip");
+  if (!strip || current !== p) return;
+  const list = paneAttachments(p), counts = { image: 0, video: 0 };
+  strip.hidden = !list.length;
+  mount(strip, list.map((a) => {
+    const title = a.kind === "file" ? a.name : (a.kind === "image" ? "图片 " : "视频 ") + ++counts[a.kind];
+    const busy = !a.path && !a.error;
+    const detail = a.error ? "上传失败 · 点按重试"
+      : busy ? (a.progress > 0 ? "上传中 " + Math.round(a.progress * 100) + "%" : "等待")
+      : [a.width && a.width + "×" + a.height, fileSize(a.size)].filter(Boolean).join(" · ") || a.name;
+    const info = '<span class="attachInfo"><b class="clip">' + esc(title) + '</b><small class="clip">' + esc(detail) + "</small></span>";
+    const thumbHtml = (a.thumb ? '<img alt="" src="' + esc(a.thumb) + '">' : icon("files")) +
+      (busy ? '<i class="attachSpin"></i>' : "");
+    const canPreview = a.kind === "image" || !!a.thumb;
+    const thumb = canPreview
+      ? btn(thumbHtml, () => previewAttachment(p, a, title), "attachThumb", "预览 " + title)
+      : '<span class="attachThumb">' + thumbHtml + "</span>";
+    const body = a.error
+      ? btn(info, () => retryAttachment(p, a), "attachRetry", "重试上传 " + title)
+      : canPreview
+        ? btn(info, () => previewAttachment(p, a, title), "attachOpen", "查看 " + title)
+        : info;
+    return '<div class="attachPill' + (a.error ? " failed" : busy ? " busy" : "") + '" title="' + esc(a.name) + '">' +
+      thumb + body +
+      ib("x", () => removeAttachment(p, a), "移除 " + title, "attachRemove") +
+      (busy ? '<span class="attachBar" style="width:' + Math.round(a.progress * 100) + '%"></span>' : "") +
+      "</div>";
+  }).join(""));
+  updateComposerAction(p);
+}
 function composer(p) {
   mount(
     $("#tools"),
-    '<div class="composer">' +
+    '<div id="attachStrip" hidden></div><div class="composer">' +
       ib(
         "plus",
         () =>
           sheet(
             "输入工具",
             card(
-              cell(
-                "paperclip",
-                "上传文件或图片",
-                async () => {
-                  if (demo) return toast("演示模式不上传文件");
-                  dismiss();
-                  let file = await call("upload", { id: p.host.id });
-                  if (file && current === p) append(quote(file) + " ");
-                },
-                arrow,
-                "SFTP · 最多 64 MiB",
-              ) +
+              cell("camera", "拍照", () => pickAttachment(p, "camera")) +
+                cell("image", "从相册选择", () => pickAttachment(p, "photos"), arrow, "图片与视频") +
+                cell("paperclip", "上传文件", () => pickAttachment(p, "upload"), arrow, "SFTP · 最多 64 MiB") +
                 (mode === "terminal" ? cell("maximize-2", "先编辑再发送", () => composeTerminal(p)) : "") +
                 cell("book-open", "常用片段", () => snippets(true)) +
                 cell("sparkles", "Skills", () => skills(p)) +
@@ -747,6 +909,7 @@ function composer(p) {
       "</div>",
   );
   let d = $("#draft");
+  paintAttachments(p);
   d.oninput = () => {
     // IMEs can finish an old composition after another pane has mounted.
     if (!d.isConnected || current !== p) return;
@@ -1033,8 +1196,15 @@ async function verifyPane(p, listTarget = null) {
   if (demo) return p;
   const local = p.host.items?.find((x) => x.key === p.key);
   if (!p.host.online || !local || targetID(p) !== targetID(local)) throw Error(staleAgent);
+  const latest = await confirmPane(p);
+  if (!stillHere() || !p.host.online) throw Error(staleAgent);
+  return latest;
+}
+// Ask the host whether this row still names the same program.
+async function confirmPane(p) {
+  const identity = targetID(p);
   const latest = await freshPane(p.host, p.backend, p.id);
-  if (p.kind === "devin" && p.backend === "tmux" && targetID(p) === targetID(latest))
+  if (p.kind === "devin" && p.backend === "tmux" && identity === targetID(latest))
     await discoverDevin(latest);
   if (
     p.backend === "tmux" &&
@@ -1047,7 +1217,7 @@ async function verifyPane(p, listTarget = null) {
       ))
   )
     throw Error(staleAgent);
-  if (!stillHere() || targetID(p) !== targetID(latest) || !p.host.online) throw Error(staleAgent);
+  if (identity !== targetID(latest)) throw Error(staleAgent);
   return latest;
 }
 const tmuxNames = {
@@ -1193,27 +1363,44 @@ async function renamePane(p, listTarget = null) {
       ),
   );
 }
+const closingPanes = new Set();
 function closePane(p, listTarget = null) {
   question(
     "关闭远端窗格？",
     p.host.name + " · " + p.name + "\n关闭会终止此窗格的程序，未保存的工作可能丢失。",
     "关闭窗格",
     async () => {
-      await verifyPane(p, listTarget);
-      if (!demo) {
-        if (p.backend === "tmux") await tmuxAction(p, "kill-pane");
-        else if (p.backend === "core") await coreClose(p);
-        else await rpc(p.host, "pane.close", { pane_id: p.id });
+      const id = targetID(p);
+      if (listTarget ? current || !liveRow(p, listTarget) : current !== p) throw Error(staleAgent);
+      if (!demo && !liveRow(p, id)) throw Error(staleAgent);
+      // Hide the row now. The host still confirms the target before closing it,
+      // and a refusal brings the row back with the reason.
+      const row = p.host.items.find((x) => targetID(x) === id);
+      closingPanes.add(id);
+      p.host.items = p.host.items.filter((x) => targetID(x) !== id);
+      if (current === p) leave();
+      else refresh();
+      try {
+        if (!demo) {
+          await confirmPane(p);
+          if (p.backend === "tmux") await tmuxAction(p, "kill-pane");
+          else if (p.backend === "core") await coreClose(p);
+          else await rpc(p.host, "pane.close", { pane_id: p.id });
+        }
+      } catch (e) {
+        closingPanes.delete(id);
+        if (row && p.host.online && !p.host.items.some((x) => targetID(x) === id)) p.host.items.push(row);
+        refresh();
+        throw e;
       }
-      p.host.items = p.host.items.filter((x) => targetID(x) !== targetID(p));
+      // A poll that started before the close can still list the pane.
+      setTimeout(() => closingPanes.delete(id), 8000);
       if (isPinned(p)) setPin(p, false);
       saveDraft(p, "");
       uncertainDrafts.delete(targetID(p));
       pendingDirect.delete(targetID(p));
       terminalDrafts.delete(targetID(p));
       returnDisabled.delete(targetID(p));
-      if (current === p) leave();
-      else if (!current) refresh();
     },
   );
 }
@@ -1957,6 +2144,7 @@ async function deliverDraft(p, text, write, rawInput = false) {
   const key = targetID(p);
   try {
     await write();
+    if (p === current) noteSent(text);
     uncertainDrafts.delete(key);
   } catch (error) {
     // The tmux prompt path can distinguish refusals before paste from a
@@ -1987,7 +2175,10 @@ function syncInline(p) {
 async function send(p, confirmed = false) {
   const d = $("#draft");
   if (!d || current !== p || overlay.childElementCount) return;
-  const text = d.value,
+  if (pendingAttachments(p)) return toast("请等待附件上传完成");
+  const raw = d.value,
+    sentFiles = paneAttachments(p).filter((a) => a.path),
+    text = composePrompt(raw, sentFiles.map((a) => a.path)),
     key = targetID(p);
   if (!text.trim() || dispatchingDraft.has(key) || d.composing) return;
   if (mode === "chat" && text.trim() === "/resume") {
@@ -2001,7 +2192,7 @@ async function send(p, confirmed = false) {
       [retry && retryWarning, pending && pendingWarning].filter(Boolean).join("\n"),
       retry ? "确认重发" : "仍然发送",
       () => {
-        if (current !== p || !d.isConnected || d.value !== text || targetID(p) !== key) return;
+        if (current !== p || !d.isConnected || d.value !== raw || targetID(p) !== key) return;
         return send(p, true);
       },
     );
@@ -2024,7 +2215,14 @@ async function send(p, confirmed = false) {
       await deliverDraft(p, text, () => promptAgent(latest, text));
     }
     if (confirmed && pendingDirect.get(key) === pending) pendingDirect.delete(key);
-    if (drafts.get(key) === text) {
+    if (sentFiles.length) {
+      const left = paneAttachments(p).filter((a) => !sentFiles.includes(a));
+      if (left.length) attachments.set(key, left);
+      else attachments.delete(key);
+      sentFiles.forEach((a) => call("uploadCancel", { token: a.token }).catch(() => {}));
+      paintAttachments(p);
+    }
+    if ((drafts.get(key) || "") === raw) {
       holdComposerStop(p);
       saveDraft(p, "");
     }
@@ -2967,34 +3165,53 @@ function input(s) {
     return;
   }
   if (tid) {
+    noteTyped(s);
     const acknowledge = noteDirect(current, s);
     call("input", { tid, text: s }).then(acknowledge, showError);
   }
   else toast(resumeTarget ? "正在重新连接…" : "终端未连接，请重新加载");
 }
-// Wheel reports and arrow keys from a touch scroll, in any input mode.
+// Wheel reports and arrow keys from a touch scroll, in any input mode. They
+// carry no text, so an open channel is enough; one drag step is one write.
+let wheelQueue = "";
 function scrollInput(s) {
   if (demo || !tid || overlay.childElementCount) return;
-  if (current?.backend !== "ssh" && !liveRow(current, attachedIdentity)) return;
-  call("input", { tid, text: s }).catch(showError);
+  const id = tid;
+  if (!wheelQueue) queueMicrotask(() => {
+    const text = wheelQueue;
+    wheelQueue = "";
+    if (id === tid) call("input", { tid: id, text }).catch(() => {});
+  });
+  wheelQueue += s;
 }
 let filterOutput;
 function stream(id, b64) {
   if (id === tid) terminal.write(filterOutput(decode64(b64)));
 }
-// A dropped attach channel leaves the pane running on the host. Reattach
-// once the host answers again; a plain SSH shell would come back empty.
-let resumeTarget = null, resumedAt = 0;
+// A dropped attach channel leaves the pane running on the host. Reattach in
+// place once the host answers; a plain SSH shell would come back empty.
+let resumeTarget = null, resumeTakeover = false, attachedAt = 0, quickDrops = 0, resumeTimer = 0;
 function ended(id, reason) {
   if (id !== tid) return;
   if (current?.backend === "tmux") forgetTmux(id);
   tid = "";
   const p = current, h = p?.host;
-  if (demo || !h || p.backend === "ssh" || h.paused || !hosts.includes(h) || Date.now() - resumedAt < 10000)
+  if (demo || !h || p.backend === "ssh" || h.paused || !hosts.includes(h))
     return terminal.writeln("\r\n[" + reason + "]");
+  // Back off when the host keeps refusing, and stop before it becomes a loop.
+  quickDrops = Date.now() - attachedAt < 10000 ? quickDrops + 1 : 0;
+  if (quickDrops > 5)
+    return terminal.writeln("\r\n[连接多次中断：" + reason + "。请在菜单中重新加载]");
   resumeTarget = p;
+  // herdr keeps the client of a lost connection until TCP gives up, and
+  // refuses ours meanwhile. Replace it only when SSH itself was lost; on a
+  // live session the channel ended because another device took the terminal.
+  if (!reason.includes("--takeover")) resumeTakeover = false;
+  call("connected", { id: h.id }).then((up) => { if (up === false && resumeTarget === p) resumeTakeover = true; }, () => {});
   terminal.writeln("\r\n[连接中断，正在重新连接…]");
-  reconnect(h);
+  clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(() => { if (resumeTarget === p) reconnect(h); },
+    quickDrops > 1 ? 1000 * 2 ** (quickDrops - 2) : 0);
 }
 function resumeTerminal(h) {
   const p = resumeTarget;
@@ -3002,8 +3219,9 @@ function resumeTerminal(h) {
   resumeTarget = null;
   const row = liveRow(p, targetID(p));
   if (!row) return terminal.writeln("[会话已结束，请返回列表重新打开]");
-  resumedAt = Date.now();
-  openPane(row, mode);
+  terminal.reset();
+  reach = {live: true, oldest: false};
+  attachTerminal(p, terminal, resumeTakeover);
 }
 function bindDirectInput(el, term, p) {
   const helper = el.querySelector(".xterm-helper-textarea");
@@ -3048,9 +3266,12 @@ async function openTerminal(p, takeover) {
   fit = new FitAddon.FitAddon();
   terminal.loadAddon(fit);
   terminal.open(el);
-  setFace(terminal);
+  const fontReady = setFace(terminal);
   const term = terminal;
   const helper = bindDirectInput(el, term, p);
+  const locked = !directMode || more;
+  term.options.disableStdin = locked;
+  if (helper) helper.readOnly = locked;
   bindZoom(el, term);
   bindTerminalTaps(el, term, p);
   bindTerminalScroll(el, term);
@@ -3058,28 +3279,52 @@ async function openTerminal(p, takeover) {
   reach = {live: true, oldest: false};
   jumping = 0;
   syncFloat = null;
+  sentMessages = [];
+  typedLine = "";
+  sentSeed = !demo && p.agent && p.session && typeof transcript === "function"
+    ? transcript(p, {}, false, () => terminal === term)
+        .then(rows => {
+          if (terminal === term && Array.isArray(rows))
+            for (const r of rows) if (r.role === "user" && r.text) noteSent(r.text);
+        })
+        .catch(() => {})
+    : null;
   const group = $("#termFloat .jumpTab");
   if (main.classList.contains("agent-term") && group) {
-    const [prev, next] = group.children;
+    const [prev, next] = group.children, drawer = $("#termFloat > button");
     bindJumpTab(group);
     const sync = syncFloat = () => {
       if (term !== terminal || !group.isConnected) return;
-      const b = term.buffer.active;
+      const b = term.buffer.active, height = el.clientHeight;
       if (remoteTracksMouse(term)) {
-        prev.hidden = reach.oldest && !reach.live;
-        next.hidden = reach.live;
+        // A walk in flight keeps only its own button, dimmed as progress.
+        const running = jumping ? (group.classList.contains("older") ? -1 : 1) : 0;
+        prev.hidden = reach.oldest || running > 0;
+        next.hidden = reach.live || running < 0;
       } else {
         prev.hidden = b.viewportY === 0;
         next.hidden = b.viewportY >= b.baseY;
       }
-      group.hidden = prev.hidden && next.hidden;
+      group.classList.toggle("busy", !!jumping);
       const side = $("#termFloat");
-      side.style.height = el.clientHeight + "px";
-      side.hidden = el.clientHeight < (next.hidden ? 173 : 221);
-      if (group.classList.contains("lifted")) return;
-      const f = parseFloat(localStorage.jumpDock);
-      const max = el.clientHeight - group.offsetHeight - 16;
-      group.style.top = Number.isFinite(f) && max > 0 ? Math.round(8 + f * max) + "px" : "";
+      side.style.height = height + "px";
+      side.hidden = height < 173;
+      // MessageJumpPlacement: stay above the bottom quarter, hide if it cannot.
+      const none = prev.hidden && next.hidden;
+      group.hidden = none;
+      group.lowest = none ? 0 : Math.round(height * .75 - group.offsetHeight);
+      if (!none && group.lowest < 0) group.hidden = true;
+      if (!group.classList.contains("lifted")) {
+        const f = parseFloat(localStorage.jumpDock);
+        group.style.top = Math.round(Math.max(0, group.lowest) * (Number.isFinite(f) ? f : 1)) + "px";
+      }
+      // WorkspaceTerminalDrawer: centred, moved clear of the jump tab.
+      let top = (height - 68) / 2;
+      if (!group.hidden) {
+        const t = group.offsetTop, bottom = t + group.offsetHeight;
+        if (top + 68 + 4 > t && top < bottom + 4) top = t - 72 >= 0 ? t - 72 : bottom + 4;
+      }
+      drawer.style.top = top + "px";
     };
     let queued = 0;
     const later = () => queued ||= requestAnimationFrame(() => { queued = 0; sync(); });
@@ -3107,13 +3352,32 @@ async function openTerminal(p, takeover) {
   terminal.onResize(() => {
     clearTimeout(settle);
     settle = setTimeout(() => {
-      if (term === terminal && tid) call("resize", { tid, cols: term.cols, rows: term.rows }).catch(showError);
+      if (term !== terminal || !tid) return;
+      const size = term.cols + "x" + term.rows;
+      if (size === term.sentSize) return;
+      term.sentSize = size;
+      call("resize", { tid, cols: term.cols, rows: term.rows }).catch(showError);
     }, 120);
   });
+  // Even a rows-only resize makes bash repeat a wrapped prompt. While a
+  // keyboard covers a shell, keep its size and slide the cursor into view.
+  const slide = () => {
+    if (p.agent || term !== terminal || !el.isConnected) return;
+    const line = (el.querySelector(".xterm-screen")?.clientHeight || 0) / term.rows;
+    const hidden = Math.max(0, line * term.rows - el.clientHeight);
+    const cursor = (term.buffer.active.cursorY + 2) * line - el.clientHeight;
+    term.element.style.transform = hidden > 1 && cursor > 0
+      ? "translateY(" + -Math.min(hidden, cursor) + "px)" : "";
+  };
   watch = new ResizeObserver(() => {
-    if (el.isConnected) fit.fit();
+    if (!el.isConnected) return;
+    const next = fit.proposeDimensions();
+    if (p.agent || !tid || !next || next.cols !== term.cols || next.rows >= term.rows) fit.fit();
+    slide();
   });
   watch.observe(el);
+  term.onCursorMove(slide);
+  term.onResize(slide);
   if (demo) {
     const lines = ["\x1b[38;5;111m" + p.name + "  ·  " + p.cwd + "\x1b[0m\r\n"];
     for (let line of [
@@ -3153,17 +3417,37 @@ async function openTerminal(p, takeover) {
     terminal.write(lines.join("\r\n"));
     return;
   }
-  filterOutput = p.backend === "herdr" ? probeFilter() : (bytes) => bytes;
-  let id = (tid = uid());
-  if (p.backend === "tmux") filterOutput = tmuxOutput(id);
+  // Wait for the custom monospace font and settled toolbar layout before
+  // opening the PTY, so the initial attach does not trigger extra SIGWINCH
+  // resizes that make shells redraw wrapped prompts.
+  await Promise.race([fontReady, new Promise((r) => setTimeout(r, 250))]);
+  await new Promise((r) => requestAnimationFrame(r));
+  if (terminal !== term || !el.isConnected) return;
+  fit.fit();
+  quickDrops = 0;
+  await attachTerminal(p, term, takeover);
+}
+async function attachTerminal(p, term, takeover) {
+  const id = (tid = uid());
+  attachedAt = Date.now();
+  term.sentSize = term.cols + "x" + term.rows;
+  filterOutput = p.backend === "herdr" ? probeFilter() : p.backend === "tmux" ? tmuxOutput(id) : (bytes) => bytes;
+  // Taken once: herdr starts a shell at desktop width, so narrowing it to the
+  // phone leaves a copy of the prompt. The shell is empty; let it redraw.
+  const fresh = p.fresh;
+  delete p.fresh;
+  typedLine = "";
   try {
     await call("open", {
-      tid,
+      tid: id,
       id: p.host.id,
       cmd: attachCommand(p, takeover, id),
-      cols: terminal.cols,
-      rows: terminal.rows,
+      cols: term.cols,
+      rows: term.rows,
     });
+    if (fresh) setTimeout(() => {
+      if (tid === id && !typedLine) call("input", { tid: id, text: "\x0c" }).catch(() => {});
+    }, 500);
   } catch (e) {
     ended(id, e.message);
   }

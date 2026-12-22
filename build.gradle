@@ -4,10 +4,51 @@ plugins {
     id 'com.android.application' version '8.7.3'
     id 'org.jetbrains.kotlin.android' version '2.0.21'
 }
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.isFile()) {
+    localPropsFile.withInputStream { localProps.load(it) }
+}
+def signingProp = { String envName, String propName ->
+    System.getenv(envName)?.trim() ?: localProps.getProperty(propName)?.trim() ?: ''
+}
 android {
     namespace 'dev.heeler'
     compileSdk 35
     buildToolsVersion "35.0.0"
+    def ks = signingProp('HEELER_KEYSTORE', 'heeler.keystore')
+    def ksFile = null
+    if (ks) {
+        ksFile = file(ks)
+        if (!ksFile.isFile()) {
+            throw new GradleException("Configured HEELER_KEYSTORE not found: $ks")
+        }
+    }
+    signingConfigs {
+        debug {
+            if (ksFile != null) {
+                storeFile ksFile
+                storePassword signingProp('HEELER_KEYSTORE_PASS', 'heeler.keystorePass')
+                keyAlias signingProp('HEELER_KEY_ALIAS', 'heeler.keyAlias')
+                keyPassword signingProp('HEELER_KEY_PASS', 'heeler.keyPass')
+            }
+        }
+        release {
+            if (ksFile != null) {
+                storeFile ksFile
+                storePassword signingProp('HEELER_KEYSTORE_PASS', 'heeler.keystorePass')
+                keyAlias signingProp('HEELER_KEY_ALIAS', 'heeler.keyAlias')
+                keyPassword signingProp('HEELER_KEY_PASS', 'heeler.keyPass')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (ksFile != null) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
     defaultConfig {
         applicationId 'dev.heeler'
         minSdk 28

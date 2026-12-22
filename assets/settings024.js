@@ -166,64 +166,152 @@ const agentFieldLabels = {
 };
 const fieldKey = (h) => "agentFields." + h.id;
 const sidebarLabels = {
-  ...agentFieldLabels, kind: "Agent 名称", pane: "窗格标题", tab: "标签页",
-  terminal_title: "终端标题", terminal_title_stripped: "精简终端标题", path: "目录路径",
+  ...agentFieldLabels,
+  changes: "代码增删",
+  status_badge: "状态标签",
+  state_text: "状态文本",
+  kind: "Agent 名称",
+  pane: "窗格标题",
+  tab: "标签页",
+  terminal_title: "终端标题",
+  terminal_title_stripped: "精简终端标题",
+  path: "目录路径",
 };
 const sidebarLabel = key => sidebarLabels[key] ?? key;
-const rowFieldKeys = layout =>
-  [...new Set(layout.rows.flat().map(({ token }) => sidebarField(token)))];
+const herdrRowTokens = [
+  "workspace", "tab", "pane", "agent", "terminal_title", "terminal_title_stripped", "state_text",
+];
+const heelerRowTokens = ["host", "directory", "path", "status", "backend"];
+const trailingOnlyTokens = ["changes", "status_badge"];
+const allBuiltinRowTokens = new Set([...herdrRowTokens, ...heelerRowTokens, ...trailingOnlyTokens]);
+const validRowToken = token =>
+  typeof token === "string" && (
+    allBuiltinRowTokens.has(token) ||
+    /^\$[A-Za-z0-9_-]{1,32}$/.test(token) ||
+    (token.startsWith("label:") && token.length > 6 && token.length <= 70 &&
+      !token.includes("=") && /\S/.test(token.slice(6)) && !/[\x00-\x1f\x7f]/.test(token))
+  );
+const fieldKeyForToken = token => token === "changes" ? "diff" : sidebarField(token);
+const tokenLabel = token => sidebarLabel(fieldKeyForToken(token));
+const tokenHasStyle = token => !trailingOnlyTokens.includes(token);
+function sanitizeSlot(items, trailing) {
+  if (!Array.isArray(items)) return [];
+  const out = [], seen = new Set();
+  for (const raw of items) {
+    const token = typeof raw === "string" ? raw : raw?.token;
+    if (!validRowToken(token) || seen.has(token)) continue;
+    if (!trailing && trailingOnlyTokens.includes(token)) continue;
+    seen.add(token);
+    out.push(raw?.dim && tokenHasStyle(token) ? { token, dim: true } : { token });
+    if (out.length >= 16) break;
+  }
+  return out;
+}
+function defaultHostLayout(h) {
+  if (h.backends?.includes("Herdr TUI")) {
+    return {
+      v: 2,
+      rows: [[{ token: "workspace" }, { token: "tab" }], [{ token: "agent" }], []],
+      trailing: [[{ token: "host" }], [{ token: "changes" }], []],
+      rowGap: 0,
+      defaults: true,
+    };
+  }
+  const row2 = [];
+  if (h.items?.some(p => p.agent && p.kind === "pi")) row2.push({ token: "kind" });
+  row2.push({ token: "workspace" }, { token: "directory" });
+  return {
+    v: 2,
+    rows: [[{ token: "terminal_title_stripped" }], row2, []],
+    trailing: [[{ token: "host" }], [{ token: "changes" }], []],
+    rowGap: 0,
+    defaults: true,
+  };
+}
+function migrateLegacyFields(values) {
+  const row2Map = { group: "workspace", cwd: "directory", kind: "kind" };
+  const row3Map = { status: "status", backend: "backend" };
+  return {
+    v: 2,
+    legacy: true,
+    rows: [
+      [],
+      values.filter(k => row2Map[k]).map(k => ({ token: row2Map[k] })),
+      values.filter(k => row3Map[k]).map(k => ({ token: row3Map[k] })),
+    ],
+    trailing: [
+      values.includes("host") ? [{ token: "host" }] : [],
+      values.includes("diff") ? [{ token: "changes" }] : [],
+      [],
+    ],
+    rowGap: 0,
+  };
+}
 function agentLayout(h) {
   try {
     const saved = JSON.parse(localStorage[fieldKey(h)] || "null");
     const localFields = values => Object.keys(agentFieldLabels).filter(key => values.includes(key));
-    if (Array.isArray(saved)) return { local: localFields(saved) };
+    if (Array.isArray(saved)) return migrateLegacyFields(localFields(saved));
+    if (saved?.v === 2 && Array.isArray(saved.rows) && Array.isArray(saved.trailing)) {
+      return {
+        v: 2,
+        rows: [0, 1, 2].map(i => sanitizeSlot(saved.rows[i], false)),
+        trailing: [0, 1, 2].map(i => sanitizeSlot(saved.trailing[i], true)),
+        rowGap: Math.max(0, Math.min(3, Number(saved.rowGap) || 0)),
+      };
+    }
     if (saved?.v === 1 && Array.isArray(saved.local) && Array.isArray(saved.hidden)) {
-      // Reuse the wire limits when restoring a saved layout. No remote text
-      // values are persisted, only field names, emphasis and spacing.
+      // Reuse the wire limits when restoring a saved v1 layout.
       const { rows, rowGap, fields } = pluginSidebar(JSON.stringify({
         v: 1, sidebar: { agents: { rows: saved.rows, row_gap: saved.rowGap } },
       }));
-      return { v: 1, local: localFields(saved.local), rows, rowGap,
-        hidden: fields.filter(key => saved.hidden.includes(key)) };
+      const hidden = new Set(fields.filter(key => saved.hidden.includes(key)));
+      const local = localFields(saved.local);
+      const imported = new Set(rows.flat().map(({ token }) => sidebarField(token)));
+      const localTokens = { group: "workspace", cwd: "directory", kind: "kind", status: "status", backend: "backend" };
+      const extra = local
+        .filter(k => !["host", "diff"].includes(k) && !imported.has(k) && localTokens[k])
+        .map(k => ({ token: localTokens[k] }));
+      return {
+        v: 2,
+        rows: [
+          sanitizeSlot(rows[0].filter(item => !hidden.has(sidebarField(item.token))), false),
+          sanitizeSlot(rows[1].filter(item => !hidden.has(sidebarField(item.token))), false),
+          sanitizeSlot(extra, false),
+        ],
+        trailing: [
+          local.includes("host") ? [{ token: "host" }] : [],
+          local.includes("diff") ? [{ token: "changes" }] : [],
+          [],
+        ],
+        rowGap: Math.max(0, Math.min(3, Number(rowGap) || 0)),
+      };
     }
   } catch {
     /* A malformed preference should never hide the list. */
   }
-  // iOS follows the Herdr plugin, whose default rows are workspace · tab, then agent.
-  if (h.backends?.includes("Herdr TUI"))
-    return { v: 1, local: ["host", "diff"], rows: [[{ token: "workspace" }, { token: "tab" }], [{ token: "agent" }]],
-      rowGap: 0, hidden: [], defaults: true };
-  const local = ["host", "diff", "group", "cwd"];
-  if (h.items?.some(p => p.agent && p.kind === "pi")) local.push("kind");
-  return { local, defaults: true };
+  return defaultHostLayout(h);
 }
 function layoutFields(layout) {
-  if (!layout.rows) return layout.local;
-  const selected = new Set([...layout.local, ...rowFieldKeys(layout)]);
-  return [...new Set([...Object.keys(agentFieldLabels), ...selected])]
-    .filter(key => selected.has(key) && !layout.hidden.includes(key));
+  const keys = new Set();
+  for (const row of [...(layout.rows || []), ...(layout.trailing || [])]) {
+    for (const item of row || []) keys.add(fieldKeyForToken(item.token));
+  }
+  return [...new Set([...Object.keys(agentFieldLabels), ...keys])].filter(k => keys.has(k));
 }
 function agentFields(h) {
   return layoutFields(agentLayout(h));
 }
 function describeAgentRows(layout) {
-  const enabled = layoutFields(layout);
-  if (!layout.rows) return ["名称", ...enabled.map(k => agentFieldLabels[k])].join(" · ");
-  const rows = layout.rows.map((row, i) => {
-    const names = row.filter(item => enabled.includes(sidebarField(item.token)))
-      .map(item => sidebarLabel(sidebarField(item.token)) + (item.dim ? "（弱化）" : ""));
-    const right = ["host", "diff"][i];
-    if (enabled.includes(right)) names.push(agentFieldLabels[right] + "（右）");
-    return "第 " + (i + 1) + " 行　" + (names.join(" · ") || "空");
-  });
-  const extra = supplementalFields(layout).map(k => agentFieldLabels[k]);
-  if (extra.length) rows.push("第 3 行　" + extra.join(" · "));
-  if (layout.rowGap) rows.push("条目间距 +" + Math.min(layout.rowGap, 3) * 8);
-  return rows.join("\n");
-}
-function supplementalFields(layout) {
-  const imported = rowFieldKeys(layout);
-  return layout.local.filter(k => !["host", "diff"].includes(k) && !imported.includes(k));
+  const lines = [];
+  for (let i = 0; i < 3; i++) {
+    const lead = (layout.rows?.[i] || []).map(item => tokenLabel(item.token) + (item.dim ? "（弱化）" : ""));
+    const trail = (layout.trailing?.[i] || []).map(item => tokenLabel(item.token) + (item.dim ? "（弱化）" : "") + "（右）");
+    if (i === 2 && !lead.length && !trail.length) continue;
+    lines.push("第 " + (i + 1) + " 行　" + ([...lead, ...trail].join(" · ") || "空"));
+  }
+  if (layout.rowGap) lines.push("条目间距 +" + Math.min(layout.rowGap, 3) * 8);
+  return lines.join("\n");
 }
 function fieldHosts() {
   settingsPage(
@@ -245,68 +333,245 @@ function fieldHosts() {
     true,
   );
 }
+// iOS AgentListFieldsSettingsView: one card per host with live Console Preview
+// and three fixed row slots, each edited in place with leading & trailing chips.
+function cloneLayout(layout) {
+  return {
+    v: 2,
+    rows: [0, 1, 2].map(i => (layout.rows?.[i] || []).map(item => ({ ...item }))),
+    trailing: [0, 1, 2].map(i => (layout.trailing?.[i] || []).map(item => ({ ...item }))),
+    rowGap: Math.max(0, Math.min(3, Number(layout.rowGap) || 0)),
+  };
+}
+function saveHostLayout(h, change) {
+  const next = cloneLayout(agentLayout(h));
+  change(next);
+  localStorage[fieldKey(h)] = JSON.stringify(next);
+}
+function previewAgentSample(h, layout) {
+  const real = (h.items || []).find(p => p.agent);
+  const customTokens = {};
+  for (const row of [...layout.rows, ...layout.trailing]) {
+    for (const { token } of row) {
+      if (token.startsWith("$")) customTokens[token.slice(1)] = token.slice(1);
+      else if (token.startsWith("label:")) customTokens[token.slice(6)] = token.slice(6);
+    }
+  }
+  if (real) {
+    return {
+      ...real,
+      diff: real.diff?.some(Boolean) ? real.diff : [12, 7],
+      sidebar: {
+        ...(real.sidebar || {
+          workspace: real.group || "heeler",
+          tab: real.name || "1",
+          pane: real.name || real.kind,
+          agent: real.kind || real.name,
+          terminal_title: real.name,
+          terminal_title_stripped: real.name,
+        }),
+        tokens: { ...(real.sidebar?.tokens || {}), ...customTokens },
+      },
+    };
+  }
+  const followsPlugin = !!h.backends?.includes("Herdr TUI");
+  const title = followsPlugin ? "fix sidebar sync" : "fix login redirect";
+  return {
+    host: h, agent: true, name: title, kind: "claude", status: "done",
+    backend: followsPlugin ? "herdr" : "core",
+    group: "heeler", cwd: "/work/heeler", diff: [12, 7],
+    sidebar: {
+      workspace: "heeler", tab: "1", pane: "claude", agent: "claude",
+      terminal_title: title, terminal_title_stripped: title,
+      tokens: { branch: "feat/sidebar", ...customTokens },
+    },
+  };
+}
+function chipActionSheet(h, rowIndex, side, at, draw) {
+  const layout = agentLayout(h);
+  const listKey = side === "trailing" ? "trailing" : "rows";
+  const otherKey = side === "trailing" ? "rows" : "trailing";
+  const row = layout[listKey][rowIndex], item = row[at];
+  if (!item) return;
+  const apply = change => () => {
+    saveHostLayout(h, change);
+    dismiss();
+    draw();
+  };
+  const canMoveAcross = !(side === "trailing" && trailingOnlyTokens.includes(item.token)) &&
+    layout[otherKey][rowIndex].length < 16 &&
+    !layout[otherKey][rowIndex].some(x => x.token === item.token);
+  const moveToRows = [0, 1, 2]
+    .filter(target => target !== rowIndex &&
+      layout[listKey][target].length < 16 &&
+      !layout.rows[target].some(x => x.token === item.token) &&
+      !layout.trailing[target].some(x => x.token === item.token))
+    .map(target => cell(
+      target < rowIndex ? "chevron-up" : "chevron-down",
+      "移到第 " + (target + 1) + " 行",
+      apply(l => { l[listKey][target].push(...l[listKey][rowIndex].splice(at, 1)); }),
+    ))
+    .join("");
+  sheet(
+    tokenLabel(item.token),
+    card(
+      (tokenHasStyle(item.token)
+        ? cell("square-pen", item.dim ? "取消弱化" : "弱化显示", apply(l => {
+            const x = l[listKey][rowIndex][at];
+            if (x.dim) delete x.dim;
+            else x.dim = true;
+          }))
+        : "") +
+      (at > 0
+        ? cell("arrow-left", "向左移", apply(l => l[listKey][rowIndex].splice(at - 1, 0, ...l[listKey][rowIndex].splice(at, 1))))
+        : "") +
+      (at < row.length - 1
+        ? cell("arrow-right", "向右移", apply(l => l[listKey][rowIndex].splice(at + 1, 0, ...l[listKey][rowIndex].splice(at, 1))))
+        : "") +
+      (canMoveAcross
+        ? cell(
+            side === "trailing" ? "chevron-left" : "chevron-right",
+            side === "trailing" ? "移到左侧" : "移到右侧",
+            apply(l => { l[otherKey][rowIndex].push(...l[listKey][rowIndex].splice(at, 1)); }),
+          )
+        : "") +
+      moveToRows +
+      cell("trash-2", "移除", apply(l => { l[listKey][rowIndex].splice(at, 1); }), "", ""),
+    ),
+  );
+}
+function addFieldSheet(h, rowIndex, side, draw) {
+  const layout = agentLayout(h);
+  const listKey = side === "trailing" ? "trailing" : "rows";
+  if (layout[listKey][rowIndex].length >= 16) return toast("此行字段数量已达上限");
+  const usedInSlot = new Set([
+    ...layout.rows[rowIndex].map(x => x.token),
+    ...layout.trailing[rowIndex].map(x => x.token),
+  ]);
+  const addToken = token => {
+    saveHostLayout(h, l => {
+      if (!l.rows[rowIndex].some(x => x.token === token) && !l.trailing[rowIndex].some(x => x.token === token))
+        l[listKey][rowIndex].push({ token });
+    });
+    dismiss();
+    draw();
+  };
+  const herdrFree = herdrRowTokens.filter(t => !usedInSlot.has(t));
+  const heelerFree = [
+    ...(side === "trailing" ? trailingOnlyTokens : []),
+    ...heelerRowTokens,
+  ].filter(t => !usedInSlot.has(t));
+  const fieldRow = token => cell("", tokenLabel(token), () => addToken(token), arrow, token);
+  const sideName = side === "trailing" ? "右侧" : "左侧";
+  sheet(
+    "添加到第 " + (rowIndex + 1) + " 行 · " + sideName,
+    (herdrFree.length ? '<div class="label">Herdr 字段</div>' + card(herdrFree.map(fieldRow).join("")) : "") +
+    (heelerFree.length ? '<div class="label">Heeler 字段</div>' + card(heelerFree.map(fieldRow).join("")) : "") +
+    (!herdrFree.length && !heelerFree.length ? '<p class="muted">所有内置字段都已在此行中。</p>' : "") +
+    '<div class="label">自定义字段</div>' +
+    '<div class="sCustomField">' +
+      '<input id="customTokenInput" placeholder="$custom 或 label:key" autocapitalize="none" autocorrect="off">' +
+      btn("添加", () => {
+        const raw = ($("#customTokenInput")?.value || "").trim();
+        const token = raw.startsWith("$") || raw.startsWith("label:") ? raw : raw ? "$" + raw : "";
+        if (!validRowToken(token)) return toast("请输入 $字段名（1-32 位字母数字下划线或短横线）或 label:键名");
+        if (usedInSlot.has(token)) return toast("此字段已在该行中");
+        addToken(token);
+      }, "primary") +
+    "</div>" +
+    '<p class="muted">以 $ 开头匹配 Herdr 插件自定义字段，以 label: 开头匹配终端标签。</p>',
+  );
+}
 function editAgentFields(h) {
-  const layout = agentLayout(h), selected = layoutFields(layout);
-  const imported = layout.rows ? rowFieldKeys(layout) : [];
-  const options = { ...agentFieldLabels };
-  for (const field of imported) options[field] = sidebarLabel(field);
+  const layout = agentLayout(h);
+  const gap = Math.min(layout.rowGap || 0, 3);
+  const followsPlugin = !!h.backends?.includes("Herdr TUI");
   const draw = () => {
     const y = main.scrollTop;
     editAgentFields(h);
     main.scrollTop = y;
   };
+  const sourceCaption = !layout.defaults
+    ? "本机自定义字段"
+    : followsPlugin ? "跟随 Herdr 默认字段" : "Heeler 默认字段";
+  const sample = previewAgentSample(h, layout);
+  const renderChips = (rowIndex, side) => {
+    const list = (side === "trailing" ? layout.trailing : layout.rows)[rowIndex] || [];
+    const sideLabel = side === "trailing" ? "右侧" : "左侧";
+    const emptyText = side === "trailing" ? "右侧" : "添加字段";
+    const chips = list.map((item, at) =>
+      btn(
+        esc(tokenLabel(item.token)),
+        () => chipActionSheet(h, rowIndex, side, at, draw),
+        "sChip" + (item.dim ? " dim" : ""),
+        "第 " + (rowIndex + 1) + " 行" + sideLabel + "：" + tokenLabel(item.token),
+      ),
+    ).join("");
+    const addBtn = list.length < 16
+      ? btn(
+          icon("plus") + (list.length ? "" : "<span>" + emptyText + "</span>"),
+          () => addFieldSheet(h, rowIndex, side, draw),
+          "sChipAdd",
+          "添加到第 " + (rowIndex + 1) + " 行" + sideLabel,
+        )
+      : "";
+    return '<div class="sChipGroup ' + side + '">' + chips + addBtn + "</div>";
+  };
+  const slotRows = [0, 1, 2].map(i =>
+    '<div class="sSlotRow"><div class="sSlotTitle">第 ' + (i + 1) + ' 行</div>' +
+      '<div class="sSlotSides">' + renderChips(i, "leading") + renderChips(i, "trailing") + "</div></div>",
+  ).join("");
+  const stepGap = delta => {
+    const next = Math.max(0, Math.min(3, gap + delta));
+    if (next === gap) return;
+    saveHostLayout(h, l => { l.rowGap = next; });
+    draw();
+  };
+  const gapRow =
+    '<div class="sRow"><span class="sLabel">条目间距</span><span class="sValue">' +
+    (gap ? "+" + gap * 8 + " px" : "默认") +
+    '</span><span class="sStep">' +
+    btn("−", () => stepGap(-1), gap <= 0 ? "sLimit" : "", "减小条目间距") +
+    btn("+", () => stepGap(1), gap >= 3 ? "sLimit" : "", "增大条目间距") +
+    "</span></div>";
+  const mainCard =
+    '<section class="sGroup"><div class="sFieldsCard">' +
+      '<div class="sFieldPreview"><div class="sFieldPreviewTitle">列表预览</div>' +
+        '<div class="sidebarSample">' + mark(sample) + sidebarText(sample, layout) + "</div></div>" +
+      slotRows +
+      gapRow +
+      '<div class="sSlotFoot">轻点字段胶囊可弱化、左右调整顺序、在左右两侧或三行之间移动，或移除。每行右侧字段会靠右对齐。</div>' +
+    "</div></section>";
+  const actionsGroup = settingGroup(
+    (h.online && !h.demo && followsPlugin
+      ? settingRow("从 Heeler 插件导入", () => syncPluginFields(h, draw), { symbol: "blocks" })
+      : "") +
+    settingRow(
+      "恢复默认",
+      () => {
+        localStorage.removeItem(fieldKey(h));
+        draw();
+      },
+      { symbol: "rotate-ccw" },
+    ) +
+    (hosts.length > 1
+      ? settingRow(
+          "应用到所有主机",
+          () =>
+            question("应用到所有主机？", "将用当前布局替换其他主机的列表字段。", "应用", () => {
+              const saved = JSON.stringify(cloneLayout(agentLayout(h)));
+              hosts.forEach((host) => (localStorage[fieldKey(host)] = saved));
+              toast("已应用到所有主机");
+            }),
+          { symbol: "copy" },
+        )
+      : ""),
+  );
   settingsPage(
     h.name,
-    (layout.rows ? settingGroup(
-      '<div class="sidebarDescription">' + esc(describeAgentRows(layout)) + '</div>', "列表布局",
-    ) : "") +
-    settingGroup(
-      Object.entries(options)
-        .map(([key, label]) =>
-          settingRow(
-            label,
-            () => {
-              const toggle = values => values.includes(key) ? values.filter(f => f !== key) : [...values, key];
-              const next = imported.includes(key)
-                ? { ...layout, hidden: toggle(layout.hidden) }
-                : { ...layout, local: toggle(layout.local) };
-              localStorage[fieldKey(h)] = JSON.stringify(layout.rows ? next : next.local);
-              draw();
-            },
-            { on: selected.includes(key) },
-          ),
-        )
-        .join(""),
-      "显示字段",
-      layout.rows
-        ? "导入的字段按原顺序显示，其他所选字段放在第三行。没有可显示的内容时会显示 Agent 名称。"
-        : "名称始终显示。更改会立即保存在本机，适用于此主机的所有 Agent。",
-    ) +
-      settingGroup(
-        (h.online && !h.demo && h.backends?.includes("Herdr TUI")
-          ? settingRow("从 Heeler 插件导入", () => syncPluginFields(h, draw), { symbol: "blocks" })
-          : "") +
-        settingRow(
-          "恢复默认",
-          () => {
-            localStorage.removeItem(fieldKey(h));
-            draw();
-          },
-          { symbol: "rotate-ccw" },
-        ) +
-          (hosts.length > 1
-            ? settingRow(
-                "应用到所有主机",
-                () =>
-                  question("应用到所有主机？", "将用当前选择替换其他主机的显示字段。", "应用", () => {
-                    const saved = JSON.stringify(layout.rows ? layout : selected);
-                    hosts.forEach((host) => (localStorage[fieldKey(host)] = saved));
-                    toast("已应用到所有主机");
-                  }),
-                { symbol: "copy" },
-              )
-            : ""),
-      ),
+    '<p class="sNote">' + esc(sourceCaption) + " · 更改会立即保存在本机，适用于此主机的所有 Agent。</p>" +
+      mainCard +
+      actionsGroup,
     fieldHosts,
     true,
   );

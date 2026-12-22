@@ -233,11 +233,15 @@ function reveal(g,dx) {
 function wheelRows(el,term,rows,x,y) {
   const screen = el.querySelector(".xterm-screen");
   if (!screen || !rows) return;
-  if (x == null) {
-    const r = screen.getBoundingClientRect();
-    x = r.left + r.width/2;
-    y = r.top + r.height/3;
-  }
+  // xterm drops a report from outside the grid. Clamp a finger on the margins.
+  const r = screen.getBoundingClientRect();
+  const inside = (v,start,size) => Math.max(start+2,Math.min(start+size-2,v));
+  x = inside(x ?? r.left + r.width/2,r.left,r.width);
+  y = inside(y ?? r.top + r.height/3,r.top,r.height);
+  // The composer and key panel make xterm read-only, which also discards its
+  // wheel reports. Reading history must work in every input mode.
+  const locked = term.options.disableStdin;
+  term.options.disableStdin = false;
   term.scrolling = true;
   try {
     for (let i = Math.abs(rows); i > 0; i--)
@@ -245,6 +249,7 @@ function wheelRows(el,term,rows,x,y) {
         clientX:x,clientY:y,bubbles:true,cancelable:true}));
   } finally {
     term.scrolling = false;
+    term.options.disableStdin = locked;
   }
 }
 function bindTerminalScroll(el,term) {
@@ -365,7 +370,7 @@ function bindTerminalSelect(el,term) {
       anchor = word(cellAt(h.x,h.y));
       term.select(anchor.start,anchor.row,anchor.end-anchor.start+1);
       haptic();
-    },450);
+    },500);
   },{passive:true,capture:true});
   el.addEventListener("touchmove",e => {
     const t = e.touches[0];
@@ -396,7 +401,9 @@ function bindTerminalSelect(el,term) {
   el.addEventListener("click",e => {
     if (performance.now()-ended < 700 && !menu?.contains(e.target)) e.stopImmediatePropagation();
   },true);
-  el.addEventListener("contextmenu",e => e.preventDefault(),true);
+  // xterm moves and focuses its textarea on contextmenu, which opens the
+  // keyboard; Android fires it for every long press.
+  el.addEventListener("contextmenu",e => { e.preventDefault(); e.stopPropagation(); },true);
   term.onScroll(closeMenu);
 }
 function bindTerminalTaps(el,term,p) {
@@ -493,6 +500,14 @@ document.addEventListener("pointerdown",e=>{
   swallowed = null;
   const button=e.target.closest("button"), entry=paneButtons.get(button);
   const g={x:e.clientX,y:e.clientY,pointer:e.pointerId,started:performance.now(),entry,button};
+  if (swipe && e.target.closest(".swipeTray")) {
+    if (button) {
+      g.kind = "tray";
+      gesture = g;
+      button.classList.add("tracking");
+    }
+    return;
+  }
   if (swipe && !e.target.closest(".swipeTray")) {
     const tappedOpenRow = swipe.wrap.contains(e.target);
     closeSwipe();
@@ -519,6 +534,13 @@ document.addEventListener("pointermove", e=>{
   const g=gesture;
   if (!g || e.pointerId!==g.pointer || g.held) return;
   const dx=e.clientX-g.x,dy=e.clientY-g.y;
+  if (g.kind==="tray") {
+    if (Math.hypot(dx,dy)>=24) {
+      g.button?.classList.remove("tracking");
+      cancelGesture();
+    }
+    return;
+  }
   if (!g.dragging) {
     if (Math.hypot(dx,dy)<9) return;
     clearTimeout(g.timer);
@@ -548,7 +570,27 @@ document.addEventListener("pointerup", e=>{
   clearTimeout(g.timer);
   gesture=null;
   g.button?.classList.remove("tracking");
+  if (g.kind==="tray") {
+    const active = swipe;
+    const dx = e.clientX - g.x, dy = e.clientY - g.y;
+    const hit = active && active.tray.contains(g.button) &&
+      (Math.hypot(dx, dy) < 24 || g.button.contains(document.elementFromPoint(e.clientX, e.clientY)));
+    if (hit) {
+      // Android WebView can drop synthetic click right after a horizontal swipe;
+      // also swallow any trailing synthetic click so it cannot dismiss the sheet.
+      blockClick({ dragging: true });
+      swipeAction(active);
+    }
+    return;
+  }
   if (g.held) return blockClick(g);
+  if (g.kind==="tray") {
+    if (Math.hypot(dx,dy)>=24) {
+      g.button?.classList.remove("tracking");
+      cancelGesture();
+    }
+    return;
+  }
   if (!g.dragging) {
     if (g.button && !g.button.contains(document.elementFromPoint(e.clientX,e.clientY))) blockClick(g);
     return;

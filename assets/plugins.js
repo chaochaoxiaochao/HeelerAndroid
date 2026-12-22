@@ -371,8 +371,18 @@ async function syncPluginFields(h, onDone) {
     const { rows, rowGap, skipped, overrides } = await readPluginFields(h);
     if (!panel.isConnected) return;
     check();
-    const local = current.defaults ? ["host", "diff"] : current.local;
-    const next = { v: 1, local, rows, rowGap, hidden: [] };
+    const importedTokens = new Set([...(rows[0] || []), ...(rows[1] || [])].map(x => x.token));
+    const row3 = current.legacy
+      ? [...(current.rows[1] || []), ...(current.rows[2] || [])].filter(x => !importedTokens.has(x.token))
+      : (current.rows[2] || []);
+    const next = {
+      v: 2,
+      rows: [sanitizeSlot(rows[0], false), sanitizeSlot(rows[1], false), sanitizeSlot(row3, false)],
+      trailing: current.trailing.map(r => sanitizeSlot(r, true)),
+      rowGap: Math.max(0, Math.min(3, Number(rowGap) || 0)),
+    };
+    const same = JSON.stringify({ rows: current.rows, trailing: current.trailing, rowGap: current.rowGap }) ===
+      JSON.stringify({ rows: next.rows, trailing: next.trailing, rowGap: next.rowGap });
     const describe = (title, layout) =>
       '<div class="cell"><span class="grow">' + title +
       '<small class="sidebarDescription">' + esc(describeAgentRows(layout)) + "</small></span></div>";
@@ -382,11 +392,11 @@ async function syncPluginFields(h, onDone) {
       "<h3>" + esc(h.name) + "</h3>" +
         card(describe("当前字段", current) + describe("同步后", next)) +
         (sample ? '<div class="sidebarSample card">' + mark(sample) + sidebarText(sample, next) + "</div>" : "") +
-        "<p>导入默认布局的前两行、弱化效果和条目间距。保留右侧和本机设置的补充字段。状态由图标外圈表示。</p>" +
+        "<p>导入默认布局的前两行、弱化效果和条目间距。保留第 3 行和每行右侧字段。状态由图标外圈表示。</p>" +
         '<p class="muted">不应用插件配色、粗体、排序' +
         (overrides ? "、各 Agent 的独立布局" : "") +
         (skipped.length ? "、" + esc(skipped.join("、")) : "") + "。</p>" +
-        (JSON.stringify(current) === JSON.stringify(next)
+        (same
           ? "<p>字段已一致。</p>"
           : btn(
               "应用到此主机",

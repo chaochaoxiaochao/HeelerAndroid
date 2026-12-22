@@ -218,7 +218,7 @@ const fs = require("node:fs"),
       await click("从 Heeler 插件导入");
       await click("应用到此主机");
       await p.getByText("已同步列表字段", { exact: true }).waitFor();
-      assert.equal(await p.getByRole("switch", { name: "Agent 名称" }).getAttribute("aria-checked"), "true");
+      assert.equal(await p.getByRole("button", { name: "第 1 行左侧：Agent 名称" }).count(), 1);
       assert.deepEqual(await p.evaluate(() => agentFields(hosts[0])), [
         "diff", "group", "cwd", "kind", "backend", "$custom", "tab",
       ]);
@@ -258,7 +258,8 @@ const fs = require("node:fs"),
       await click("从 Heeler 插件导入");
       await p.getByText("字段已一致。").waitFor();
       await click("取消");
-      await p.getByRole("switch", { name: "$custom" }).click();
+      await click("第 2 行左侧：$custom");
+      await click("移除", "#overlay");
       await p.evaluate(() => go(0));
       assert.equal(await row.locator(".agentDetail small").first().innerText(), "Build");
       await p.evaluate(() => editAgentFields(hosts[0]));

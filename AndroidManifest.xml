@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="18" android:versionName="0.2.16">
  <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
  <uses-permission android:name="android.permission.CAMERA"/>
  <uses-feature android:name="android.hardware.camera" android:required="false"/>
  <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
@@ -7,7 +8,7 @@
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
  <application android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/transfer_rules" android:usesCleartextTraffic="false" android:label="Heeler" android:icon="@drawable/heeler" android:theme="@android:style/Theme.Material.NoActionBar">
-  <activity android:name=".Main" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|uiMode|fontScale" android:windowSoftInputMode="adjustResize">
+  <activity android:name=".Main" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode|fontScale|colorMode" android:windowSoftInputMode="adjustResize">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity>
   <service android:name=".PushService" android:exported="false" android:foregroundServiceType="specialUse">

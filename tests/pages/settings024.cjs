@@ -47,12 +47,18 @@ fs.mkdirSync(output, { recursive: true });
     await click("Agent 列表字段");
     await snap("02-hosts");
     await click("Studio Mac");
-    await click("主机");
-    await click("标签页");
-    await click("工作目录");
+    await click("第 1 行右侧：主机");
+    await click("移除", "#overlay");
+    await click("第 1 行左侧：标签页");
+    await click("移除", "#overlay");
+    await click("添加到第 3 行左侧");
+    await click("工作目录 directory", "#overlay");
     await snap("03-fields");
     assert.deepEqual(await p.evaluate(() => agentFields(hosts[0])), ["diff", "group", "cwd", "kind"]);
-    assert.deepEqual(await p.evaluate(() => agentFields(hosts[1])), ["host", "diff", "group", "cwd"]);
+    assert.deepEqual(
+      await p.evaluate(() => agentFields(hosts[1])),
+      ["host", "diff", "group", "cwd", "terminal_title_stripped"],
+    );
     await click("返回");
     await p.evaluate(() => back());
     await click("外观");
@@ -132,7 +138,8 @@ fs.mkdirSync(output, { recursive: true });
       editAgentFields(h);
     });
     assert.ok(await p.evaluate(() => agentFields(hosts[0]).includes("kind")));
-    await click("Agent 名称");
+    await click("第 2 行左侧：Agent 名称");
+    await click("移除", "#overlay");
     await click("Agent", "nav");
     await p.locator("#rows .row").first().waitFor();
     assert.ok(!(await p.locator("#rows .row").allInnerTexts()).some(text => text.includes("π")));

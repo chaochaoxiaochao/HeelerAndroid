@@ -52,6 +52,7 @@ function installBridge() {
         return ok(result);
       }
       if (op === "rpc" && method === "agent.read") return ok({read:{text:"output "+id}});
+      if (op === "rpc" && method === "agent.focus") return ok(true);
       if (op === "exec" && cmd.includes("list-panes")) {
         const tmux = ["%3","session","Same","codex","/fixture","state="+f.tmuxState+":app=codex",
           "$1","42","0","41","@2","100","0","","hint","$A"].join("\t")+"\n42 "+f.foreground+"\n";

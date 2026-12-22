@@ -264,11 +264,12 @@ function mark(p) {
   const glyph = markNames.has(kind)
     ? '<i style="--img:url(' + kind + ".svg);--brand:" + brand + '"></i>'
     : icon("bot");
+  const active = p.status === "working" || p.status === "running";
   return (
-    '<span class="ring" style="--color:' +
+    '<span class="ring ' + (active ? "spin" : "") + '" style="--color:' +
     color(p) +
     ";--progress:" +
-    (p.status === "done" ? "82%" : "100%") +
+    (active ? "72%" : "100%") +
     '"><span class="mark">' +
     glyph +
     "</span></span>"
@@ -510,52 +511,78 @@ function render() {
 // as text until the last step, including terminal titles and plugin tokens.
 function sidebarLines(p, layout) {
   const values = p.sidebar || { workspace: p.group, agent: p.name, terminal_title_stripped: p.name };
-  function value(token) {
+  function resolve(token) {
+    if (token === "changes") {
+      const html = diff(p);
+      return html ? { token, html, text: "" } : null;
+    }
+    if (token === "status_badge") {
+      const text = agentStatusTitle(p.status);
+      return text ? { token, text, badge: true } : null;
+    }
+    if (token === "host") return p.host?.name ? { token, text: p.host.name } : null;
+    let text;
     if (token.startsWith("$") || token.startsWith("label:")) {
       const key = token.slice(token.startsWith("$") ? 1 : 6);
-      if (Object.prototype.hasOwnProperty.call(values.tokens || {}, key)) return values.tokens[key];
-      return;
+      if (Object.prototype.hasOwnProperty.call(values.tokens || {}, key)) text = values.tokens[key];
+    } else {
+      switch (token) {
+        case "status":
+        case "state_text": text = agentStatusTitle(p.status); break;
+        case "backend": text = p.backend === "herdr" ? "tui" : p.backend; break;
+        case "directory": text = p.cwd?.split("/").filter(Boolean).pop(); break;
+        case "path": text = p.cwd; break;
+        case "kind": text = p.kind === "pi" ? "π" : p.kind; break;
+        default: text = values[token];
+      }
     }
-    switch (token) {
-      case "status": return agentStatusTitle(p.status);
-      case "backend": return p.backend === "herdr" ? "tui" : p.backend;
-      case "directory": return p.cwd?.split("/").filter(Boolean).pop();
-      case "path": return p.cwd;
-      case "kind": return p.kind === "pi" ? "π" : p.kind;
-      default: return values[token];
-    }
+    return typeof text === "string" && text.trim() ? { token, text } : null;
   }
-  const localTokens = { group: "workspace", cwd: "directory" };
-  const extra = supplementalFields(layout).map(key => ({ token: localTokens[key] || key }));
-  const lines = [...layout.rows, extra].map(row => {
-    const items = row.filter(item => !layout.hidden.includes(sidebarField(item.token)))
-      .map(item => ({ ...item, text: value(item.token) }))
-      .filter(item => typeof item.text === "string" && item.text.trim());
+  const project = (row) => {
+    const items = (row || [])
+      .map(item => {
+        const hit = resolve(item.token);
+        return hit ? { ...item, ...hit } : null;
+      })
+      .filter(Boolean);
     const marked = markNames.has(p.kind) && items.some(item => item.token !== "agent");
     return items.filter(item => !(marked && item.token === "agent" &&
       item.text.trim().toLowerCase() === p.kind));
-  });
-  if (!lines.some(row => row.length)) lines[0].push({ text: values.agent || p.name || "Agent" });
-  return lines;
+  };
+  const leading = [0, 1, 2].map(i => project(layout.rows?.[i]));
+  const trailing = [0, 1, 2].map(i => project(layout.trailing?.[i]));
+  if (!leading.some(r => r.length)) leading[0].push({ token: "agent", text: values.agent || p.name || "Agent" });
+  return { leading, trailing };
 }
 function sidebarText(p, layout, concise = false, grouped = false, lines = sidebarLines(p, layout)) {
-  const title = lines.findIndex(row => row.length);
-  const text = row => row.map(item => item.dim
-    ? '<span class="sidebarDim">' + esc(item.text) + "</span>"
-    : esc(item.text)).join(" · ");
-  const host = !grouped && layout.local.includes("host") ? esc(p.host.name) : "";
-  const delta = layout.local.includes("diff") ? diff(p) : "";
-  // If a configured second row has no values its totals move to the title.
-  const inline = concise || title > 0 || (layout.rows[1].length && !lines[1].length);
-  const meta = [host, inline && delta].filter(Boolean).join("　");
+  const { leading, trailing } = lines;
+  const title = Math.max(0, leading.findIndex(r => r.length));
+  const renderItem = item => {
+    if (item.html) return item.html;
+    if (item.badge) return '<span class="statusBadge" style="--st:' + color(p) + '">' + esc(item.text) + "</span>";
+    return item.dim ? '<span class="sidebarDim">' + esc(item.text) + "</span>" : esc(item.text);
+  };
+  const joinLead = row => row.map(renderItem).join(" · ");
+  const filterTrail = row => row.filter(item => !(grouped && item.token === "host"));
+  const joinTrail = row => row.map(renderItem).join("　");
+  let headTrail = filterTrail(trailing[title]);
+  if (concise) {
+    const extraChanges = [0, 1, 2].filter(i => i !== title)
+      .flatMap(i => trailing[i].filter(item => item.token === "changes"));
+    if (extraChanges.length && !headTrail.some(item => item.token === "changes"))
+      headTrail = [...headTrail, extraChanges[0]];
+  }
+  const meta = joinTrail(headTrail);
   let result = '<span class="grow clip agentText"><span class="agentHead"><b class="clip">' +
-    text(lines[title]) + '</b>' + pinMark(p) + (meta ? '<span class="sub clip">' + meta + '</span>' : '') + '</span>';
-  if (!concise) lines.forEach((row, i) => {
-    const totals = i === 1 && !inline && delta;
-    if (i <= title || (!row.length && !totals)) return;
-    result += '<span class="agentDetail"><small class="clip">' + text(row) + '</small>' +
-      (totals ? '<span class="sub">' + totals + '</span>' : '') + '</span>';
-  });
+    joinLead(leading[title]) + '</b>' + pinMark(p) + (meta ? '<span class="sub clip">' + meta + '</span>' : '') + '</span>';
+  if (!concise) {
+    for (let i = title + 1; i < 3; i++) {
+      const lead = leading[i], trail = filterTrail(trailing[i]);
+      if (!lead.length && !trail.length) continue;
+      result += '<span class="agentDetail"><small class="clip">' + joinLead(lead) + '</small>' +
+        (trail.length ? '<span class="sub">' + joinTrail(trail) + '</span>' : '') + '</span>';
+    }
+  }
   return result + '</span>';
 }
 function agents() {
@@ -563,14 +590,13 @@ function agents() {
   const config = new Map(), lines = new Map();
   let rows = chosen().filter(p => {
     if (!p.agent || (statusFilter.size && !statusFilter.has(normalStatus(p.status)))) return false;
-    if (!config.has(p.host)) {
-      const layout = agentLayout(p.host);
-      config.set(p.host, layout.rows ? layout : new Set(layout.local));
-    }
+    if (!config.has(p.host)) config.set(p.host, agentLayout(p.host));
     const layout = config.get(p.host);
-    if (layout.rows) lines.set(p, sidebarLines(p, layout));
+    const projected = sidebarLines(p, layout);
+    lines.set(p, projected);
     return !query || [p.name, p.group, p.cwd, p.host.name, p.kind,
-      ...(lines.get(p)?.flat().map(item => item.text) || [])]
+      ...projected.leading.flat().map(item => item.text),
+      ...projected.trailing.flat().map(item => item.text)]
       .join(" ").toLowerCase().includes(query.toLowerCase());
   });
   rows.sort(
@@ -599,24 +625,9 @@ function agents() {
       const host=p.host;
       const fields=config.get(host);
       visible.push(p);
-      if (fields.rows) {
-        const gap = Math.min(fields.rowGap, 3);
-        html += listButton(p, btn(mark(p) + sidebarText(p, fields, compact, grouped, lines.get(p)) + arrow,
-          () => openPane(p), "row sidebarGap" + gap));
-        continue;
-      }
-      const dir=p.cwd?.split("/").filter(Boolean).pop();
-      const work=[...new Set([fields.has("group") && p.group,fields.has("cwd") && dir].filter(Boolean))].join(" · ");
-      const kind = p.kind==="pi" ? "π" : p.kind;
-      const desc=[fields.has("kind") && kind,work,
-        fields.has("backend") && p.backend,fields.has("status") && agentStatusTitle(p.status)].filter(Boolean).join(" - ");
-      const delta=fields.has("diff")?diff(p):"";
-      const meta=(fields.has("host")?esc(host.name):"")+(compact && delta?"　"+delta:"");
-      html+=listButton(p,btn(mark(p)+'<span class="grow clip agentText"><span class="agentHead"><b class="clip">'+
-        pinMark(p)+esc(p.name)+'</b>'+(meta?'<span class="sub clip">'+meta+'</span>':'')+
-        '</span>'+(compact || (!desc && !delta) ? "" : '<span class="agentDetail"><small class="clip">'+esc(desc)+'</small>'+
-        (delta?'<span class="sub">'+delta+'</span>':"")+'</span>')+'</span>'+arrow,
-        ()=>openPane(p),"row"));
+      const gap = Math.min(fields.rowGap || 0, 3);
+      html += listButton(p, btn(mark(p) + sidebarText(p, fields, compact, grouped, lines.get(p)) + arrow,
+        () => openPane(p), "row sidebarGap" + gap));
     }
   }
   // A Host still connecting or failing is not a known-empty inventory.
@@ -806,10 +817,35 @@ function scheduleReconnect(h) {
     else reconnect(h);
   }, Math.min(30000, base * (1 + (Math.random() * 2 - 1) * 0.25)));
 }
+let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden || demo) return;
-  for (const h of hosts) if (h.retryTimer && !h.connecting) reconnect(h);
+  if (demo) return;
+  if (document.hidden) return void (hiddenAt = Date.now());
+  const away = hiddenAt ? Date.now() - hiddenAt : 0;
+  hiddenAt = 0;
+  for (const h of hosts) {
+    if (h.connecting) continue;
+    if (h.retryTimer) reconnect(h);
+    // The network may have dropped the socket while the app was frozen. Ask
+    // now instead of leaving a dead screen until keepalive notices.
+    else if (h.online && !h.demo && away > 10000) probeHost(h);
+  }
 });
+function probeHost(h) {
+  call("connected", { id: h.id, probe: true }).then((up) => {
+    if (up === false && h.online && !h.connecting) reconnect(h);
+  }, () => {});
+}
+// iOS networkPathDidChange: after a Wi-Fi, cellular or VPN switch, ask every
+// connection at once whether it survived, and skip any remaining backoff.
+window.networkChanged = () => {
+  if (demo || document.hidden) return;
+  for (const h of hosts) {
+    if (h.connecting || h.demo) continue;
+    if (h.retryTimer) { h.retryAttempt = 0; reconnect(h); }
+    else if (h.online) probeHost(h);
+  }
+};
 // ConsoleHostStatusPresentation and ConsoleHostIssueCornerBadge in iOS.
 const hostConditions = {
   paused: ["已暂停", "台已暂停", "paused"],
@@ -1247,6 +1283,18 @@ async function refreshLaunchTargets(h, active) {
   await inventory(h);
   return active() && h.online;
 }
+// One snapshot is enough to find a new Herdr shell; a full inventory also
+// walks tmux, Core and Git. Let an older poll finish so it cannot drop the row.
+async function listCreated(h, created, backend, active) {
+  if (backend !== "herdr") return false;
+  for (let wait = 0; h.busy && active() && wait < 40; wait++)
+    await new Promise(resolve => setTimeout(resolve, 50));
+  if (!active() || !h.online || h.busy) return false;
+  const p = await freshPane(h, backend, created.id).catch(() => null);
+  if (!p || !active() || !h.online) return false;
+  h.items = [...h.items.filter(x => x.key !== p.key), p];
+  return true;
+}
 function createdPane(h, created, backend, cwd, kind) {
   const candidates = h.items.filter(p => p.host === h && p.backend === backend && p.id === created.id);
   if (candidates.length !== 1) return;
@@ -1344,7 +1392,8 @@ function newPane(agent, base) {
             const active = () => source.isConnected && h === targetHost && hosts.includes(h) &&
               historyIdentity(h) === identity;
             const created = await createPane(h, backend, cwd, kind, name, hasBase ? base.workspace : undefined, true);
-            let fresh = await refreshLaunchTargets(targetHost, active);
+            let fresh = await listCreated(targetHost, created, backend, active) ||
+              await refreshLaunchTargets(targetHost, active);
             // The backend can list a new pane a moment after creating it.
             if (fresh && !createdPane(h, created, backend, cwd, kind)) {
               await new Promise(resolve => setTimeout(resolve, 800));
@@ -1354,6 +1403,7 @@ function newPane(agent, base) {
             dismiss();
             refresh();
             const p = fresh && createdPane(h, created, backend, cwd, kind);
+            if (p && !kind && backend === "herdr") p.fresh = true;
             if (p && (!hasBase || (backend === "core" ? p.core.id === base.core?.id : sameCreationGroup(base,p))))
               openPane(p);
             else toast("已请求创建，无法确认新窗格，请在列表核对");

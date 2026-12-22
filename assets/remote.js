@@ -263,8 +263,16 @@ async function inventory(h) {
         let snapshot = (await rpc(h, "session.snapshot")).snapshot;
         items = fromSnapshot(h, snapshot);
         detected.push("Herdr TUI");
+        h.herdrMisses = 0;
       } catch (e) {
         h.warning = "Herdr · " + e.message;
+        // One slow reply must not empty the list under an open terminal.
+        const known = (h.items || []).filter((p) => p.backend === "herdr");
+        h.herdrMisses = (h.herdrMisses || 0) + 1;
+        if (known.length && h.herdrMisses < 3) {
+          items = known;
+          detected.push("Herdr TUI");
+        }
       }
     }
     if (tmux.startsWith("tmux\n")) {
@@ -307,6 +315,7 @@ async function inventory(h) {
           }).catch(showError);
       }
     }
+    if (typeof closingPanes === "object") items = items.filter((p) => !closingPanes.has(targetID(p)));
     h.items = items;
     if (Date.now() - (h.lastGit || 0) > 30000) {
       h.lastGit = Date.now();
@@ -323,6 +332,12 @@ async function inventory(h) {
       }
     }
   } catch (e) {
+    // A slow command is not a lost connection. SSH keepalive decides that;
+    // until then keep the last list and try again on the next poll.
+    if (h.online && (await call("connected", { id: h.id }).catch(() => false)) === true) {
+      h.warning = e.message;
+      return;
+    }
     h.online = false;
     h.wasOnline = true;
     if (typeof invalidateUsage === "function") invalidateUsage(h);

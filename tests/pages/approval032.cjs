@@ -326,7 +326,7 @@ if (require.main===module) withFixturePage(async page=>{
       await page.evaluate(()=>fixture.allowOpen=true);
       await fallback.tap();
       await page.locator("#screen .xterm").waitFor();
-      assert.ok(await page.evaluate(()=>fixture.events.includes("open")));
+      await page.waitForFunction(()=>fixture.events.includes("open"));
       assert.deepEqual(await writes(),[]);
     },"Waiting for input\nSelect in terminal");
     assert.deepEqual(failures,[]);

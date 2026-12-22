@@ -65,6 +65,49 @@ main.sPage { padding:0 16px 126px; }
 .sStep::after { content:""; width:1px; background:#5c5c60; position:absolute; top:4px; bottom:4px; left:50%; }
 .sStep button { flex:1; height:44px; font-size:24px; font-weight:400; margin-top:-6px; }
 .sStep .sLimit { opacity:.35; pointer-events:none; }
+.sFieldsCard { background:var(--card); border-radius:22px; overflow:hidden; }
+.sFieldPreview { padding:12px 16px 14px; background:#ffffff07; border-bottom:1px solid #38383b; }
+.sLight .sFieldPreview { background:#fafafc; border-bottom-color:var(--line); }
+.sFieldPreviewTitle {
+  font-size:11px; font-weight:600; letter-spacing:.5px; color:var(--muted);
+  text-transform:uppercase; margin:0 0 8px;
+}
+.sFieldPreview .sidebarSample {
+  padding:0; border-radius:0; background:transparent; gap:12px;
+}
+.sFieldPreview .sidebarSample .agentHead { gap:8px; }
+.sFieldPreview .sidebarSample .agentHead b { flex:1; min-width:0; font-size:16px; }
+.sFieldPreview .sidebarSample .sub { color:var(--muted); margin-left:auto; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.sFieldPreview .sidebarSample small { color:var(--muted); }
+.sSlotRow { padding:11px 16px; position:relative; }
+.sSlotRow + .sSlotRow::before, .sSlotRow + .sRow::before {
+  content:""; position:absolute; top:0; left:16px; right:16px; height:1px; background:#38383b;
+}
+.sLight .sSlotRow + .sSlotRow::before, .sLight .sSlotRow + .sRow::before { background:var(--line); }
+.sSlotTitle { font-size:15px; font-weight:500; color:var(--ink); margin:0 0 8px; }
+.sSlotSides { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:8px 12px; }
+.sChipGroup { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
+.sChipGroup.trailing { margin-left:auto; justify-content:flex-end; }
+.sChip {
+  display:inline-flex; align-items:center; gap:4px; min-height:28px; padding:3px 9px;
+  border-radius:8px; font-size:13px; font-weight:500; line-height:18px;
+  color:var(--ink); background:#ffffff14; border:1px solid #ffffff20;
+}
+.sChip.dim { color:var(--muted); background:#ffffff0a; }
+.sLight .sChip { background:#0000000a; border-color:#0000001a; }
+.sLight .sChip.dim { color:var(--muted); background:#00000005; }
+.sChipAdd {
+  display:inline-flex; align-items:center; gap:3px; min-height:28px; padding:3px 9px;
+  border-radius:8px; font-size:12.5px; font-weight:500; line-height:18px;
+  color:var(--blue); background:transparent; border:1px dashed #ffffff33;
+}
+.sLight .sChipAdd { border-color:#0000002b; }
+.sChipAdd svg { width:13px; height:13px; stroke-width:2.3; }
+.sSlotFoot { padding:10px 16px 14px; font-size:12.5px; line-height:17px; color:var(--muted); border-top:1px solid #38383b; }
+.sLight .sSlotFoot { border-top-color:var(--line); }
+.sCustomField { display:flex; gap:8px; align-items:center; margin-top:8px; }
+.sCustomField input { flex:1; min-width:0; font-family:monospace; }
+.sCustomField button { flex:none; width:auto; padding:0 14px; height:42px; }
 .sRow:focus-visible, .sStep button:focus-visible { outline:2px solid var(--blue); outline-offset:-3px; }
 :root.sLight {
   color-scheme:light; --bg:#f2f2f7; --ink:#101012; --card:#fff;

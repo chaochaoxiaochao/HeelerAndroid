@@ -267,6 +267,24 @@ final class Remote {
     return request(ch, null);
   }
 
+  /** Asks the server for a reply and drops the session when none comes in 5 s. */
+  boolean probe() {
+    if (!session.isConnected()) return false;
+    long start = System.nanoTime();
+    ChannelExec ch = null;
+    try {
+      ch = (ChannelExec) session.openChannel("exec");
+      ch.setCommand("true");
+      ch.connect(5000);
+    } catch (Exception e) {
+      // A quick refusal, such as a session limit, still came from the server.
+      if (System.nanoTime() - start >= 4_500_000_000L) session.disconnect();
+    } finally {
+      if (ch != null) ch.disconnect();
+    }
+    return session.isConnected();
+  }
+
   void enroll(Device device) throws Exception {
     ChannelExec ch = (ChannelExec) session.openChannel("exec");
     ch.setCommand("true");
@@ -302,6 +320,15 @@ final class Remote {
   }
 
   String upload(InputStream in, String name) throws Exception {
+    return upload(in, name, bytes -> {}, () -> false);
+  }
+
+  interface Progress {
+    void sent(long bytes) throws Exception;
+  }
+
+  String upload(InputStream in, String name, Progress progress, java.util.function.BooleanSupplier cancelled)
+    throws Exception {
     ChannelSftp s = (ChannelSftp) session.openChannel("sftp");
     try {
       s.connect(10000);
@@ -315,11 +342,13 @@ final class Remote {
       String file = dir + "/" + UUID.randomUUID() + "-" + name.replaceAll("[^a-zA-Z0-9._-]", "_");
       try (OutputStream out = s.put(file)) {
         byte[] buf = new byte[32768];
-        int total = 0,
-          n;
+        long total = 0;
+        int n;
         while ((n = in.read(buf)) != -1) {
+          if (cancelled.getAsBoolean()) throw new InterruptedIOException("Cancelled");
           if ((total += n) > 64 * 1024 * 1024) throw new IOException("64 MiB maximum");
           out.write(buf, 0, n);
+          progress.sent(total);
         }
       } catch (Exception e) {
         s.rm(file);

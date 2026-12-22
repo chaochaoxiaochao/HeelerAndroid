@@ -94,6 +94,8 @@ function fixture() {
       await p.selectOption("#kind","codex");await p.fill("#title","New");await tap("创建");
     };
     const idle=()=>p.waitForFunction(()=>!overlay.childElementCount);
+    // The terminal attaches after its font loads. Give a wrong attach the same time to show.
+    const attached=expected=>expected?p.waitForFunction(()=>stub.ops.includes("open")):p.waitForTimeout(350);
     const reset=async()=>{
       if(await p.evaluate(()=>!!current))await tap("返回");
       await p.evaluate(fixture);
@@ -135,6 +137,7 @@ function fixture() {
         await p.waitForFunction(()=>/无法确认|目标已改变/.test(document.querySelector("#resumeAction")?.innerText));
         await tap("关闭");
       } else await idle();
+      await attached(variant==="result");
       const events=await ops();
       assert.ok(events.indexOf("inventory")>=0 && events.indexOf("inventory")<events.indexOf("launch"));
       assert.equal(events.filter(x=>x==="launch").length,1);
@@ -143,7 +146,7 @@ function fixture() {
       console.log("PASS resume",variant);
     }
     for(const variant of ["shell","otherServer","wrongPath","wrongProgram","result"]){
-      await reset();await p.evaluate(v=>stub.after=stub[v],variant);await create();await idle();
+      await reset();await p.evaluate(v=>stub.after=stub[v],variant);await create();await idle();await attached(variant==="result");
       assert.equal((await ops()).includes("open"),variant==="result",variant);
       console.log("PASS new Agent",variant);
     }
@@ -206,6 +209,7 @@ function fixture() {
         await tap("关闭");
       }
       assert.equal((await ops()).filter(x=>x==="launch").length,1);
+      await attached(variant==="close");
       assert.equal((await ops()).filter(x=>x==="open").length,variant==="close"?1:0);
       console.log("PASS conflict refresh cannot reopen a dismissed sheet or re-enable launch",variant);
     }
