@@ -9,6 +9,7 @@
 通过 SSH 直连你电脑上的 [Herdr TUI](https://herdr.dev/tui/)、[Herdr Core / 桌面端](https://herdr.dev/core/)、tmux 或普通 Shell，随时在手机上查看 Claude Code、Codex、Pi 等 Agent 进度、实时操作终端、查看 Git 差异与 Token 用量。
 
 [![iOS 原版: ZingerLittleBee/Heeler](https://img.shields.io/badge/iOS%20原版-ZingerLittleBee%2FHeeler-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/ZingerLittleBee/Heeler)
+[![Latest Release](https://img.shields.io/github/v/release/chaochaoxiaochao/HeelerAndroid?style=flat-square&label=Release)](https://github.com/chaochaoxiaochao/HeelerAndroid/releases/latest)
 [![Android](https://img.shields.io/badge/Android-9%2B%20(API%2028--35)-3DDC84?style=flat-square&logo=android&logoColor=white)](#下载与构建)
 [![Android CI](https://img.shields.io/github/actions/workflow/status/chaochaoxiaochao/HeelerAndroid/android.yml?branch=main&label=Android%20CI&style=flat-square)](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/workflows/android.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-6F42C1?style=flat-square)](LICENSE)
@@ -115,7 +116,11 @@ herdr plugin action invoke heeler.pair
 
 ## 下载与构建
 
-### 从 GitHub Actions 下载测试包
+### 从 GitHub Releases 下载安装包（推荐）
+
+前往 **[Releases 页面](https://github.com/chaochaoxiaochao/HeelerAndroid/releases)** 下载最新版本的签名 `.apk` 安装包（附 `SHA256SUMS` 校验与版本变更说明）。
+
+### 从 GitHub Actions 下载开发构建
 
 打开仓库的 **[Actions → Android CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/workflows/android.yml)**，进入任意成功的运行记录，在 Artifacts 中下载 `.apk`（保留 14 天）和 `Heeler-test-reports`（含各视口页面截图与 `SHA256SUMS`）。
 
@@ -147,20 +152,6 @@ CHROMIUM=/usr/bin/google-chrome bash ci/test.sh
 ```
 
 完整的 Android 15 本地模拟器搭建、隔离 SSH + 真实 Herdr 联调和验收清单见 [tests/device/local-emulator.md](tests/device/local-emulator.md)；CI 完整构建与打包步骤见 [.github/workflows/android.yml](.github/workflows/android.yml)。
-
-<details>
-<summary>历史版本变更记录（0.2.9 – 0.2.16）</summary>
-
-- **0.2.16**：主机断线自动退避重连与前台探测；右下角主机状态提示；终端触控滑动与惯性滚动、右侧消息跳转浮窗、长按划词复制；iOS 对齐的 3 行列表字段编辑器；拍照/系统相册/SFTP 附件条与高清预览；Pi 对话记录与目录信任卡片；Herdr `agent.focus` 清除已完成标记；按返回键退到后台保留 SSH；插件固定至 `0.13.0`；支持 SSH 键盘交互式二次验证、工作区置顶、Herdr 标签重命名和历史书签。
-- **0.2.15**：通知点击核对目标后直达对话；Herdr 会话保留最近 128 条事件并报告漏发条数；自动安全升级旧通知钩子。
-- **0.2.14**：多设备并发恢复 tmux 会话去重；浅色恢复页对比度修复；Android 15 分组原生设备 CI。
-- **0.2.13**：新增 Herdr TUI 后台 SSH 推送服务（常驻通知、不依赖 Google 服务）；新增 OMP、OpenCode、Devin、Droid 审批快捷卡片。
-- **0.2.12**：Claude Code、Codex、Grok、Antigravity CLI 结构化审批核对；反色二维码扫码优化。
-- **0.2.11**：多主机用量汇总与限额标记；从主机插件预览并导入 Agent 列表字段；对话中显示工具摘要与补丁统计。
-- **0.2.10**：默认跟随系统浅/深外观（Default / Vesper）与 JetBrains Mono 8 pt；按 iPhone 17 校准布局；自动折叠已结束轮次；修复中文选词后立即切键盘丢字。
-- **0.2.9**：工作态空草稿显示「停止」按钮与防误触间隔；中文直输快速提交补丁（`xterm-ime-patch.cjs`）；tmux 前台进程组核验与历史分页加载。
-
-</details>
 
 ## 致谢与 iOS 原版
 
