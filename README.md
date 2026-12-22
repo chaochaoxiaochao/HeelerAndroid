@@ -73,19 +73,26 @@
 
 | 后端 | 适用场景 | 要求 |
 | --- | --- | --- |
-| **[Herdr TUI](https://herdr.dev/tui/)** | 推荐。提供完整的 Agent 状态、会话快照、二维码配对、用量插件与后台推送 | 运行中的 `herdr` 会话、OpenSSH 本地 Unix Socket 转发、Node.js 20+（插件/推送） |
+| **[Herdr TUI](https://herdr.dev/tui/)** | 推荐。提供完整的 Agent 状态、会话快照、二维码配对、用量插件与后台推送 | 运行中的 `herdr`（0.7.5+）会话、OpenSSH 本地 Unix Socket 转发、Node.js 20+（插件/推送） |
 | **[Herdr Core](https://herdr.dev/core/)** | 使用 Herdr 桌面端或独立 Core 守护进程 | `herdr-core` 在 `PATH` 中，支持默认与具名会话 |
 | **tmux** | 已习惯用 tmux 管理终端与 Agent | 默认 tmux 服务器（已测 3.4 / 3.5a），通过 `tmux -C` 控制模式绑定目标窗格 |
 | **普通 SSH** | 临时打开远端 Shell 或浏览文件 | 仅需 OpenSSH（离开终端即关闭该通道，持久会话建议用 Herdr 或 tmux） |
 
-**扫码配对（Herdr TUI 推荐）**：在电脑上安装并调用官方 Heeler 插件生成配对码，在 App 中扫码、从相册导入或粘贴即可自动配置地址、指纹和设备公钥：
+**扫码配对（推荐）**：在电脑上安装官方 Heeler 插件并生成配对码，在 App 中扫码、从相册导入或粘贴即可自动配置地址、指纹和设备公钥：
 
 ```bash
-herdr plugin install ZingerLittleBee/Heeler --ref plugin --yes
+# Herdr TUI：安装已测试的官方插件 0.13.0，再生成配对码
+herdr plugin install ZingerLittleBee/Heeler --ref 49e6c76c5808ba403fff4ec13764d32ce5284c91 --yes
 herdr plugin action invoke heeler.pair
+
+# 未使用 Herdr TUI 时，也可用独立配对工具生成配对码
+npx -y heeler-pair@0.1.0
 ```
 
-> 应用内置插件管理默认固定为已验证版本 `0.13.0`（上游提交 `49e6c76`），不会自动覆盖主机上已安装的插件。
+> **为什么指定具体 commit 而不是 `--ref plugin`？**
+> - **与测试范围一致**：本仓库的用量统计、侧栏字段同步、二维码配对和插件管理测试均按 `0.13.0`（上游提交 `49e6c76`）验证；上游 `--ref plugin` 分支会随新版本滚动更新（当前已更新至 `0.16.0`），新版若调整数据格式可能带来未测试的兼容风险。
+> - **锁定主机端执行代码**：Herdr 插件会在你的电脑上运行 Node.js 代码，固定到精确 commit SHA 可确保安装内容确定不变，也与 App 内「电脑端设置 / 安装插件」执行的命令完全一致。
+> - **不会覆盖已有插件**：如果你已手动通过 `--ref plugin` 安装了新版插件，App 不会报错拦截也不会自动覆盖它；仅在 App 主动执行安装时才会校验该 commit。
 
 **手动添加**：在「主机 → ＋」填写地址、端口与用户名，可使用密码或点击「复制设备公钥」添加到主机 `~/.ssh/authorized_keys`，首次连接时核对主机的 SHA-256 指纹。
 
@@ -100,7 +107,7 @@ herdr plugin action invoke heeler.pair
 | --- | --- | --- |
 | 界面 | 深/浅双主题、悬浮底栏、搜索与多选筛选、3 行列表字段自定义、演示模式 | 非像素级复刻；不含完整平板多窗口与多语言本地化 |
 | 主机与连接 | SSH 密码/Ed25519 密钥/二次验证、指纹固定、v1–v3 配对码、单跳板机、自动重连 | Rex、原生 Windows、内置 Tailscale/ZeroTier 组网、SSH 证书导入 |
-| 终端 | Herdr TUI / Core / tmux / SSH、直输与起草双模式、全键盘、30 套配色、触控滚动与划词复制 | 使用 xterm.js 替代 libghostty；部分外接硬件键盘快捷键仍在完善 |
+| 终端 | Herdr TUI / Core / tmux / SSH、直输与内嵌输入框双模式、全键盘、30 套配色、触控滚动与划词复制 | 使用 xterm.js 替代 libghostty；部分外接硬件键盘快捷键仍在完善 |
 | 对话与审批 | Claude Code / Codex / Pi 聊天记录、工具摘要、多款 CLI 审批菜单、拍照/相册/SFTP 附件、Skills | 完整工具输出卡片、全部程序会话恢复、Agent 接力（Hand Off） |
 | 开发工具 | Git 差异/历史、工作树、文件浏览、localhost 静态预览、可选 GitHub 标签、多主机用量与桌面小组件 | 工作树删除、动态网页/端口自动发现、完整 GitHub 操作 |
 | 通知 | 前台轮询提醒、Herdr TUI 后台 SSH 事件订阅与断线补发（不依赖 Google 服务） | 强行停止后唤醒、tmux/Core 后台推送 |
@@ -122,7 +129,9 @@ herdr plugin action invoke heeler.pair
 
 ### 从 GitHub Actions 下载开发构建
 
-打开仓库的 **[Actions → Android CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/workflows/android.yml)**，进入任意成功的运行记录，在 Artifacts 中下载 `.apk`（保留 14 天）和 `Heeler-test-reports`（含各视口页面截图与 `SHA256SUMS`）。
+打开仓库的 **[Actions → Android CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/workflows/android.yml)**，进入任意成功的运行记录，在 Artifacts 中下载 `Heeler-*-debug.apk`（保留 14 天）和 `Heeler-test-reports`（保留 7 天，含各视口页面截图与 `SHA256SUMS`）。
+
+> **注意**：CI 产物使用临时调试签名，与 GitHub Releases 的固定证书正式包签名不同，两者不能直接覆盖安装（切换渠道需先卸载旧包）。
 
 ### 本地构建 APK
 
@@ -133,21 +142,24 @@ herdr plugin action invoke heeler.pair
 ./gradlew assembleDebug assembleDebugAndroidTest
 # 输出：build/outputs/apk/debug/HeelerAndroid-debug.apk
 
-# 正式签名包（未配置签名时输出未签名包）
+# 正式包
 ./gradlew assembleRelease
-# 输出：build/outputs/apk/release/HeelerAndroid-release.apk
+# 已配置签名时输出：build/outputs/apk/release/HeelerAndroid-release.apk
+# 未配置签名时输出：build/outputs/apk/release/HeelerAndroid-release-unsigned.apk（需签名后方可安装）
 ```
 
-> **固定本地签名（避免每次覆盖安装报签名冲突）**：可在 git 忽略的 `local.properties` 中配置 `heeler.keystore`、`heeler.keystorePass`、`heeler.keyAlias`、`heeler.keyPass`（或设置环境变量 `HEELER_KEYSTORE*`），使本地 `debug`、`androidTest` 和 `release` 共享同一签名证书。切勿提交密钥库或 `local.properties`。
+> **固定本地签名（避免每次覆盖安装报签名冲突）**：可在 git 忽略的 `local.properties` 中配置 `heeler.keystore`、`heeler.keystorePass`、`heeler.keyAlias`、`heeler.keyPass`（或设置对应环境变量 `HEELER_KEYSTORE`、`HEELER_KEYSTORE_PASS`、`HEELER_KEY_ALIAS`、`HEELER_KEY_PASS`），使本地 `debug`、`androidTest` 和 `release` 共享同一签名证书。切勿提交密钥库或 `local.properties`。
 
 ### 测试与本地模拟器验收
+
+完整回归脚本除页面 Playwright 测试外，还会运行 OpenSSH、Git 与 JVM 协议测试（环境要求：Node.js 20+、JDK 17 或 21、OpenSSH、Git 2.36+ 及 Chromium）：
 
 ```bash
 # 安装测试依赖
 npm ci --ignore-scripts
 bash ci/deps.sh
 
-# 运行页面与协议回归测试
+# 运行全量本地回归（指定本机 Chrome/Chromium；若已运行 npx playwright install chromium 可省略 CHROMIUM）
 CHROMIUM=/usr/bin/google-chrome bash ci/test.sh
 ```
 
