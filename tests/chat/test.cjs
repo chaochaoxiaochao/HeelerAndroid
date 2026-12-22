@@ -204,19 +204,25 @@ async function test() {
     assert.equal(await page.evaluate(() => window.mutations.length), 0);
     ok("Stale pane after agent exits refuses prompt and control key, draft retained");
     await named("关闭");
-    await page.evaluate(
-      () =>
-        (window.snap.agents = [{ ...window.snap.panes[0], agent_session: { kind: "id", value: "other" } }]),
-    );
+    await page.evaluate(() => {
+      const replaced = { ...window.snap.panes[0], terminal_id: "t2" };
+      window.snap.panes = [replaced];
+      window.snap.agents = [replaced];
+    });
     await named("发送");
     await page.waitForTimeout(80);
     assert.equal(await page.evaluate(() => window.mutations.length), 0);
-    await page.evaluate(() => (window.snap.agents = [window.snap.panes[0]]));
+    // In-pane /new changes agent_session on the same live terminal_id: must keep sending.
+    await page.evaluate(() => {
+      const sameTerm = { ...window.snap.panes[0], terminal_id: "t1", agent_session: { kind: "id", value: "new-session" } };
+      window.snap.panes = [sameTerm];
+      window.snap.agents = [sameTerm];
+    });
     await page.fill("#draft", "ok");
     await named("发送");
     await page.waitForFunction(() => window.mutations.length === 1);
     assert.deepEqual(await page.evaluate(() => window.mutations[0].params), { target: "p1", text: "ok" });
-    ok("Different session refused, unchanged target accepted");
+    ok("Replaced terminal refused, in-pane /new session change accepted");
     await named("实时终端");
     await named("显示键盘");
     await named("终端键盘");
@@ -244,8 +250,6 @@ async function test() {
     await named("先编辑再发送");
     assert.equal(await page.inputValue("#termText"), "第一行\n第二行");
     assert.equal(await page.evaluate(() => window.mutations.length), 4);
-    assert.ok(await page.locator(".confirmEdit").isDisabled());
-    await page.check("#merge-draft");
     assert.ok(await page.locator(".confirmEdit").isEnabled());
     await shot("05-draft");
     await page.evaluate(() => {

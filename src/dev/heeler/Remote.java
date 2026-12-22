@@ -17,7 +17,7 @@ final class Remote {
 
   static final ScheduledExecutorService deadlines = Executors.newScheduledThreadPool(2);
   static final String PATH =
-    "export PATH=\"$PATH:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin\"; ";
+    "export PATH=\"$PATH:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/mise/shims:$HOME/.local/share/pi-node/current/bin:$HOME/.volta/bin:$HOME/.asdf/shims:$HOME/.nodenv/shims:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.fnm/aliases/default/bin:/opt/homebrew/bin:/usr/local/bin\"; ";
 
   static {
     JSch.setConfig("ssh-ed25519", "com.jcraft.jsch.bc.SignatureEd25519");

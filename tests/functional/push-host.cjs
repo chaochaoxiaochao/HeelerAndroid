@@ -141,9 +141,14 @@ async function run() {
   await remove(phone);
   assert.equal(plugins().find(p => p.plugin_id === id).plugin_root, join(home, id));
   command(primary, "plugin", "unlink", id);
-  pass("Watch cannot enroll. Invalid IDs, symlink destinations and conflicting plugins are rejected");
+  // Reject world-writable config dir, but tighten owned 0775 (umask 0002).
+  fs.chmodSync(config, 0o777);
+  await exit(enroll(phone), 1);
+  fs.chmodSync(config, 0o775);
+  pass("Watch cannot enroll. Invalid IDs, symlink destinations, world-writable dirs and conflicting plugins are rejected");
 
   const installs = await Promise.all([phone, tablet, phone].map(client => exit(enroll(client), 0)));
+  assert.equal(fs.statSync(config).mode & 0o022, 0);
   for (const w of installs) assert.deepEqual(w.lines, [ready(0)]);
   assert.equal(read(journal).sessions[0].clients.length, 2);
   assert.equal(fs.statSync(root).mode & 0o777, 0o700);

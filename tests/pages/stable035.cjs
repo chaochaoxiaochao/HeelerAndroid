@@ -106,6 +106,49 @@ const path = require("node:path");
     await page.evaluate(()=>{ log.length = 0; alive = false; ended(tid, "Disconnected"); setTimeout(()=>{ alive = true; }, 50); });
     await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
     assert.match(await lastOpen(), /--takeover/);
+    // Async connected(false) must resolve before reconnect(h) attaches (no 0ms race).
+    await page.evaluate(()=>{
+      log.length = 0; alive = false; quickDrops = 0;
+      window._realCall = Android.call;
+      Android.call = (n, op, raw)=>{
+        if (op === "connected") return setTimeout(()=>window._realCall(n, op, raw), 40);
+        return window._realCall(n, op, raw);
+      };
+      ended(tid, "Disconnected");
+    });
+    await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
+    await page.evaluate(()=>{ Android.call = window._realCall; alive = true; });
+    assert.match(await lastOpen(), /--takeover/);
+    // Wi-Fi switch: networkChanged -> probe(false) reconnects new SSH session BEFORE old tid ends.
+    await page.evaluate(async()=>{
+      log.length = 0; quickDrops = 0; alive = false;
+      const oldTid = tid;
+      networkChanged();
+      await new Promise(r=>setTimeout(r, 30));
+      alive = true; // New SSH session is already connected before old terminal's ended() fires.
+      ended(oldTid, "Disconnected");
+    });
+    await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
+    assert.match(await lastOpen(), /--takeover/);
+    // Native Main.java passing sessionLost=true takes over even when connected() is already true,
+    // and preserves takeover if the first open() throws before reaching herdr.
+    await page.evaluate(()=>{
+      log.length = 0; quickDrops = 0; alive = true;
+      let failOnce = true;
+      window._realCall = Android.call;
+      Android.call = (n, op, raw)=>{
+        if (op === "open" && failOnce) { failOnce = false; log.push([op, JSON.parse(raw)]); return reply(n, null, "SSH disconnected"); }
+        return window._realCall(n, op, raw);
+      };
+      ended(tid, "Disconnected", true);
+    });
+    await page.waitForFunction(()=>tid && log.filter(x=>x[0]==="open").length >= 2);
+    await page.evaluate(()=>{ Android.call = window._realCall; });
+    assert.match(await lastOpen(), /--takeover/);
+    // Subsequent drop on a healthy live session (sessionLost=false) must NOT take over.
+    await page.evaluate(()=>{ log.length = 0; quickDrops = 0; alive = true; ended(tid, "Disconnected", false); });
+    await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
+    assert.doesNotMatch(await lastOpen(), /--takeover/);
     console.log("PASS a lost connection replaces its own stale client; a live one never takes over");
     await page.evaluate(async()=>{ log.length = 0; networkChanged(); });
     assert.deepEqual(await page.evaluate(()=>log.filter(x=>x[0]==="connected").map(x=>x[1].probe)), [true]);

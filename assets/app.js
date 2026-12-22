@@ -307,7 +307,6 @@ function resetMode() {
   collapsed.clear();
   drafts.clear();
   draftSelections.clear();
-  pendingDirect.clear();
   uncertainDrafts.clear();
   terminalDrafts.clear();
 }
@@ -821,6 +820,10 @@ let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (demo) return;
   if (document.hidden) return void (hiddenAt = Date.now());
+  if (current && typeof markSeen === "function") {
+    const latest = currentAgentRecord(current) || current;
+    if (latest.status === "done") markSeen(latest);
+  }
   const away = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = 0;
   for (const h of hosts) {
@@ -832,9 +835,16 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 function probeHost(h) {
-  call("connected", { id: h.id, probe: true }).then((up) => {
-    if (up === false && h.online && !h.connecting) reconnect(h);
-  }, () => {});
+  if (h.probing) return;
+  h.probing = true;
+  call("connected", { id: h.id, probe: true })
+    .then((up) => {
+      if (up === false && h.online && !h.connecting) {
+        if (typeof noteHostDrop === "function") noteHostDrop(h);
+        reconnect(h);
+      }
+    }, () => {})
+    .finally(() => { h.probing = false; });
 }
 // iOS networkPathDidChange: after a Wi-Fi, cellular or VPN switch, ask every
 // connection at once whether it survived, and skip any remaining backoff.
@@ -1426,10 +1436,11 @@ setInterval(async () => {
   await Promise.all(hosts.map(inventory));
   if (current) {
     updateComposerAction(current);
-    const meta = $(".agentMeta");
-    if (meta) {
-      const latest = currentAgentRecord(current);
-      if (latest) mount(meta,liveStatusControls(latest));
+    const latest = currentAgentRecord(current);
+    if (latest) {
+      if (!document.hidden && latest.status === "done" && typeof markSeen === "function") markSeen(latest);
+      const meta = $(".agentMeta");
+      if (meta) mount(meta, liveStatusControls(latest));
     }
   }
   updateAgentStatus();

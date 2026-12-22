@@ -250,16 +250,8 @@ public final class DeviceChecks extends Instrumentation {
     capture("04-draft");
     pass("Pen keeps draft local and restores it after switching input mode");
     touch(".composer .send");
-    waitFor("document.querySelector('#overlay .primary') && !"+output+".includes('draft026')");
-    capture("04b-confirm");
-    touch("#overlay [aria-label=取消]");
-    waitFor("!overlay.childElementCount && document.querySelector('#draft').value==='draft026' && !"+output+".includes('draft026')");
-    pass("Unsubmitted direct input triggers warning, cancel keeps both unchanged");
-    touch(".composer .send");
-    waitFor("document.querySelector('#overlay [aria-label=仍然发送]')");
-    touch("#overlay [aria-label=仍然发送]");
-    waitFor("!document.querySelector('#draft').value && "+output+".split('draft026').length===2");
-    pass("Send arrow echoes draft once in the same demo terminal");
+    waitFor("!overlay.childElementCount && !document.querySelector('#draft').value && "+output+".split('draft026').length===2");
+    pass("Send arrow echoes draft once in the same demo terminal without merge warning");
     if ("true".equals(eval("softOpen"))) touch("#inputButtons [aria-label=收起键盘]");
     waitFor("!softOpen && !directMode");
     capture("05-draft-down");

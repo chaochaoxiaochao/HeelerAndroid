@@ -86,8 +86,11 @@ class PushService : Service() {
                 }
                 val head = try {
                     transport(a, key, r.socket, profile).register(r, true)
-                } catch (_: Exception) {
-                    throw IOException("订阅失败。请检查主机上的 Herdr TUI 和 Node.js 20 或更高版本。")
+                } catch (e: Exception) {
+                    val detail = e.message?.trim()?.lineSequence()?.firstOrNull()?.take(120).orEmpty()
+                    val suffix = if (detail.isNotEmpty() && !detail.startsWith("Value ") && !detail.startsWith("End of input"))
+                        "（$detail）" else ""
+                    throw IOException("订阅失败$suffix。请检查主机上的 Herdr TUI 和 Node.js 20 或更高版本。")
                 }
                 synchronized(a.hostTickets) {
                     synchronized(lock) {

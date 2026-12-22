@@ -529,8 +529,9 @@ public class Main extends Activity {
       case "exec":
         return remote(id).exec(p.getString("cmd"));
       case "open":
+        Remote owner = remote(id);
         Remote.Terminal term = new Remote.Terminal(
-          remote(id),
+          owner,
           p.getString("cmd"),
           p.getInt("cols"),
           p.getInt("rows")
@@ -571,8 +572,9 @@ public class Main extends Activity {
           } catch (Exception e) {
             reason = e.toString();
           } finally {
-            terminals.remove(t);
-            emit("ended", t, reason);
+            boolean sessionLost = !owner.session.isConnected() || connections.get(id) != owner;
+            terminals.remove(t, term);
+            emit("ended", t, reason, sessionLost);
           }
         });
         return true;

@@ -816,7 +816,7 @@ async function promptAgent(p, text) {
         if (
           !fresh ||
           fresh.agent !== p.kind ||
-          (p.session?.value && fresh.agent_session?.value !== p.session.value)
+          (p.terminal && fresh.terminal_id !== p.terminal)
         )
           throw Error("Agent 已改变，发送已取消");
       }

@@ -17,24 +17,6 @@ function rememberDraftSelection(p) {
   if (drafts.get(id) === editor.value)
     draftSelections.set(id, [editor.selectionStart, editor.selectionEnd, editor.selectionDirection]);
 }
-// Track only whether this phone has typed a potentially unfinished line.
-// Never store the actual PTY keystrokes or assume a remote editor is empty.
-const pendingDirect = new Map();
-const pendingWarning = "刚才直输的文字可能还在终端输入行。继续发送可能会把两段文字一起提交。";
-function noteDirect(p, text) {
-  if (!p?.agent || !text) return;
-  const id = targetID(p);
-  if (text === "\r" || text === "\x03" || text === "\x15") {
-    // A rejected write must leave the warning up. An older acknowledgement
-    // must never clear characters already typed on the next line.
-    const revision = pendingDirect.get(id);
-    return () => {
-      if (revision && pendingDirect.get(id) === revision) pendingDirect.delete(id);
-    };
-  }
-  if (text.startsWith("\x1b[200~") || (!text.startsWith("\x1b") && /[^\x00-\x1f\x7f]/.test(text)))
-    pendingDirect.set(id, Symbol());
-}
 /*
 Palette data from https://github.com/mbadolato/iTerm2-Color-Schemes
 fc1d21af4bdca222fcff1ec7f0e65c97094edd4e
@@ -358,6 +340,8 @@ function stopDetail() {
   if (tid && current?.backend === "tmux") forgetTmux(tid);
   tid = "";
   resumeTarget = null;
+  resumeTakeover = false;
+  droppedTid = "";
   clearTimeout(resumeTimer);
   terminal?.dispose();
   terminal = null;
@@ -394,7 +378,10 @@ function markSeen(p) {
     .then(() => {
       if (p.status === "done") {
         p.status = "idle";
-        if (current === p) {
+        const active =
+          current && (current === p || (typeof currentAgentRecord === "function" && currentAgentRecord(current) === p));
+        if (active) {
+          current.status = "idle";
           const meta = $(".agentMeta");
           if (meta) mount(meta, liveStatusControls(p));
           const activeDot = $(".switcher .active .dot");
@@ -406,10 +393,12 @@ function markSeen(p) {
     .finally(() => { p.seenPending = false; });
 }
 function openPane(p, view, takeover = false) {
-  if (p.backend !== "ssh" && !liveRow(p, targetID(p))) {
+  const row = p.backend === "ssh" ? p : liveRow(p, targetID(p));
+  if (!row) {
     toast(staleAgent);
     return false;
   }
+  p = row;
   view ??= p.agent && agentPreference("surface") === "chat" ? "chat" : "terminal";
   if (!current) scrollTop = main.scrollTop;
   stopDetail();
@@ -1078,7 +1067,8 @@ async function skills(p) {
   );
 }
 // Inventory objects are replaced on each refresh. Bind a draft to the
-// originally opened target, not just a reused pane number.
+// originally opened live terminal/process, not just a reused pane number.
+// Conversation switches (/new, /clear, /resume) stay in the same terminal.
 const targetID = (p) =>
   JSON.stringify([
     p.key,
@@ -1094,9 +1084,6 @@ const targetID = (p) =>
     p.kind,
     p.workspace,
     p.terminal,
-    p.session?.agent,
-    p.session?.kind,
-    p.session?.value,
     p.pid,
     p.command,
     p.serverPid,
@@ -1234,11 +1221,13 @@ const tmuxNames = {
   backspace: "BSpace",
 };
 async function agentKey(p, k, expected) {
+  const sessionKey = (row) => JSON.stringify(row?.session ?? null);
   const check = row => {
     if (!expected) return;
     const local = liveRow(p, expected.identity);
     if (!expected.active() || !local || local.status !== "blocked" || row.status !== "blocked" ||
         (expected.binding && (approvalBinding(local) !== expected.binding || approvalBinding(row) !== expected.binding)) ||
+        (expected.session !== undefined && (sessionKey(local) !== expected.session || sessionKey(row) !== expected.session)) ||
         local.turn !== expected.turn || row.turn !== expected.turn || targetID(row) !== expected.identity)
       throw Error("远端问题已变化，请重新查看");
   };
@@ -1398,7 +1387,6 @@ function closePane(p, listTarget = null) {
       if (isPinned(p)) setPin(p, false);
       saveDraft(p, "");
       uncertainDrafts.delete(targetID(p));
-      pendingDirect.delete(targetID(p));
       terminalDrafts.delete(targetID(p));
       returnDisabled.delete(targetID(p));
     },
@@ -1529,7 +1517,10 @@ function blockedCard(p, text, snapshot = p) {
         if (key === "ctrl+q" && delay > 0) await new Promise(resolve => setTimeout(resolve,delay));
         if (!active()) throw Error("远端问题已变化，请重新查看");
         if (token && attemptedApprovals.get(identity) === token) return;
-        await agentKey(p, key, {text, turn, active, identity, attempt, binding, menu});
+        await agentKey(p, key, {
+          text, turn, active, identity, attempt, binding, menu,
+          session: JSON.stringify(snapshot.session ?? null),
+        });
         submitted = "已发送选择，等待终端更新。";
         if (active()) dismiss();
       } catch (err) {
@@ -2065,8 +2056,9 @@ function loadChat(p) {
       button.textContent = "正在加载更早的消息…";
     }
     try {
-      if (!live()) throw Error(staleAgent);
-      const history = await transcript(p, state, older, live).catch(error => {
+      const row = live();
+      if (!row) throw Error(staleAgent);
+      const history = await transcript(row, state, older, live).catch(error => {
         if (older || state.rows) throw error;
         return null;
       });
@@ -2185,12 +2177,11 @@ async function send(p, confirmed = false) {
     d.value=""; d.oninput(); d.blur(); return resumePicker(p);
   }
   const retry = uncertainDrafts.get(key) === text;
-  const pending = pendingDirect.get(key);
-  if (!confirmed && (pending || retry)) {
+  if (!confirmed && retry) {
     return question(
-      retry ? "确认重发？" : "终端可能有未提交的内容",
-      [retry && retryWarning, pending && pendingWarning].filter(Boolean).join("\n"),
-      retry ? "确认重发" : "仍然发送",
+      "确认重发？",
+      retryWarning,
+      "确认重发",
       () => {
         if (current !== p || !d.isConnected || d.value !== raw || targetID(p) !== key) return;
         return send(p, true);
@@ -2209,12 +2200,8 @@ async function send(p, confirmed = false) {
     } else {
       const latest = await verifyPane(p);
       if (current !== p || !d.isConnected || targetID(p) !== key) return;
-      // The terminal keypad remains available while the host is being checked.
-      if (pendingDirect.has(key) && pendingDirect.get(key) !== pending)
-        throw Error("终端输入已变化，请检查后再发送");
       await deliverDraft(p, text, () => promptAgent(latest, text));
     }
-    if (confirmed && pendingDirect.get(key) === pending) pendingDirect.delete(key);
     if (sentFiles.length) {
       const left = paneAttachments(p).filter((a) => !sentFiles.includes(a));
       if (left.length) attachments.set(key, left);
@@ -2985,12 +2972,8 @@ function composeTerminal(p, insert = "", paste = false) {
   // Clipboard review is a separate operation. Do not replace a pending message.
   const prior = cache.get(key) || "";
   let composing = false;
-  function warning(text, enter) {
-    const retry = uncertainDrafts.get(key) === text;
-    const merge = enter && pendingDirect.has(key);
-    if (retry) return "上次发送结果不确定，重发可能重复提交。" +
-      (merge ? "确认连同终端未提交的内容一起重发" : "确认重发");
-    return merge ? "确认连同终端中未提交的内容一起发送" : "";
+  function warning(text) {
+    return uncertainDrafts.get(key) === text ? "上次发送结果不确定，重发可能重复提交。确认重发" : "";
   }
   function close() {
     dismiss();
@@ -3004,8 +2987,7 @@ function composeTerminal(p, insert = "", paste = false) {
       throw Error("终端已断开，请检查连接");
     if (!demo && p.backend !== "ssh" && !liveRow(p, attachedIdentity)) throw Error(staleAgent);
     const enter = $("#append-return").checked;
-    const pending = pendingDirect.get(key);
-    const caution = warning(text, enter);
+    const caution = warning(text);
     if (caution && (!$("#merge-draft").checked || $("#merge-label").textContent !== caution)) return update();
     dispatchingDraft.add(key);
     editor.readOnly = true;
@@ -3023,9 +3005,6 @@ function composeTerminal(p, insert = "", paste = false) {
           await deliverDraft(p, text, () => call("input", { tid: session, text: framed + (enter ? "\r" : "") }), true);
         }
       }
-      if (enter) {
-        if (pendingDirect.get(key) === pending) pendingDirect.delete(key);
-      } else if (p.agent) pendingDirect.set(key, Symbol());
       if (!paste && cache.get(key) === text) {
         cache.delete(key);
         returnDisabled.delete(key);
@@ -3090,7 +3069,7 @@ function composeTerminal(p, insert = "", paste = false) {
       }
     }
     button.disabled = composing || dispatchingDraft.has(key) || !value.trim();
-    const confirm = $("#merge-draft"), label = $("#merge-label"), caution = warning(value, enter.checked);
+    const confirm = $("#merge-draft"), label = $("#merge-label"), caution = warning(value);
     if (label.textContent !== caution) {
       label.textContent = caution;
       confirm.checked = false;
@@ -3158,7 +3137,6 @@ function input(s) {
     paintDock(current);
   }
   if (demo) {
-    noteDirect(current, s)?.();
     if (s === "\r") terminal.write("\r\n\x1b[32m❯\x1b[0m ");
     else if (s === "\x7f") terminal.write("\b \b");
     else if (s.charCodeAt(0) >= 32) terminal.write(s);
@@ -3166,8 +3144,7 @@ function input(s) {
   }
   if (tid) {
     noteTyped(s);
-    const acknowledge = noteDirect(current, s);
-    call("input", { tid, text: s }).then(acknowledge, showError);
+    call("input", { tid, text: s }).catch(showError);
   }
   else toast(resumeTarget ? "正在重新连接…" : "终端未连接，请重新加载");
 }
@@ -3190,9 +3167,14 @@ function stream(id, b64) {
 }
 // A dropped attach channel leaves the pane running on the host. Reattach in
 // place once the host answers; a plain SSH shell would come back empty.
-let resumeTarget = null, resumeTakeover = false, attachedAt = 0, quickDrops = 0, resumeTimer = 0;
-function ended(id, reason) {
+let resumeTarget = null, resumeTakeover = false, droppedTid = "", attachedAt = 0, quickDrops = 0, resumeTimer = 0;
+function noteHostDrop(h) {
+  if (current?.host === h && tid) droppedTid = tid;
+}
+function ended(id, reason, sessionLost) {
   if (id !== tid) return;
+  const hostDropped = droppedTid === id;
+  droppedTid = "";
   if (current?.backend === "tmux") forgetTmux(id);
   tid = "";
   const p = current, h = p?.host;
@@ -3203,25 +3185,38 @@ function ended(id, reason) {
   if (quickDrops > 5)
     return terminal.writeln("\r\n[连接多次中断：" + reason + "。请在菜单中重新加载]");
   resumeTarget = p;
+  terminal.writeln("\r\n[连接中断，正在重新连接…]");
+  const delay = quickDrops > 1 ? 1000 * 2 ** (quickDrops - 2) : 0;
+  const schedule = () => {
+    if (resumeTarget !== p) return;
+    clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => { if (resumeTarget === p) reconnect(h); }, delay);
+  };
   // herdr keeps the client of a lost connection until TCP gives up, and
   // refuses ours meanwhile. Replace it only when SSH itself was lost; on a
   // live session the channel ended because another device took the terminal.
-  if (!reason.includes("--takeover")) resumeTakeover = false;
-  call("connected", { id: h.id }).then((up) => { if (up === false && resumeTarget === p) resumeTakeover = true; }, () => {});
-  terminal.writeln("\r\n[连接中断，正在重新连接…]");
-  clearTimeout(resumeTimer);
-  resumeTimer = setTimeout(() => { if (resumeTarget === p) reconnect(h); },
-    quickDrops > 1 ? 1000 * 2 ** (quickDrops - 2) : 0);
+  if (sessionLost === true || hostDropped) {
+    resumeTakeover = true;
+    schedule();
+  } else if (sessionLost === false) {
+    schedule();
+  } else {
+    call("connected", { id: h.id })
+      .then((up) => { if (up === false && resumeTarget === p) resumeTakeover = true; }, () => {})
+      .finally(schedule);
+  }
 }
 function resumeTerminal(h) {
   const p = resumeTarget;
   if (!p || p !== current || p.host !== h || tid || !terminal) return;
   resumeTarget = null;
+  const takeover = resumeTakeover;
+  resumeTakeover = false;
   const row = liveRow(p, targetID(p));
   if (!row) return terminal.writeln("[会话已结束，请返回列表重新打开]");
   terminal.reset();
   reach = {live: true, oldest: false};
-  attachTerminal(p, terminal, resumeTakeover);
+  attachTerminal(p, terminal, takeover);
 }
 function bindDirectInput(el, term, p) {
   const helper = el.querySelector(".xterm-helper-textarea");
@@ -3425,6 +3420,8 @@ async function openTerminal(p, takeover) {
   if (terminal !== term || !el.isConnected) return;
   fit.fit();
   quickDrops = 0;
+  resumeTakeover = false;
+  droppedTid = "";
   await attachTerminal(p, term, takeover);
 }
 async function attachTerminal(p, term, takeover) {
@@ -3449,7 +3446,7 @@ async function attachTerminal(p, term, takeover) {
       if (tid === id && !typedLine) call("input", { tid: id, text: "\x0c" }).catch(() => {});
     }, 500);
   } catch (e) {
-    ended(id, e.message);
+    ended(id, e.message, takeover ? true : undefined);
   }
 }
 
