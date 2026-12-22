@@ -87,6 +87,7 @@ fs.mkdirSync(out,{recursive:true});
       const tui = page.getByRole("switch",{name:"Herdr TUI",exact:true});
       await tui.click();
       assert.equal(await tui.getAttribute("aria-checked"),"false");
+      await page.evaluate(()=>{trace024.length=0});
       assert.equal(await page.evaluate(()=>all().length),0);
       await page.evaluate(async()=>{delete hosts[0].servicePrefs;await inventory(hosts[0]);refresh()});
       assert.equal(await page.evaluate(()=>all().length),0);

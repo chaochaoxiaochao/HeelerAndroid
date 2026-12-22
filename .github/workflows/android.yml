@@ -105,7 +105,7 @@ jobs:
           cp -R assets tests src libs "$short/"
           cd "$short"
           PLUGIN_OFFLINE_CACHE="$RUNNER_TEMP/kit-cache" bash tests/functional/plugine2e.sh | tee "$RUNNER_TEMP/plugin.log"
-          grep -Fx '19 passed' "$RUNNER_TEMP/plugin.log"
+          grep -Fx '18 passed' "$RUNNER_TEMP/plugin.log"
           python3 tests/functional/pairing030.py --expiry | tee "$RUNNER_TEMP/pair.log"
           grep -F 'PASS CLI expiry removed' "$RUNNER_TEMP/pair.log"
           for version in 1 2 3; do
@@ -158,8 +158,20 @@ jobs:
           bash ci/deps.sh
 
       - name: Rebuild JNI, assemble app and instrumentation APKs, run Android lint
+        env:
+          HEELER_KEYSTORE_B64: ${{ secrets.HEELER_KEYSTORE_B64 }}
+          HEELER_KEYSTORE_PASS: ${{ secrets.HEELER_KEYSTORE_PASS }}
+          HEELER_KEY_ALIAS: ${{ secrets.HEELER_KEY_ALIAS }}
+          HEELER_KEY_PASS: ${{ secrets.HEELER_KEY_PASS }}
         run: |
           echo "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
+          if [[ -n "${HEELER_KEYSTORE_B64:-}" ]]; then
+            export HEELER_KEYSTORE="$RUNNER_TEMP/heeler-signing.jks"
+            trap 'rm -f "$HEELER_TEMP_KS"' EXIT
+            HEELER_TEMP_KS="$HEELER_KEYSTORE"
+            printf '%s' "$HEELER_KEYSTORE_B64" | base64 -d > "$HEELER_KEYSTORE"
+            chmod 600 "$HEELER_KEYSTORE"
+          fi
           PATH="/usr/lib/llvm-18/bin:$PATH" bash cpp/build.sh
           ./gradlew --no-daemon --max-workers=2 assembleDebug assembleDebugAndroidTest lintDebug
 

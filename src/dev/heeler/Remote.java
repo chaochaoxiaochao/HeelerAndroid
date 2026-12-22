@@ -124,11 +124,63 @@ final class Remote {
     }
   }
 
+  /** Answers one keyboard-interactive round, or returns null to cancel the sign-in. */
+  interface Asker {
+    String[] ask(String name, String instruction, String[] prompts, boolean[] echo);
+  }
+
+  static final class Prompter implements UserInfo, UIKeyboardInteractive {
+
+    final Asker asker;
+
+    Prompter(Asker asker) {
+      this.asker = asker;
+    }
+
+    public String[] promptKeyboardInteractive(
+      String destination,
+      String name,
+      String instruction,
+      String[] prompt,
+      boolean[] echo
+    ) {
+      return asker.ask(name, instruction, prompt, echo);
+    }
+
+    public String getPassphrase() {
+      return null;
+    }
+
+    public String getPassword() {
+      return null;
+    }
+
+    public boolean promptPassword(String message) {
+      return false;
+    }
+
+    public boolean promptPassphrase(String message) {
+      return false;
+    }
+
+    public boolean promptYesNo(String message) {
+      return false;
+    }
+
+    public void showMessage(String message) {}
+  }
+
   final Session session;
   final Pin pin;
   String socket, home;
 
   Remote(JSONObject h, Device device) throws Exception {
+    this(h, device, null);
+  }
+
+  // Without an asker, as in the background push service, a Host that asks a
+  // second sign-in question fails instead of waiting for nobody.
+  Remote(JSONObject h, Device device, Asker asker) throws Exception {
     JSch ssh = new JSch();
     pin = new Pin(h.optString("fp"));
     ssh.setHostKeyRepository(pin);
@@ -136,7 +188,9 @@ final class Remote {
     if (password.isEmpty()) ssh.addIdentity(device, null);
     session = ssh.getSession(h.getString("user"), h.getString("addr"), h.getInt("port"));
     session.setConfig("StrictHostKeyChecking", "yes");
-    session.setConfig("PreferredAuthentications", password.isEmpty() ? "publickey" : "password");
+    String first = password.isEmpty() ? "publickey" : "password";
+    session.setConfig("PreferredAuthentications", asker == null ? first : first + ",keyboard-interactive");
+    if (asker != null) session.setUserInfo(new Prompter(asker));
     session.setConfig(
       "server_host_key",
       "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256"
@@ -213,6 +267,24 @@ final class Remote {
     return request(ch, null);
   }
 
+  /** Asks the server for a reply and drops the session when none comes in 5 s. */
+  boolean probe() {
+    if (!session.isConnected()) return false;
+    long start = System.nanoTime();
+    ChannelExec ch = null;
+    try {
+      ch = (ChannelExec) session.openChannel("exec");
+      ch.setCommand("true");
+      ch.connect(5000);
+    } catch (Exception e) {
+      // A quick refusal, such as a session limit, still came from the server.
+      if (System.nanoTime() - start >= 4_500_000_000L) session.disconnect();
+    } finally {
+      if (ch != null) ch.disconnect();
+    }
+    return session.isConnected();
+  }
+
   void enroll(Device device) throws Exception {
     ChannelExec ch = (ChannelExec) session.openChannel("exec");
     ch.setCommand("true");
@@ -248,6 +320,15 @@ final class Remote {
   }
 
   String upload(InputStream in, String name) throws Exception {
+    return upload(in, name, bytes -> {}, () -> false);
+  }
+
+  interface Progress {
+    void sent(long bytes) throws Exception;
+  }
+
+  String upload(InputStream in, String name, Progress progress, java.util.function.BooleanSupplier cancelled)
+    throws Exception {
     ChannelSftp s = (ChannelSftp) session.openChannel("sftp");
     try {
       s.connect(10000);
@@ -261,11 +342,13 @@ final class Remote {
       String file = dir + "/" + UUID.randomUUID() + "-" + name.replaceAll("[^a-zA-Z0-9._-]", "_");
       try (OutputStream out = s.put(file)) {
         byte[] buf = new byte[32768];
-        int total = 0,
-          n;
+        long total = 0;
+        int n;
         while ((n = in.read(buf)) != -1) {
+          if (cancelled.getAsBoolean()) throw new InterruptedIOException("Cancelled");
           if ((total += n) > 64 * 1024 * 1024) throw new IOException("64 MiB maximum");
           out.write(buf, 0, n);
+          progress.sent(total);
         }
       } catch (Exception e) {
         s.rm(file);

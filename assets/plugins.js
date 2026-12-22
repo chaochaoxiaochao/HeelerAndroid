@@ -1,15 +1,18 @@
 "use strict";
-const pluginInstall = "plugin install ZingerLittleBee/Heeler --ref plugin --yes";
+// Official plug-in 0.13.0, the release the Android tests cover. Herdr fetches
+// this exact commit, so later pushes to the plugin branch are never installed.
+const pinnedPlugin = { version: "0.13.0", commit: "49e6c76c5808ba403fff4ec13764d32ce5284c91" };
+const pluginInstall = () => "plugin install ZingerLittleBee/Heeler --ref " + pinnedPlugin.commit + " --yes";
 const pluginEnable = "plugin enable heeler";
 const pluginPair = "plugin action invoke heeler.pair";
 const helperDirectory =
   'case "$(uname -s)" in Darwin) base="$HOME/Library/Application Support";; *) base="$XDG_DATA_HOME"; case "$base" in /*) ;; *) base="$HOME/.local/share";; esac;; esac; helper="$base/heeler/host-helper"; ';
 function setupGuide() {
   let steps = [
-    ["Herdr TUI · 安装或更新", "herdr " + pluginInstall],
+    ["Herdr TUI · 安装已测试的 " + pinnedPlugin.version, "herdr " + pluginInstall()],
     ["插件停用时 · 启用", "herdr " + pluginEnable],
     ["在电脑上显示配对码", "herdr " + pluginPair],
-    ["无 Herdr TUI · 独立配对", "npx -y heeler-pair@latest"],
+    ["无 Herdr TUI · 独立配对", "npx -y heeler-pair@0.1.0"],
   ];
   sheet(
     "电脑端设置",
@@ -50,7 +53,6 @@ function invalidateUsage(h) {
   usageReads.delete(h);
 }
 const pluginOperations = new Set();
-const bundledPluginVersion = "0.13.0";
 const pluginEndpoint = (h) =>
   JSON.stringify([h.id, h.user, h.addr, h.port, h.fp, h.socket, h.herdr, h.coreSession, h.jump]);
 function helperTarget(h, backend) {
@@ -75,7 +77,7 @@ async function helperUsage(
     quote(dir) +
     "/runtime-node; " +
     'test -f "$helper/app/main.js" || { echo "未安装 Host Helper" >&2; exit 1; }; ' +
-    'test -f "$helper/app/usage-query.js" || { echo "请更新 Host Helper" >&2; exit 1; }; ' +
+    'test -f "$helper/app/usage-query.js" || { echo "此 Host Helper 版本不支持读取用量" >&2; exit 1; }; ' +
     'test -r "$runtime" || { echo "未找到该服务的 Helper 运行记录" >&2; exit 1; }; ' +
     'node=$(cat "$runtime"); case "$node" in /*) ;; *) echo "无效的 Helper 运行路径" >&2; exit 1;; esac; ' +
     'test -f "$node" && test -x "$node" || { echo "Helper 记录的 Node.js 已失效" >&2; exit 1; }; ' +
@@ -151,20 +153,24 @@ function pluginVersion(raw) {
   if (parts.length === 2) parts.push(0);
   return parts;
 }
-function pluginUpdate(found) {
-  if (!found) return { install: true };
+// The app installs the official plug-in only where none is installed. It
+// never replaces an installed copy or suggests a newer release.
+function verifyInstalled(found) {
+  if (!found) throw Error("没有找到已安装的 Heeler 插件");
   const source = found.source;
-  if (source?.kind === "local") return { notice: "本地链接，请在电脑上更新源目录。" };
   if (
     source?.kind !== "github" ||
     typeof source.owner !== "string" ||
     typeof source.repo !== "string" ||
     String(source.owner + "/" + source.repo).toLowerCase() !== "zingerlittlebee/heeler"
   )
-    return { notice: "无法确认是官方仓库安装，请在电脑上检查插件来源。" };
-  const v = pluginVersion(found.version);
-  if (!v || pluginManifestWarning(found)) return { notice: "插件清单或版本不明，请先在电脑上检查。" };
-  return { install: pluginCompare(v, pluginVersion(bundledPluginVersion)) < 0 };
+    throw Error("无法确认是官方仓库安装，请在电脑上检查插件来源。");
+  if (!pluginVersion(found.version) || pluginManifestWarning(found))
+    throw Error("插件清单或版本不明，请先在电脑上检查。");
+  // Herdr 0.9.5 records the fetched commit. Older registries only name a version.
+  const commit = source.resolved_commit;
+  if (commit != null ? commit !== pinnedPlugin.commit : found.version !== pinnedPlugin.version)
+    throw Error("安装的插件不是已测试的 " + pinnedPlugin.version + "，请在电脑上检查。");
 }
 const legacyPluginID = "herdr-mobile.pairing";
 const pluginCleanup = "plugin uninstall " + legacyPluginID;
@@ -223,29 +229,6 @@ function pluginIdentity(p) {
 }
 function pluginState({ found, legacy }) {
   return JSON.stringify([pluginIdentity(found), found?.enabled, pluginIdentity(legacy)]);
-}
-
-// The app's target version need not be published yet. Read the same Git branch
-// Herdr installs before replacing an existing copy and refuse a downgrade.
-async function publishedPluginVersion(h) {
-  const check = [
-    "export GIT_TERMINAL_PROMPT=0",
-    "d=$(mktemp -d) || exit 1",
-    "trap 'rm -rf -- \"$d\"' EXIT",
-    'git init -q --bare "$d" && git -C "$d" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch -q --depth=1 https://github.com/ZingerLittleBee/Heeler.git plugin && git -C "$d" show FETCH_HEAD:herdr-plugin.toml',
-  ].join("; ");
-  let manifest;
-  try {
-    manifest = await exec(h, "/bin/sh -c " + quote(check));
-  } catch {
-    throw Error("无法读取官方插件版本，请检查电脑上的 Git 和 GitHub 连接。未执行更新。");
-  }
-  for (const line of manifest.split(/\r?\n/)) {
-    if (/^\s*\[/.test(line)) break;
-    const match = /^\s*version\s*=\s*"([^"]+)"\s*(?:#.*)?$/.exec(line);
-    if (match && pluginVersion(match[1])) return match[1];
-  }
-  throw Error("无法确认官方插件版本。未执行更新。");
 }
 
 // The pairing CLI can return while the action is still running. Never invoke
@@ -388,8 +371,18 @@ async function syncPluginFields(h, onDone) {
     const { rows, rowGap, skipped, overrides } = await readPluginFields(h);
     if (!panel.isConnected) return;
     check();
-    const local = current.defaults ? ["host", "diff"] : current.local;
-    const next = { v: 1, local, rows, rowGap, hidden: [] };
+    const importedTokens = new Set([...(rows[0] || []), ...(rows[1] || [])].map(x => x.token));
+    const row3 = current.legacy
+      ? [...(current.rows[1] || []), ...(current.rows[2] || [])].filter(x => !importedTokens.has(x.token))
+      : (current.rows[2] || []);
+    const next = {
+      v: 2,
+      rows: [sanitizeSlot(rows[0], false), sanitizeSlot(rows[1], false), sanitizeSlot(row3, false)],
+      trailing: current.trailing.map(r => sanitizeSlot(r, true)),
+      rowGap: Math.max(0, Math.min(3, Number(rowGap) || 0)),
+    };
+    const same = JSON.stringify({ rows: current.rows, trailing: current.trailing, rowGap: current.rowGap }) ===
+      JSON.stringify({ rows: next.rows, trailing: next.trailing, rowGap: next.rowGap });
     const describe = (title, layout) =>
       '<div class="cell"><span class="grow">' + title +
       '<small class="sidebarDescription">' + esc(describeAgentRows(layout)) + "</small></span></div>";
@@ -399,11 +392,11 @@ async function syncPluginFields(h, onDone) {
       "<h3>" + esc(h.name) + "</h3>" +
         card(describe("当前字段", current) + describe("同步后", next)) +
         (sample ? '<div class="sidebarSample card">' + mark(sample) + sidebarText(sample, next) + "</div>" : "") +
-        "<p>导入默认布局的前两行、弱化效果和条目间距。保留右侧和本机设置的补充字段。状态由图标外圈表示。</p>" +
+        "<p>导入默认布局的前两行、弱化效果和条目间距。保留第 3 行和每行右侧字段。状态由图标外圈表示。</p>" +
         '<p class="muted">不应用插件配色、粗体、排序' +
         (overrides ? "、各 Agent 的独立布局" : "") +
         (skipped.length ? "、" + esc(skipped.join("、")) : "") + "。</p>" +
-        (JSON.stringify(current) === JSON.stringify(next)
+        (same
           ? "<p>字段已一致。</p>"
           : btn(
               "应用到此主机",
@@ -473,13 +466,8 @@ function pluginActions(info) {
   if (error || (found && typeof found.enabled !== "boolean")) return [];
   const actions = [],
     active = found?.enabled === true;
-  const install = pluginUpdate(found).install && npm && Number(node?.match(/^v(\d+)\./)?.[1]) >= 20;
-  if (install && !legacy)
-    actions.push({
-      name: found ? (active ? "更新插件" : "更新并启用插件") : "安装插件",
-      install: true,
-      enable: !!found && !active,
-    });
+  const install = !found && npm && Number(node?.match(/^v(\d+)\./)?.[1]) >= 20;
+  if (install && !legacy) actions.push({ name: "安装插件", install: true });
   if (found && !active && !legacy && !pluginManifestWarning(found))
     actions.push({ name: "启用插件", enable: true });
   if (active && !pluginManifestWarning(found)) {
@@ -487,12 +475,6 @@ function pluginActions(info) {
     actions.push({ name: "在电脑上显示配对码", pair: true });
   }
   return actions.map((a) => ({ ...a, state: pluginState(info) }));
-}
-function verifyInstalled(next) {
-  if (!next) throw Error("没有找到已安装的 Heeler 插件");
-  const update = pluginUpdate(next);
-  if (update.notice) throw Error(update.notice);
-  if (update.install) throw Error("插件仍低于 " + bundledPluginVersion + "，请重新检查");
 }
 function verifyPluginChange(chosen, initial, state) {
   const next = state.found;
@@ -526,24 +508,10 @@ async function runPluginAction(h, endpoint, action) {
       guard();
       return await pairOutcome(h, output, guard);
     }
-    if (chosen.install && details.found) {
-      const published = await publishedPluginVersion(h);
-      guard();
-      if (pluginCompare(pluginVersion(published), pluginVersion(details.found.version)) < 0)
-        throw Error("已安装 " + details.found.version + " 高于官方发布的 " + published + "，已取消更新。");
-      if (pluginState(await read()) !== chosen.state) throw Error("插件状态已改变，请重新检查");
-    }
     guard();
     changed = true;
     try {
-      if (chosen.install) {
-        await exec(h, herdr(h) + pluginInstall);
-        if (chosen.enable) {
-          const state = await read();
-          verifyInstalled(state.found);
-          if (state.legacy) throw Error("发现旧版插件，未继续启用。");
-        }
-      }
+      if (chosen.install) await exec(h, herdr(h) + pluginInstall());
       if (chosen.enable) {
         guard();
         await rpc(h, "plugin.enable", { plugin_id: "heeler" });
@@ -562,7 +530,10 @@ async function runPluginAction(h, endpoint, action) {
     verifyPluginChange(chosen, details, await read());
     return chosen.cleanup ? "已移除旧版插件" : "插件已启用";
   } finally {
-    if (changed) invalidateUsage(h);
+    if (changed) {
+      invalidateUsage(h);
+      h.pluginMissing = undefined;
+    }
     pluginOperations.delete(id);
   }
 }
@@ -593,7 +564,7 @@ async function pluginSheet(h, newlyEnabled = false) {
   const action = (a) =>
     cell(a.cleanup ? "trash-2" : "play", a.name, () => {
       const commands = [
-        a.install && pluginInstall,
+        a.install && pluginInstall(),
         a.enable && pluginEnable,
         a.cleanup && pluginCleanup,
         a.pair && pluginPair,
@@ -608,7 +579,10 @@ async function pluginSheet(h, newlyEnabled = false) {
           "@" +
           h.addr +
           "\n" +
-          (a.install ? "从 GitHub 下载官方插件，并在该主机执行 npm ci。\n" : "") +
+          (a.install
+            ? "从 GitHub 下载已测试的官方插件 " + pinnedPlugin.version + "（固定提交 " +
+              pinnedPlugin.commit.slice(0, 7) + "），并在该主机执行 npm ci。\n"
+            : "") +
           (a.cleanup ? "将从此 Herdr 会话卸载旧版 herdr-mobile.pairing，保留已启用的 heeler。\n" : "") +
           commands.join("\n"),
         "在主机上执行",
@@ -637,20 +611,18 @@ async function pluginSheet(h, newlyEnabled = false) {
         },
       );
     });
-  const update = pluginUpdate(found);
   const hint =
     error ||
     (legacy
       ? found?.enabled === true
         ? "新旧插件同时启用，可能重复发送通知。确认新版正常后可移除旧版。"
         : "旧版 herdr-mobile.pairing 正在运行。请先在电脑上检查并卸载旧版，再安装或启用 Heeler。"
-      : update.notice ||
-        (update.install && (!npm || !(Number(node.match(/^v(\d+)/)?.[1]) >= 20))
-          ? "安装需要在 SSH 环境中找到 Node.js 20+ 和 npm。"
-          : ""));
+      : !found && (!npm || !(Number(node.match(/^v(\d+)/)?.[1]) >= 20))
+        ? "安装需要在 SSH 环境中找到 Node.js 20+ 和 npm。"
+        : "");
   const stateNames = {
     absent: "未安装",
-    outdated: "需更新",
+    outdated: "不支持读取用量",
     missing: "缺少运行记录",
     invalid: "Node 路径已失效",
     ready: "已找到运行记录",
@@ -663,7 +635,6 @@ async function pluginSheet(h, newlyEnabled = false) {
     version &&
     pluginCompare(version, [0, 4, 0]) >= 0 &&
     !pluginOperations.has(h.id);
-  const older = version && pluginCompare(version, pluginVersion(bundledPluginVersion)) < 0;
   sheet(
     "电脑端插件",
     "<h3>" +
@@ -681,7 +652,7 @@ async function pluginSheet(h, newlyEnabled = false) {
                 : "未安装",
           ) +
           (legacy ? row(legacyPluginID, (legacy.version || "未知版本") + " · 已启用") : "") +
-          (older ? row("建议版本", bundledPluginVersion) : ""),
+          (!error && !found ? row("可安装版本", pinnedPlugin.version + " · 已测试") : ""),
       ) +
       (hint ? '<p class="muted">' + esc(hint) + "</p>" : "") +
       (newlyEnabled

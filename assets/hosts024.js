@@ -107,6 +107,59 @@ async function hostCoreVersion(h) {
     if ($("#content")?.machine === h) refreshHostDetails();
   }
 }
+// iOS KeyboardInteractivePrompts: a Host's second sign-in step after the key,
+// such as a Duo push or a one-time code. One question at a time.
+const signInQueue = [];
+function signInPrompt(request, host, name, instruction, prompts, echo, canRemember) {
+  signInQueue.push({ request, host, name, instruction, prompts, echo, canRemember });
+  if (signInQueue.length === 1) showSignIn();
+}
+function signInClosed(request) {
+  const i = signInQueue.findIndex(q => q.request === request);
+  if (i < 0) return;
+  signInQueue.splice(i, 1);
+  if (i === 0) {
+    if ($("#signIn")) dismiss();
+    if (signInQueue.length) showSignIn();
+  }
+}
+function answerSignIn(q, answers) {
+  q.answered = true;
+  call("signInAnswer", answers
+    ? { request: q.request, answers, remember: !!$("#signInRemember")?.checked }
+    : { request: q.request }).catch(showError);
+}
+function showSignIn() {
+  const q = signInQueue[0];
+  sheet("登录验证",
+    '<div id="signIn"><p class="muted">' + esc(q.host) + " 要求再验证一步。</p>" +
+    (q.name ? "<h3>" + esc(q.name) + "</h3>" : "") +
+    (q.instruction ? '<p class="selectable">' + esc(q.instruction) + "</p>" : "") +
+    q.prompts.map((prompt, i) => '<label class="field">' + esc(prompt.trim() || "回答") +
+      '<input autocomplete="one-time-code" autocapitalize="off" spellcheck="false" data-answer type="' +
+      (q.echo[i] ? "text" : "password") + '"></label>').join("") +
+    (q.canRemember ? '<label class="flex"><input id="signInRemember" type="checkbox" style="width:auto">记住回答</label>' +
+      '<p class="muted">下次主机问同样的问题时自动回答。回答没能登录就会被忘记，也可以在主机页忘记。输入时隐藏的回答不会保存。</p>' : "") +
+    btn("继续", () => {
+      answerSignIn(q, Array.from(overlay.querySelectorAll("[data-answer]"), input => input.value));
+      dismiss();
+    }, "primary") +
+    btn("取消登录", () => { answerSignIn(q, null); dismiss(); }, "plain") + "</div>");
+  overlay.querySelector("[data-answer]")?.focus();
+}
+async function hostPluginState(h) {
+  if (!h.online || h.demo || !window.Android || h.probingPlugin || !h.backends?.includes("Herdr TUI")) return;
+  h.probingPlugin = true;
+  try {
+    const { found } = await pluginEntries(h);
+    if (hosts.includes(h) && h.online) h.pluginMissing = !found;
+  } catch {
+    h.pluginMissing = undefined;
+  } finally {
+    h.probingPlugin = false;
+    if ($("#content")?.machine === h) refreshHostDetails();
+  }
+}
 function hostNamedService(h) {
   if (guardDemo()) return;
   sheet("按名称添加",
@@ -215,6 +268,9 @@ function refreshHostDetails() {
       cell("unplug","断开连接",async () => {
         if (h.connecting || h.removing) return;
         await call("disconnect",{id:h.id});
+        clearTimeout(h.retryTimer);
+        h.retryTimer = 0;
+        h.paused = true;
         h.online = false;
         invalidateUsage(h);
         h.warning = h.scanWarning = "";
@@ -241,10 +297,17 @@ function refreshHostDetails() {
       esc(h.jump ? "经由 " + (jump?.name || "跳板机") : "直连") +
       '</small></span><span class="hostTag ' + (h.online ? "" : h.warning ? "red" : "muted") + '">' + status + '</span></div>') +
     header("插件与 Helper") +
-    card(btn('<span class="grow">Heeler 插件<small>Herdr TUI</small></span>' + arrow,plugin,"cell","电脑端插件") +
+    card(btn('<span class="grow">Heeler 插件<small' + (h.pluginMissing ? ' class="blue">未安装 · 可安装已测试的 ' +
+      pinnedPlugin.version : ">Herdr TUI") + '</small></span>' + arrow,plugin,"cell","电脑端插件") +
       btn('<span class="grow">Host Helper<small>Herdr Core · tmux</small></span>' + arrow,() => plugin(true),"cell","Host Helper") +
       cell("","电脑端设置",setupGuide)) +
     header("账户") + card(account("用户",h.user) + account("认证方式",h.hasPassword ? "密码" : "设备密钥") +
+      (h.savedSignIn && !h.demo ? btn("忘记登录回答",async () => {
+        await call("signInForget",{id:h.id});
+        h.savedSignIn = false;
+        toast("已忘记登录回答");
+        refreshHostDetails();
+      },"cell blue") : "") +
       (h.fp ? account("SSH 指纹",h.fp) : "") +
       (pub && !h.hasPassword && !h.demo ? btn("复制设备公钥",async () => {
         await call("copy",{text:pub}); toast("公钥已复制");

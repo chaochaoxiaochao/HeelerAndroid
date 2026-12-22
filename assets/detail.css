@@ -1029,3 +1029,128 @@
   animation: heelerStopWait 1s linear infinite;
 }
 @keyframes heelerStopWait { to { transform: rotate(360deg); } }
+
+/* The IME overlay covers the cell under xterm's cursor. Mark the insertion
+   point after the composing word, as native text fields do. */
+.xterm .composition-view.active {
+  background: var(--surface, #000);
+  color: var(--terminal-ink, #fff);
+  text-decoration: underline;
+}
+.xterm .composition-view.active::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  animation: heelerImeCaret 1s steps(1) infinite;
+}
+@keyframes heelerImeCaret { 50% { opacity: 0; } }
+#attachStrip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 8px 15px 0;
+  scrollbar-width: none;
+}
+#attachStrip[hidden] { display: none; }
+.attachPill {
+  position: relative;
+  flex: none;
+  width: 196px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 4px;
+  border-radius: 12px;
+  background: #ffffff14;
+  overflow: hidden;
+}
+.attachThumb {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: #ffffff1f;
+  color: var(--muted);
+}
+.attachThumb img { width: 100%; height: 100%; object-fit: cover; }
+.attachThumb svg { width: 18px; height: 18px; }
+.attachSpin {
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  border: 2px solid #ffffff55;
+  border-top-color: #fff;
+  background: none;
+  box-shadow: 0 0 0 9px #0006;
+  animation: heelerStopWait .8s linear infinite;
+}
+.attachInfo, .attachRetry, .attachOpen {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  text-align: left;
+  color: var(--ink);
+  background: none;
+  padding: 0;
+}
+.attachThumb {
+  padding: 0;
+}
+.attachPreviewBox {
+  display: grid;
+  place-items: center;
+  min-height: 180px;
+  max-height: 55vh;
+  margin-bottom: 12px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #0000004d;
+}
+.attachPreviewBox img {
+  max-width: 100%;
+  max-height: 55vh;
+  object-fit: contain;
+  display: block;
+}
+.attachPreviewMeta {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+  word-break: break-all;
+}
+:root.sLight .attachPreviewBox { background: #0000000f; }
+.attachInfo b { font-size: 12px; font-weight: 500; line-height: 15px; }
+.attachInfo small { font-size: 10.5px; line-height: 13px; color: var(--muted); }
+.attachPill.failed small { color: var(--red); }
+.attachRemove {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: #ffffff26;
+  color: var(--ink);
+}
+.attachRemove svg { width: 12px; height: 12px; }
+.attachBar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: var(--blue);
+  transition: width .2s linear;
+}
+:root.sLight .attachPill { background: #0000000d; }
+:root.sLight .attachThumb, :root.sLight .attachRemove { background: #00000014; }
+@media (prefers-reduced-motion: reduce) { .attachSpin { animation: none; } }

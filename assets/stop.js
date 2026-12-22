@@ -29,7 +29,7 @@ function updateComposerAction(p) {
   const field = $("#draft"), button = $("#inputCard .composer .send");
   if (!p || current !== p || !field || !button) return;
   const id = targetID(p);
-  const hasText = !!field.value.trim();
+  const hasText = !!field.value.trim() || (typeof readyPaths === "function" && readyPaths(p).length > 0);
   const stop = !hasText && !field.composing && !sendHolds.has(id) && workingAgent(currentAgentRecord(p));
   const waiting = interrupting.has(id);
   const label = stop ? (waiting ? "正在停止" : "停止") : "发送";
@@ -40,7 +40,8 @@ function updateComposerAction(p) {
       ? '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="3" stroke-dasharray="37 14"/></svg>'
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>';
   }
-  button.disabled = !!field.composing || dispatchingDraft.has(id) || (!hasText && (!stop || waiting));
+  button.disabled = !!field.composing || dispatchingDraft.has(id) || (!hasText && (!stop || waiting))
+    || (!stop && typeof pendingAttachments === "function" && pendingAttachments(p));
 }
 
 async function composerAction(p) {
@@ -49,7 +50,7 @@ async function composerAction(p) {
   if (!button.classList.contains("stopAgent")) return send(p);
   const id = targetID(p);
   const before = currentAgentRecord(p);
-  if (field.value.trim() || !workingAgent(before) || interrupting.has(id) || sendHolds.has(id)) {
+  if (field.value.trim() || readyPaths(p).length || !workingAgent(before) || interrupting.has(id) || sendHolds.has(id)) {
     updateComposerAction(p);
     return;
   }

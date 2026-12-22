@@ -93,7 +93,6 @@ const fs = require("node:fs"),
               result = {};
             } else if (cmd?.includes("command -v npm"))
               result = fake.toolchain + '\nmissing\nready\n{"version":"0.5.23"}';
-            else if (cmd?.includes("FETCH_HEAD:herdr-plugin.toml")) result = 'version = "0.13.0"';
             else if (cmd?.includes("sidebar.json"))
               result = JSON.stringify({
                 v: 1,
@@ -132,24 +131,25 @@ const fs = require("node:fs"),
         hostInfo(host);
       });
       await click("电脑端插件");
-      await p.getByText("更新并启用插件", { exact: true }).waitFor();
+      await p.getByText("启用插件", { exact: true }).waitFor();
+      assert.equal(await p.getByText(/更新|建议版本/).count(), 0);
       await shot("01-plugin-disabled");
-      await click("更新并启用插件");
-      await shot("02-confirm-update");
+      await click("启用插件");
+      await shot("02-confirm-enable");
       await click("取消");
       assert.deepEqual(await p.evaluate(() => fake.mutations), []);
       await p.evaluate(() => pluginSheet(hosts[0]));
-      await click("更新并启用插件");
+      await click("启用插件");
       await click("在主机上执行");
-      await p.getByText("0.13.0 · 已启用", { exact: true }).waitFor();
-      assert.deepEqual(await p.evaluate(() => fake.mutations), ["install", "enabled"]);
+      await p.getByText("0.12.0 · 已启用", { exact: true }).waitFor();
+      assert.deepEqual(await p.evaluate(() => fake.mutations), ["enabled"]);
       await shot("03-plugin-enabled");
       await click("在电脑上显示配对码");
       await click("在主机上执行");
       await p.getByText("命令未确认完成", { exact: true }).waitFor();
       await p.getByText(/plugin_pane_open_failed/).waitFor();
       await shot("04-no-retry");
-      assert.deepEqual(await p.evaluate(() => fake.mutations), ["install", "enabled", "pair"]);
+      assert.deepEqual(await p.evaluate(() => fake.mutations), ["enabled", "pair"]);
       await p.evaluate(() => { delete fake.installed.enabled; });
       await click("重新检查");
       await p.getByText(/无法确认插件状态/).waitFor();
@@ -168,6 +168,14 @@ const fs = require("node:fs"),
       });
       await click("重新检查");
       await p.getByRole("button", { name: "安装插件", exact: true }).waitFor();
+      await p.getByText("0.13.0 · 已测试", { exact: true }).waitFor();
+      await click("安装插件");
+      await p.getByText(/--ref 49e6c76c5808ba403fff4ec13764d32ce5284c91 --yes/).waitFor();
+      await click("取消");
+      await p.evaluate(() => { dismiss(); hostInfo(hosts[0]); });
+      await p.getByText("未安装 · 可安装已测试的 0.13.0", { exact: true }).waitFor();
+      await p.evaluate(() => pluginSheet(hosts[0]));
+      await p.getByRole("button", { name: "安装插件", exact: true }).waitFor();
       await shot("06-node-recovered");
       await p.evaluate(() => {
         fake.installed = { plugin_id: "heeler", name: "heeler", version: "0.13.0", enabled: true,
@@ -183,7 +191,7 @@ const fs = require("node:fs"),
       await shot("08-confirm-cleanup");
       await click("在主机上执行");
       await p.getByText("从插件同步列表字段", { exact: true }).waitFor();
-      assert.deepEqual(await p.evaluate(() => fake.mutations), ["install", "enabled", "pair", "cleanup"]);
+      assert.deepEqual(await p.evaluate(() => fake.mutations), ["enabled", "pair", "cleanup"]);
       await p.evaluate(() => {
         const h = hosts[0];
         h.items = fromSnapshot(h, {
@@ -210,7 +218,7 @@ const fs = require("node:fs"),
       await click("从 Heeler 插件导入");
       await click("应用到此主机");
       await p.getByText("已同步列表字段", { exact: true }).waitFor();
-      assert.equal(await p.getByRole("switch", { name: "Agent 名称" }).getAttribute("aria-checked"), "true");
+      assert.equal(await p.getByRole("button", { name: "第 1 行左侧：Agent 名称" }).count(), 1);
       assert.deepEqual(await p.evaluate(() => agentFields(hosts[0])), [
         "diff", "group", "cwd", "kind", "backend", "$custom", "tab",
       ]);
@@ -250,7 +258,8 @@ const fs = require("node:fs"),
       await click("从 Heeler 插件导入");
       await p.getByText("字段已一致。").waitFor();
       await click("取消");
-      await p.getByRole("switch", { name: "$custom" }).click();
+      await click("第 2 行左侧：$custom");
+      await click("移除", "#overlay");
       await p.evaluate(() => go(0));
       assert.equal(await row.locator(".agentDetail small").first().innerText(), "Build");
       await p.evaluate(() => editAgentFields(hosts[0]));

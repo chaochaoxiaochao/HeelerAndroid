@@ -148,6 +148,10 @@ async function run() {
   pass("Android discovers Node.js + npm and offers installation on an empty host");
   const managed = !!process.env.PLUGIN_OFFLINE_CACHE;
   if (managed) {
+    // The disposable mirror holds a fixture commit in place of the pinned upstream one.
+    const mirror = require("node:child_process").execFileSync("git",
+      ["-C", home + "/mirror/ZingerLittleBee/Heeler.git", "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    vm.runInContext("pinnedPlugin.commit = " + JSON.stringify(mirror), ctx);
     const install = ctx.pluginActions(initial).find((action) => action.install);
     await ctx.runPluginAction(h, endpoint(h), install);
     const { found } = await ctx.inspectPlugin(h);
@@ -168,8 +172,6 @@ async function run() {
     for (const pkg of ["qrcode", "smol-toml"])
       assert(fs.existsSync(found.plugin_root + "/node_modules/" + pkg + "/package.json"));
     pass("Android invokes Herdr managed install using a file-only Git mirror and real offline npm ci");
-    assert.equal(await ctx.publishedPluginVersion(h), "0.13.0");
-    pass("Android update preflight fetches the fixture release ref and reads its manifest over SSH");
     await rpc(h, "plugin.disable", { plugin_id: "heeler" });
   } else {
     // Link the entire manifest offline, including the real startup, action, popup and event handlers.

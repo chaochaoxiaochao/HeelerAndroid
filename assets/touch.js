@@ -5,17 +5,40 @@ const paneButtons = new WeakMap();
 const statusFilter = new Set();
 const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const normalStatus = s => s === "working" ? "running" : (s || "unknown");
-let pins = [], swipe = null, gesture = null;
+let pins = [], workspacePins = [], swipe = null, gesture = null;
 function resetTouches() {
   closeSwipe();
   statusFilter.clear();
   pins = [];
+  workspacePins = [];
   if (!demo) {
-    try {
-      const saved = JSON.parse(localStorage.heelerPins || "[]");
-      if (Array.isArray(saved)) pins = saved.filter(k => typeof k === "string").slice(0,500);
-    } catch {}
+    const load = key => {
+      try {
+        const saved = JSON.parse(localStorage[key] || "[]");
+        if (Array.isArray(saved)) return saved.filter(k => typeof k === "string").slice(0,500);
+      } catch {}
+      return [];
+    };
+    pins = load("heelerPins");
+    workspacePins = load("heelerWorkspacePins");
   }
+}
+// iOS PinnedWorkspacesStore: a pinned workspace lifts its Agents and
+// Terminals above others, ranked by pin order, after individually pinned rows.
+const workspaceKey = p => (p.workspace ?? p.group) == null ? "" :
+  JSON.stringify([p.host.id,p.backend,p.core?.session,p.workspace ?? p.group]);
+const isWorkspacePinned = p => !!workspaceKey(p) && workspacePins.includes(workspaceKey(p));
+function workspaceOrder(a,b) {
+  const pos = p => isWorkspacePinned(p) ? workspacePins.indexOf(workspaceKey(p)) : workspacePins.length;
+  return pos(a) - pos(b);
+}
+function setWorkspacePin(p,on) {
+  const key = workspaceKey(p);
+  if (!key) return;
+  workspacePins = workspacePins.filter(k => k !== key);
+  if (on) workspacePins.unshift(key);
+  workspacePins.length = Math.min(workspacePins.length,500);
+  if (!demo) try { localStorage.heelerWorkspacePins = JSON.stringify(workspacePins); } catch { toast("置顶只在本次运行中生效"); }
 }
 const pinKey = p => JSON.stringify([p.host.id,p.backend,p.core?.session,p.key]);
 const isPinned = p => p.agent && pins.includes(pinKey(p));
@@ -142,9 +165,17 @@ function rowMenu(entry) {
     return fn(latest);
   },"");
   let body = p.agent ? option(pinned ? "pin-off" : "pin",pinned ? "取消置顶" : "置顶",() => togglePin(entry)) : "";
+  if (!chip && workspaceKey(p)) {
+    const on = isWorkspacePinned(p);
+    body += option(on ? "pin-off" : "pin",on ? "取消置顶工作区" : "置顶工作区",v => {
+      setWorkspacePin(v,!on);
+      refresh();
+    });
+  }
   if (!chip) {
     if (canClose(p) && ((p.agent && p.backend !== "core") || p.backend === "tmux"))
       body += option("square-pen",p.backend === "tmux" ? "重命名窗口" : "重命名",v => renamePane(v,id));
+    if (renamesTab(p)) body += option("square-pen","重命名标签",v => renameTab(v,id));
     if (!p.agent || p.host.backends?.some(b => ["Herdr TUI","Herdr Core","Tmux"].includes(b)))
       body += option("plus",p.agent ? "新建 Agent" : "在此目录新建终端",v => newPane(p.agent,v));
     const copy = text => call("copy",{text}).then(() => toast("已复制"));
@@ -194,6 +225,186 @@ function reveal(g,dx) {
   swipe.button.style.transform = "translateX(" + (right ? shift : -shift) + "px)";
   swipe.full = shift >= Math.max(120,width*.63);
   swipe.tray.classList.toggle("full",swipe.full);
+}
+// xterm 6 does not scroll on touch. As iOS TerminalTouchScroll does, a
+// vertical drag scrolls local scrollback on the normal screen, and otherwise
+// becomes wheel reports when the program tracks the mouse, or arrow keys.
+// Remote TUIs (herdr, Pi) own their history: one wheel notch per row.
+function wheelRows(el,term,rows,x,y) {
+  const screen = el.querySelector(".xterm-screen");
+  if (!screen || !rows) return;
+  // xterm drops a report from outside the grid. Clamp a finger on the margins.
+  const r = screen.getBoundingClientRect();
+  const inside = (v,start,size) => Math.max(start+2,Math.min(start+size-2,v));
+  x = inside(x ?? r.left + r.width/2,r.left,r.width);
+  y = inside(y ?? r.top + r.height/3,r.top,r.height);
+  // The composer and key panel make xterm read-only, which also discards its
+  // wheel reports. Reading history must work in every input mode.
+  const locked = term.options.disableStdin;
+  term.options.disableStdin = false;
+  term.scrolling = true;
+  try {
+    for (let i = Math.abs(rows); i > 0; i--)
+      screen.dispatchEvent(new WheelEvent("wheel",{deltaY:Math.sign(rows),deltaMode:WheelEvent.DOM_DELTA_LINE,
+        clientX:x,clientY:y,bubbles:true,cancelable:true}));
+  } finally {
+    term.scrolling = false;
+    term.options.disableStdin = locked;
+  }
+}
+function bindTerminalScroll(el,term) {
+  let drag = null, rest = 0, glide = 0;
+  const stop = () => { cancelAnimationFrame(glide); glide = 0; };
+  const line = () => (el.querySelector(".xterm-screen")?.clientHeight || 0) / term.rows;
+  function scroll(dy,x,y) {
+    const size = line();
+    if (!size) return;
+    rest += dy;
+    const rows = -Math.trunc(rest/size);
+    rest += rows*size;
+    if (!rows) return;
+    if (term.buffer.active.type === "normal" && term.modes.mouseTrackingMode === "none")
+      return term.scrollLines(rows);
+    wheelRows(el,term,Math.sign(rows)*Math.min(Math.abs(rows),3),x,y);
+    if (typeof noteRemoteScroll === "function") noteRemoteScroll(term,rows < 0);
+  }
+  el.addEventListener("touchstart",e => {
+    stop();
+    rest = 0;
+    const t = e.touches[0];
+    drag = e.touches.length === 1 ? {x:t.clientX,y:t.clientY,last:t.clientY,time:performance.now(),v:0,axis:""} : null;
+  },{passive:true,capture:true});
+  el.addEventListener("touchmove",e => {
+    if (term.selecting) return void (drag = null);
+    if (!drag || e.touches.length !== 1) return void (drag = null);
+    const t = e.touches[0];
+    if (!drag.axis) {
+      const dx = t.clientX-drag.x, dy = t.clientY-drag.y;
+      if (Math.hypot(dx,dy) < 8) return;
+      drag.axis = Math.abs(dy) > Math.abs(dx) ? "y" : "x";
+    }
+    if (drag.axis !== "y") return;
+    if (e.cancelable) e.preventDefault();
+    const now = performance.now(), dy = t.clientY-drag.last;
+    drag.v = .8*dy/Math.max(1,now-drag.time) + .2*drag.v;
+    drag.last = t.clientY;
+    drag.time = now;
+    drag.at = [t.clientX,t.clientY];
+    scroll(dy,...drag.at);
+  },{passive:false,capture:true});
+  el.addEventListener("touchend",() => {
+    const g = drag;
+    drag = null;
+    if (g?.axis !== "y" || Math.abs(g.v) < .3 || matchMedia("(prefers-reduced-motion:reduce)").matches) return;
+    let v = g.v, time = performance.now();
+    const frame = now => {
+      scroll(v*(now-time),...g.at);
+      time = now;
+      v *= .95;
+      glide = Math.abs(v) > .02 && el.isConnected ? requestAnimationFrame(frame) : 0;
+    };
+    glide = requestAnimationFrame(frame);
+  });
+  el.addEventListener("touchcancel",() => { drag = null; });
+}
+// As iOS (Ghostty) does: a long press selects the word under the finger, a
+// drag before lifting extends it, and lifting offers Copy and Select All.
+const wordBreak = /[\s()[\]{}<>"'`,;|│]/;
+function bindTerminalSelect(el,term) {
+  let hold = null, anchor = null, menu = null, ended = 0;
+  const screen = () => el.querySelector(".xterm-screen");
+  const cellAt = (x,y) => {
+    const r = screen().getBoundingClientRect(), b = term.buffer.active;
+    const col = Math.max(0,Math.min(term.cols-1,Math.floor((x-r.left)/(r.width/term.cols))));
+    const row = Math.max(0,Math.min(term.rows-1,Math.floor((y-r.top)/(r.height/term.rows))));
+    return {col,row:row+b.viewportY};
+  };
+  const word = ({col,row}) => {
+    const line = term.buffer.active.getLine(row);
+    const ch = i => line?.getCell(i)?.getChars() || " ";
+    if (line?.getCell(col)?.getWidth() === 0 && col > 0) col--;
+    if (wordBreak.test(ch(col))) return {row,start:col,end:col};
+    let start = col, end = col;
+    while (start > 0 && !wordBreak.test(ch(start-1))) start--;
+    while (end < term.cols-1 && (line.getCell(end+1)?.getWidth() === 0 || !wordBreak.test(ch(end+1)))) end++;
+    return {row,start,end};
+  };
+  const span = (a,b) => {
+    const [s,e] = a.row*term.cols+a.col <= b.row*term.cols+b.col ? [a,b] : [b,a];
+    term.select(s.col,s.row,(e.row-s.row)*term.cols+e.col-s.col+1);
+  };
+  const closeMenu = () => { menu?.remove(); menu = null; };
+  const clear = () => { closeMenu(); term.clearSelection(); };
+  const copy = () => {
+    const text = term.getSelection();
+    clear();
+    if (text) call("copy",{text}).then(() => toast("已复制"),showError);
+  };
+  function showMenu(y) {
+    closeMenu();
+    if (!term.hasSelection() || !el.isConnected) return;
+    menu = document.createElement("div");
+    menu.className = "termSelectMenu";
+    for (const [label,fn] of [["复制",copy],["全选",() => { term.selectAll(); showMenu(y); }]]) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.setAttribute("aria-label",label);
+      b.onclick = e => { e.stopPropagation(); fn(); };
+      menu.append(b);
+    }
+    el.append(menu);
+    const r = el.getBoundingClientRect();
+    menu.style.left = r.left + r.width/2 + "px";
+    menu.style.top = Math.max(r.top+4,Math.min(r.bottom-menu.offsetHeight-4,y-menu.offsetHeight-28)) + "px";
+  }
+  el.addEventListener("touchstart",e => {
+    clearTimeout(hold?.timer);
+    hold = null;
+    if (menu?.contains(e.target)) return;
+    if (term.hasSelection()) { clear(); ended = performance.now(); return; }
+    if (e.touches.length !== 1 || !screen()) return;
+    const t = e.touches[0], h = hold = {x:t.clientX,y:t.clientY};
+    h.timer = setTimeout(() => {
+      if (hold !== h || !el.isConnected) return;
+      term.selecting = true;
+      anchor = word(cellAt(h.x,h.y));
+      term.select(anchor.start,anchor.row,anchor.end-anchor.start+1);
+      haptic();
+    },500);
+  },{passive:true,capture:true});
+  el.addEventListener("touchmove",e => {
+    const t = e.touches[0];
+    if (term.selecting && anchor && t) {
+      if (e.cancelable) e.preventDefault();
+      const c = cellAt(t.clientX,t.clientY);
+      const before = c.row < anchor.row || (c.row === anchor.row && c.col < anchor.start);
+      span(before ? {col:anchor.end,row:anchor.row} : {col:anchor.start,row:anchor.row},c);
+      hold.y = t.clientY;
+    } else if (hold && t && Math.hypot(t.clientX-hold.x,t.clientY-hold.y) > 10) {
+      clearTimeout(hold.timer);
+      hold = null;
+    }
+  },{passive:false,capture:true});
+  const end = () => {
+    clearTimeout(hold?.timer);
+    if (term.selecting) {
+      term.selecting = false;
+      ended = performance.now();
+      showMenu(hold?.y ?? 0);
+    }
+    hold = anchor = null;
+  };
+  el.addEventListener("touchend",end,true);
+  el.addEventListener("touchcancel",end,true);
+  // The click that follows a long press or a dismissing tap must not focus
+  // the keyboard or reach the remote program.
+  el.addEventListener("click",e => {
+    if (performance.now()-ended < 700 && !menu?.contains(e.target)) e.stopImmediatePropagation();
+  },true);
+  // xterm moves and focuses its textarea on contextmenu, which opens the
+  // keyboard; Android fires it for every long press.
+  el.addEventListener("contextmenu",e => { e.preventDefault(); e.stopPropagation(); },true);
+  term.onScroll(closeMenu);
 }
 function bindTerminalTaps(el,term,p) {
   const viewport = el.querySelector(".xterm-viewport");
@@ -289,6 +500,14 @@ document.addEventListener("pointerdown",e=>{
   swallowed = null;
   const button=e.target.closest("button"), entry=paneButtons.get(button);
   const g={x:e.clientX,y:e.clientY,pointer:e.pointerId,started:performance.now(),entry,button};
+  if (swipe && e.target.closest(".swipeTray")) {
+    if (button) {
+      g.kind = "tray";
+      gesture = g;
+      button.classList.add("tracking");
+    }
+    return;
+  }
   if (swipe && !e.target.closest(".swipeTray")) {
     const tappedOpenRow = swipe.wrap.contains(e.target);
     closeSwipe();
@@ -315,6 +534,13 @@ document.addEventListener("pointermove", e=>{
   const g=gesture;
   if (!g || e.pointerId!==g.pointer || g.held) return;
   const dx=e.clientX-g.x,dy=e.clientY-g.y;
+  if (g.kind==="tray") {
+    if (Math.hypot(dx,dy)>=24) {
+      g.button?.classList.remove("tracking");
+      cancelGesture();
+    }
+    return;
+  }
   if (!g.dragging) {
     if (Math.hypot(dx,dy)<9) return;
     clearTimeout(g.timer);
@@ -344,7 +570,27 @@ document.addEventListener("pointerup", e=>{
   clearTimeout(g.timer);
   gesture=null;
   g.button?.classList.remove("tracking");
+  if (g.kind==="tray") {
+    const active = swipe;
+    const dx = e.clientX - g.x, dy = e.clientY - g.y;
+    const hit = active && active.tray.contains(g.button) &&
+      (Math.hypot(dx, dy) < 24 || g.button.contains(document.elementFromPoint(e.clientX, e.clientY)));
+    if (hit) {
+      // Android WebView can drop synthetic click right after a horizontal swipe;
+      // also swallow any trailing synthetic click so it cannot dismiss the sheet.
+      blockClick({ dragging: true });
+      swipeAction(active);
+    }
+    return;
+  }
   if (g.held) return blockClick(g);
+  if (g.kind==="tray") {
+    if (Math.hypot(dx,dy)>=24) {
+      g.button?.classList.remove("tracking");
+      cancelGesture();
+    }
+    return;
+  }
   if (!g.dragging) {
     if (g.button && !g.button.contains(document.elementFromPoint(e.clientX,e.clientY))) blockClick(g);
     return;

@@ -1,4 +1,6 @@
-# Heeler Android 0.2.15 复核清单
+# Heeler Android 0.2.16 复核清单
+
+0.2.16 新增[Pi 信任确认回归](tests/pi-trust.cjs)和[插件固定版本检查](tests/ci/plugin_pin.sh)。自动重连与右下角主机状态对齐 iPhone 版，电脑端插件固定为 0.13.0，不再提供更新。未实现依赖新版插件的功能。
 
 0.2.15 新增[通知跳转回归](tests/pages/notification-open.cjs)、[主机保留窗口与多设备测试](tests/functional/push-host.md)及[Android 系统通知验证](tests/device/remote.md)。旧版表格中的通知待办保留作历史记录。单条提醒只打开已验证的 Agent 对话，汇总不指向单个 Agent。被主机淘汰的内容无法恢复。
 

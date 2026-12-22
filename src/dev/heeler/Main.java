@@ -40,6 +40,26 @@ public class Main extends Activity {
   private final TerminalWindow terminalWindow = new TerminalWindow(this);
   int picker;
   JSONObject pending;
+  int cameraPhotoRequest;
+  JSONObject cameraPhotoPending;
+  Uri cameraPhotoUri;
+  final Map<String, Attachment> attachments = new ConcurrentHashMap<>();
+  final ExecutorService uploads = Executors.newSingleThreadExecutor();
+
+  static final class Attachment {
+
+    final String host, name;
+    final Uri uri;
+    final long size;
+    volatile boolean cancelled;
+
+    Attachment(String host, Uri uri, String name, long size) {
+      this.host = host;
+      this.uri = uri;
+      this.name = name;
+      this.size = size;
+    }
+  }
   private Intent pendingAgentTap;
   private boolean pageReady;
   private int tapSerial;
@@ -163,6 +183,7 @@ public class Main extends Activity {
     if (bundle == null && AgentNotification.isTap(getIntent())) pendingAgentTap = getIntent();
     web.addJavascriptInterface(new Bridge(), "Android");
     web.loadUrl(ROOT + "index.html");
+    watchNetwork();
   }
 
   @Override
@@ -221,6 +242,7 @@ public class Main extends Activity {
     h.remove("password");
     h.remove("seed");
     h.remove("exp");
+    h.put("savedSignIn", prefs.contains("k" + h.optString("id")));
     return h;
   }
 
@@ -252,6 +274,82 @@ public class Main extends Activity {
     if (closed || !Objects.equals(hostTickets.get(id), ticket)) throw new IOException("连接已取消");
   }
 
+  final Map<Integer, CompletableFuture<JSONObject>> signIns = new ConcurrentHashMap<>();
+  final java.util.concurrent.atomic.AtomicInteger signInSerial = new java.util.concurrent.atomic.AtomicInteger();
+
+  JSONObject savedAnswers(String id) {
+    try {
+      return prefs.contains("k" + id) ? new JSONObject(new String(read("k" + id), UTF_8)) : new JSONObject();
+    } catch (Exception e) {
+      return new JSONObject();
+    }
+  }
+
+  // One sign-in to a Host. A remembered answer is given at most once per
+  // sign-in, saved only after the sign-in succeeds and forgotten if it fails.
+  // Answers the server hides while typing are never saved.
+  final class SignIn implements Remote.Asker {
+
+    final String id, host;
+    final JSONObject saved;
+    final Set<String> fromSaved = new HashSet<>();
+    final JSONObject toSave = new JSONObject();
+
+    SignIn(String id, String host) {
+      this.id = id;
+      this.host = host;
+      saved = savedAnswers(id);
+    }
+
+    public String[] ask(String name, String instruction, String[] prompts, boolean[] echo) {
+      if (prompts == null || prompts.length == 0) return new String[0];
+      boolean visible = true;
+      for (boolean e : echo) visible &= e;
+      String question = name + "\n" + instruction + "\n" + String.join("\n", prompts);
+      JSONArray known = saved.optJSONArray(question);
+      if (visible && known != null && known.length() == prompts.length && fromSaved.add(question)) {
+        String[] answers = new String[prompts.length];
+        for (int i = 0; i < answers.length; i++) answers[i] = known.optString(i);
+        return answers;
+      }
+      int request = signInSerial.incrementAndGet();
+      CompletableFuture<JSONObject> reply = new CompletableFuture<>();
+      signIns.put(request, reply);
+      try {
+        if (closed) return null;
+        emit("signInPrompt", request, host, name, instruction, new JSONArray(Arrays.asList(prompts)),
+          new JSONArray(echo), visible);
+        JSONObject answer = reply.get(150, TimeUnit.SECONDS);
+        JSONArray values = answer == null ? null : answer.optJSONArray("answers");
+        if (values == null || values.length() != prompts.length) return null;
+        String[] answers = new String[prompts.length];
+        for (int i = 0; i < answers.length; i++) answers[i] = values.optString(i);
+        if (visible && answer.optBoolean("remember")) toSave.put(question, values);
+        return answers;
+      } catch (Exception e) {
+        return null;
+      } finally {
+        signIns.remove(request);
+        emit("signInClosed", request);
+      }
+    }
+
+    void finish(boolean succeeded) {
+      try {
+        synchronized (signIns) {
+          JSONObject current = savedAnswers(id);
+          if (succeeded) for (Iterator<String> k = toSave.keys(); k.hasNext(); ) {
+            String q = k.next();
+            current.put(q, toSave.get(q));
+          }
+          else for (String q : fromSaved) current.remove(q);
+          if (current.length() == 0) prefs.edit().remove("k" + id).commit();
+          else save("k" + id, current.toString().getBytes(UTF_8));
+        }
+      } catch (Exception ignored) {}
+    }
+  }
+
   Object connect(JSONObject p, int ticket) throws Exception {
     String id = p.getString("id");
     JSONObject h;
@@ -270,6 +368,21 @@ public class Main extends Activity {
       }
       h.remove("keepPassword");
     }
+    // A second factor would ask again on every redial. Keep a live session.
+    Remote live = connections.get(id);
+    if (!editing && !h.has("seed") && live != null && live.session.isConnected()) {
+      try {
+        live.exec("true");
+        synchronized (hostTickets) {
+          requireCurrent(id, ticket);
+        }
+        return summary(h).put("home", live.home).put("socket", live.socket);
+      } catch (IOException e) {
+        if ("连接已取消".equals(e.getMessage())) throw e;
+      } catch (Exception e) {
+        // A dead transport falls through to a fresh connection.
+      }
+    }
     String jump = h.optString("jump");
     if (jump.equals(id)) throw new IOException("Invalid jump host");
     if (h.has("seed")) {
@@ -278,7 +391,8 @@ public class Main extends Activity {
       ) throw new IOException("Invalid or expired QR");
       h.put("hasPassword", !h.optString("password").isEmpty());
       h.remove("password");
-      Remote boot = new Remote(h, new Remote.Device(Base64.getUrlDecoder().decode(h.getString("seed"))));
+      Remote boot = new Remote(h, new Remote.Device(Base64.getUrlDecoder().decode(h.getString("seed"))),
+        new SignIn(id, h.optString("name", h.optString("addr"))));
       if (!jump.isEmpty()) boot.session.setProxy(new Jump(remote(jump).session));
       try {
         if (!boot.connect()) throw new IOException("Missing fingerprint");
@@ -292,10 +406,17 @@ public class Main extends Activity {
       h.remove("seed");
       h.remove("exp");
     }
-    Remote r = new Remote(h, device);
+    SignIn signIn = new SignIn(id, h.optString("name", h.optString("addr")));
+    Remote r = new Remote(h, device, signIn);
     try {
       if (!jump.isEmpty()) r.session.setProxy(new Jump(remote(jump).session));
-      if (!r.connect()) return new JSONObject().put("verify", r.pin.found);
+      try {
+        if (!r.connect()) return new JSONObject().put("verify", r.pin.found);
+      } catch (Exception e) {
+        if (String.valueOf(e.getMessage()).startsWith("Auth fail")) signIn.finish(false);
+        throw e;
+      }
+      signIn.finish(true);
       r.init(h.optString("sock"));
       Remote previous;
       synchronized (hostTickets) {
@@ -324,6 +445,31 @@ public class Main extends Activity {
     String id = p.optString("id"),
       t = p.optString("tid");
     switch (op) {
+      case "uploadCancel": {
+        Attachment a = attachments.remove(p.getString("token"));
+        if (a != null) a.cancelled = true;
+        return true;
+      }
+      case "uploadRetry": {
+        String token = p.getString("token");
+        Attachment a = attachments.get(token);
+        if (a == null) throw new IOException("The attachment is no longer available");
+        startUpload(token, a);
+        return true;
+      }
+      case "uploadPreview": {
+        Attachment a = attachments.get(p.getString("token"));
+        if (a == null) throw new IOException("The attachment is no longer available");
+        ImageDecoder.Source src = ImageDecoder.createSource(getContentResolver(), a.uri);
+        Bitmap b = ImageDecoder.decodeBitmap(src, (d, info, s) -> {
+          d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+          int max = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
+          if (max > 1280) d.setTargetSampleSize(1 + max / 1280);
+        });
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.JPEG, 88, out);
+        return "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP);
+      }
       case "licenses":
         try (
           BufferedReader r = new BufferedReader(new InputStreamReader(getAssets().open("NOTICE.txt"), UTF_8))
@@ -348,6 +494,9 @@ public class Main extends Activity {
         return true;
       case "pushAcknowledge":
         return PushService.acknowledge(this, id, p.getString("receipt"));
+      case "connected":
+        Remote known = connections.get(id);
+        return known != null && (p.optBoolean("probe") ? known.probe() : known.session.isConnected());
       case "delete":
       case "disconnect":
         Remote previous;
@@ -359,6 +508,7 @@ public class Main extends Activity {
             !prefs
               .edit()
               .remove("h" + id)
+              .remove("k" + id)
               .commit()
           ) throw new IOException("删除失败");
           previous = connections.remove(id);
@@ -404,7 +554,11 @@ public class Main extends Activity {
             term.run(NativePty::encode, data -> {
               if (closed || terminals.get(t) != term) return;
               try {
-                if (!slots.tryAcquire(30, TimeUnit.SECONDS)) throw new IllegalStateException("终端输出超时");
+                // A frozen or hidden WebView stops taking output. Hold the
+                // channel back instead of closing it.
+                while (!slots.tryAcquire(5, TimeUnit.SECONDS)) {
+                  if (closed || terminals.get(t) != term) return;
+                }
               } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new CancellationException();
@@ -487,8 +641,18 @@ public class Main extends Activity {
             .build()
         );
         return true;
+      case "signInAnswer": {
+        CompletableFuture<JSONObject> reply = signIns.get(p.getInt("request"));
+        return reply != null && reply.complete(p.has("answers") ? p : null);
+      }
+      case "signInForget":
+        synchronized (signIns) {
+          return prefs.edit().remove("k" + id).commit();
+        }
       case "exit":
-        runOnUiThread(() -> finish());
+        // Finishing destroys the activity and closes every SSH session. Leave
+        // like Home does, so returning finds the same connections.
+        runOnUiThread(() -> moveTaskToBack(true));
         return true;
       default:
         throw new IOException("Unknown action");
@@ -530,6 +694,40 @@ public class Main extends Activity {
     }
   }
 
+  void startCameraPhoto(int n, JSONObject req) {
+    if (checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+      cameraPhotoRequest = n;
+      cameraPhotoPending = req;
+      requestPermissions(new String[] { android.Manifest.permission.CAMERA }, 7);
+      return;
+    }
+    try {
+      if (picker != 0) throw new IOException("Busy");
+      ContentValues values = new ContentValues();
+      values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "IMG_" + System.currentTimeMillis() + ".jpg");
+      values.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+      if (android.os.Build.VERSION.SDK_INT >= 29) {
+        values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/Heeler");
+      }
+      Uri uri = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+      if (uri == null) throw new IOException("无法创建照片文件");
+      cameraPhotoUri = uri;
+      pending = req;
+      Intent i = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+        .putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+        .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      startActivityForResult(i, 4);
+      picker = n;
+    } catch (Exception e) {
+      if (cameraPhotoUri != null) {
+        try { getContentResolver().delete(cameraPhotoUri, null, null); } catch (Exception ignored) {}
+        cameraPhotoUri = null;
+      }
+      pending = null;
+      fail(n, e);
+    }
+  }
+
   @Override
   public void onRequestPermissionsResult(int code, String[] names, int[] results) {
     super.onRequestPermissionsResult(code, names, results);
@@ -542,6 +740,14 @@ public class Main extends Activity {
     if (code == 6) {
       if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) startScan(cameraRequest);
       else emit("reply", cameraRequest, null, "未开启相机权限，请从相册导入");
+    }
+    if (code == 7 && cameraPhotoRequest != 0) {
+      int id = cameraPhotoRequest;
+      JSONObject req = cameraPhotoPending;
+      cameraPhotoRequest = 0;
+      cameraPhotoPending = null;
+      if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) startCameraPhoto(id, req);
+      else emit("reply", id, null, "未开启相机权限");
     }
   }
 
@@ -605,18 +811,42 @@ public class Main extends Activity {
         runOnUiThread(() -> startScan(n));
         return;
       }
-      if (op.equals("upload") || op.equals("qr") || op.equals("speech")) {
+      if (op.equals("camera")) {
+        runOnUiThread(() -> {
+          try {
+            startCameraPhoto(n, new JSONObject(json));
+          } catch (Exception e) {
+            fail(n, e);
+          }
+        });
+        return;
+      }
+      if (op.equals("upload") || op.equals("photos") || op.equals("qr") || op.equals("speech")) {
         runOnUiThread(() -> {
           try {
             if (picker != 0) throw new IOException("Busy");
             pending = new JSONObject(json);
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-              .addCategory(Intent.CATEGORY_OPENABLE)
-              .setType(op.equals("qr") ? "image/*" : "*/*");
-            if (op.equals("speech")) i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(
-              RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-              RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            );
+            Intent i;
+            if (op.equals("speech")) {
+              i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+              );
+            } else if (op.equals("photos") && android.os.Build.VERSION.SDK_INT >= 33) {
+              i = new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES)
+                .putExtra(android.provider.MediaStore.EXTRA_PICK_IMAGES_MAX, android.provider.MediaStore.getPickImagesMaxLimit());
+            } else if (op.equals("photos")) {
+              i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/*", "video/*" })
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            } else {
+              i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(op.equals("qr") ? "image/*" : "*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, op.equals("upload"));
+            }
             startActivityForResult(i, op.equals("speech") ? 3 : op.equals("qr") ? 2 : 1);
             picker = n;
           } catch (Exception e) {
@@ -660,8 +890,14 @@ public class Main extends Activity {
     picker = 0;
     JSONObject p = pending;
     pending = null;
-    if (n == 0 || p == null || closed) return;
-    if (result != RESULT_OK || data == null) {
+    Uri captured = code == 4 ? cameraPhotoUri : null;
+    if (code == 4) cameraPhotoUri = null;
+    if (n == 0 || p == null || closed) {
+      if (captured != null) try { getContentResolver().delete(captured, null, null); } catch (Exception ignored) {}
+      return;
+    }
+    if (result != RESULT_OK || (code != 4 && data == null)) {
+      if (captured != null) try { getContentResolver().delete(captured, null, null); } catch (Exception ignored) {}
       emit("reply", n, "", null);
       return;
     }
@@ -672,8 +908,8 @@ public class Main extends Activity {
           emit("reply", n, results == null || results.isEmpty() ? "" : results.get(0), null);
           return;
         }
-        Uri uri = data.getData();
-        if (!"content".equals(uri.getScheme())) throw new IOException("Invalid URI");
+        Uri uri = code == 4 ? captured : data.getData();
+        if (code == 2 && (uri == null || !"content".equals(uri.getScheme()))) throw new IOException("Invalid URI");
         ContentResolver resolver = getContentResolver();
         if (code == 2) {
           ImageDecoder.Source src = ImageDecoder.createSource(resolver, uri);
@@ -695,24 +931,107 @@ public class Main extends Activity {
             null
           );
         } else {
-          String file = "attachment";
-          try (
-            android.database.Cursor c = resolver.query(
-              uri,
-              new String[] { OpenableColumns.DISPLAY_NAME },
-              null,
-              null,
-              null
-            )
-          ) {
-            if (c != null && c.moveToFirst()) file = c.getString(0);
+          List<Uri> uris = new ArrayList<>();
+          ClipData clip = code == 4 || data == null ? null : data.getClipData();
+          if (clip != null) for (int i = 0; i < clip.getItemCount(); i++) uris.add(clip.getItemAt(i).getUri());
+          else if (uri != null) uris.add(uri);
+          JSONArray items = new JSONArray();
+          for (Uri u : uris) {
+            if (u == null || !"content".equals(u.getScheme())) continue;
+            items.put(describe(resolver, u, p.getString("id")));
           }
-          try (InputStream in = resolver.openInputStream(uri)) {
-            emit("reply", n, remote(p.getString("id")).upload(in, file), null);
+          emit("reply", n, items, null);
+          for (int i = 0; i < items.length(); i++) {
+            String token = items.getJSONObject(i).getString("token");
+            startUpload(token, attachments.get(token));
           }
         }
       } catch (Exception e) {
         fail(n, e);
+      }
+    });
+  }
+
+  JSONObject describe(ContentResolver resolver, Uri uri, String host) throws Exception {
+    String name = "attachment";
+    long size = -1;
+    try (
+      android.database.Cursor c = resolver.query(
+        uri,
+        new String[] { OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE },
+        null,
+        null,
+        null
+      )
+    ) {
+      if (c != null && c.moveToFirst()) {
+        if (!c.isNull(0)) name = c.getString(0);
+        if (!c.isNull(1)) size = c.getLong(1);
+      }
+    }
+    String mime = resolver.getType(uri);
+    String token = UUID.randomUUID().toString();
+    attachments.put(token, new Attachment(host, uri, name, size));
+    JSONObject o = new JSONObject().put("token", token).put("name", name).put("size", size).put("mime", mime == null ? "" : mime);
+    if (mime != null && (mime.startsWith("image/") || mime.startsWith("video/"))) {
+      try {
+        Bitmap thumb = null;
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+          try {
+            thumb = resolver.loadThumbnail(uri, new android.util.Size(96, 96), null);
+          } catch (Throwable ignored) {}
+        }
+        if (thumb == null && mime.startsWith("image/")) {
+          ImageDecoder.Source src = ImageDecoder.createSource(resolver, uri);
+          thumb = ImageDecoder.decodeBitmap(src, (d, info, s) -> {
+            d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            int max = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
+            if (max > 192) d.setTargetSampleSize(1 + max / 192);
+          });
+        }
+        if (thumb != null) {
+          ByteArrayOutputStream out = new ByteArrayOutputStream();
+          thumb.compress(Bitmap.CompressFormat.JPEG, 80, out);
+          o.put("thumb", "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP));
+        }
+      } catch (Throwable ignored) {}
+      if (mime.startsWith("image/")) {
+        try (InputStream in = resolver.openInputStream(uri)) {
+          BitmapFactory.Options bounds = new BitmapFactory.Options();
+          bounds.inJustDecodeBounds = true;
+          BitmapFactory.decodeStream(in, null, bounds);
+          if (bounds.outWidth > 0) o.put("width", bounds.outWidth).put("height", bounds.outHeight);
+        } catch (Exception ignored) {}
+      }
+    }
+    return o;
+  }
+
+  void startUpload(String token, Attachment a) {
+    if (a == null) return;
+    a.cancelled = false;
+    uploads.execute(() -> {
+      if (a.cancelled || closed) return;
+      try (InputStream in = getContentResolver().openInputStream(a.uri)) {
+        long[] last = { 0 };
+        String path = remote(a.host).upload(
+          in,
+          a.name,
+          sent -> {
+            long now = System.currentTimeMillis();
+            if (a.size > 0 && now - last[0] >= 120) {
+              last[0] = now;
+              emit("uploadEvent", token, new JSONObject().put("progress", Math.min(1.0, (double) sent / a.size)));
+            }
+          },
+          () -> a.cancelled || closed
+        );
+        if (!a.cancelled) emit("uploadEvent", token, new JSONObject().put("path", path));
+      } catch (Exception e) {
+        if (a.cancelled) return;
+        try {
+          emit("uploadEvent", token, new JSONObject().put("error", e.getMessage() == null ? e.toString() : e.getMessage()));
+        } catch (JSONException ignored) {}
       }
     });
   }
@@ -734,14 +1053,35 @@ public class Main extends Activity {
     super.onDestroy();
   }
 
+  private String networkPath;
+  private android.net.ConnectivityManager.NetworkCallback networkWatch;
+
+  // A VPN keeps its own network while Wi-Fi and cellular swap beneath it, so
+  // compare the transports too, not only the default network.
+  private void watchNetwork() {
+    networkWatch = new android.net.ConnectivityManager.NetworkCallback() {
+      @Override
+      public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities c) {
+        String path = network + ":" + c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) +
+          c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
+        boolean changed = networkPath != null && !networkPath.equals(path);
+        networkPath = path;
+        if (changed) emit("networkChanged");
+      }
+    };
+    getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(networkWatch);
+  }
+
   private void releaseSession() {
     synchronized (hostTickets) {
       if (closed) return;
       closed = true;
       hostTickets.clear();
     }
+    if (networkWatch != null) getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(networkWatch);
     AgentStatus.update(this, null);
     if (scanner != null) scanner.finish("");
+    signIns.values().forEach(reply -> reply.complete(null));
     pool.execute(() -> connections.keySet().forEach(this::disconnect));
     pool.shutdown();
     keys.shutdown();

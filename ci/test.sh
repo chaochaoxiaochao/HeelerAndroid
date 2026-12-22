@@ -24,6 +24,7 @@ run_case() {
 }
 
 run_case protocol node tests/protocol.cjs
+run_case pi-trust node tests/pi-trust.cjs
 run_case core node tests/core/test.cjs
 run_case widget node tests/pages/widget025.cjs
 run_case status node tests/pages/status025.cjs
@@ -61,6 +62,8 @@ run_case theme030 node tests/pages/theme030.cjs "$out/theme030"
 run_case layout030 node tests/pages/layout030.cjs "$out/layout030"
 export TERMINAL030_QA="$out/terminal030"
 run_case terminal030 node tests/pages/terminal030.cjs
+run_case stable035 node tests/pages/stable035.cjs
+run_case attach034 node tests/pages/attach034.cjs
 run_case usage node tests/pages/usage025.cjs "$out/usage"
 run_case usage031 node tests/pages/usage031.cjs "$out/usage031"
 run_case pages node tests/pages/capture.cjs "$out/pages"

@@ -107,6 +107,8 @@ function fromSnapshot(host, s) {
       terminal: p.terminal_id,
       session: v.agent_session,
       workspace: p.workspace_id,
+      tabID: tab && tab.id === workspace ? v.tab_id ?? p.tab_id : null,
+      tabLabel: tab && tab.id === workspace ? tab.label : null,
       group: spaces.get(p.workspace_id) || p.workspace_id,
       // Keep the display fields separate from the names used by attach and search.
       sidebar: a && {
@@ -261,8 +263,16 @@ async function inventory(h) {
         let snapshot = (await rpc(h, "session.snapshot")).snapshot;
         items = fromSnapshot(h, snapshot);
         detected.push("Herdr TUI");
+        h.herdrMisses = 0;
       } catch (e) {
         h.warning = "Herdr · " + e.message;
+        // One slow reply must not empty the list under an open terminal.
+        const known = (h.items || []).filter((p) => p.backend === "herdr");
+        h.herdrMisses = (h.herdrMisses || 0) + 1;
+        if (known.length && h.herdrMisses < 3) {
+          items = known;
+          detected.push("Herdr TUI");
+        }
       }
     }
     if (tmux.startsWith("tmux\n")) {
@@ -305,6 +315,7 @@ async function inventory(h) {
           }).catch(showError);
       }
     }
+    if (typeof closingPanes === "object") items = items.filter((p) => !closingPanes.has(targetID(p)));
     h.items = items;
     if (Date.now() - (h.lastGit || 0) > 30000) {
       h.lastGit = Date.now();
@@ -321,12 +332,20 @@ async function inventory(h) {
       }
     }
   } catch (e) {
+    // A slow command is not a lost connection. SSH keepalive decides that;
+    // until then keep the last list and try again on the next poll.
+    if (h.online && (await call("connected", { id: h.id }).catch(() => false)) === true) {
+      h.warning = e.message;
+      return;
+    }
     h.online = false;
+    h.wasOnline = true;
     if (typeof invalidateUsage === "function") invalidateUsage(h);
     h.warning = e.message;
     h.items = [];
   } finally {
     h.busy = false;
+    if (!h.online && !h.connecting && typeof scheduleReconnect === "function") scheduleReconnect(h);
   }
 }
 async function usageReport(h) {
@@ -824,6 +843,8 @@ const transcriptTools = new Map([
   ["WebSearch", "网页搜索"], ["WebFetch", "读取网页"], ["web_search", "网页搜索"],
   ["Task", "子任务"], ["Agent", "子任务"], ["spawn_agent", "子任务"],
   ["update_plan", "更新计划"], ["TodoWrite", "更新计划"],
+  ["bash", "执行命令"], ["read", "读取文件"], ["edit", "编辑文件"], ["write", "写入文件"],
+  ["grep", "搜索内容"], ["find", "查找文件"], ["ls", "查找文件"],
 ]);
 function transcriptDiff(changes, patch) {
   let added = 0, removed = 0, files = 0;
@@ -866,6 +887,27 @@ function transcriptExitCode(result) {
     if (!/^(Chunk ID|Wall time|Total output lines|Original token count): /.test(header)) break;
   }
 }
+// Pi JSONL is an append-only tree. Tag every record with its entry so rows
+// replay only the latest leaf's ancestry, not branches left by /tree.
+function piRecord(r, tool, message, records) {
+  const m = r.message;
+  if (r.type !== "message" || !m) return;
+  if (m.role === "user") message("user", m.content);
+  else if (m.role === "assistant") {
+    let text = [];
+    for (const block of Array.isArray(m.content) ? m.content : []) {
+      if (block?.type === "text") text.push(block);
+      else if (block?.type === "toolCall") {
+        message("assistant", text);
+        text = [];
+        tool(block.id, block.name);
+      }
+    }
+    message("assistant", text);
+    if (["stop", "length"].includes(m.stopReason)) records.push({ending:"done"});
+    else if (["aborted", "error"].includes(m.stopReason)) records.push({ending:"failed"});
+  } else if (m.role === "toolResult") tool(m.toolCallId, m.toolName, {is_error:m.isError === true});
+}
 function transcriptRecords(data, codex) {
   const records = [];
   function tool(id, name, result, diff = "") {
@@ -896,6 +938,15 @@ function transcriptRecords(data, codex) {
     try {
       r = JSON.parse(line);
     } catch {
+      continue;
+    }
+    if (codex === "pi") {
+      if (typeof r?.id !== "string") continue;
+      const from = records.length;
+      piRecord(r, tool, message, records);
+      for (let i = from; i < records.length; i++) records[i].entry = r.id;
+      const leaf = r.type === "model_usage" && typeof r.activeLeafId === "string" ? r.activeLeafId : r.id;
+      records.push({node:r.id, parent:typeof r.parentId === "string" ? r.parentId : null, leaf});
       continue;
     }
     if (!codex) {
@@ -957,6 +1008,14 @@ function transcriptRecords(data, codex) {
 // A result can precede its call in the loaded window. Reconcile by call ID
 // after joining pages, retaining row identity for scroll and disclosure state.
 function transcriptRows(records) {
+  const parents = new Map();
+  let leaf;
+  for (const rec of records) if (rec.node) { parents.set(rec.node, rec.parent); leaf = rec.leaf; }
+  if (parents.size) {
+    const chain = new Set();
+    while (leaf && parents.has(leaf) && !chain.has(leaf)) { chain.add(leaf); leaf = parents.get(leaf); }
+    records = records.filter(rec => !rec.node && (!rec.entry || chain.has(rec.entry)));
+  }
   const rows = [], calls = new Map(), prior = new Map();
   for (const rec of records) if (rec.id && rec.row) prior.set(rec.id, rec.row);
   const sources = new Set();
@@ -1031,17 +1090,18 @@ async function transcriptRange(p, path, start, end, expected) {
 // transfer metadata alone when unchanged and only the added bytes on growth.
 async function transcript(p, state = {}, older = false, active = () => true) {
   const ref = p.session;
-  if (!ref || !["codex", "claude", "claude-code"].includes(ref.agent)) return null;
-  const codex = ref.agent === "codex", id = ref.value;
-  const root = p.host.home + (codex ? "/.codex/sessions/" : "/.claude/projects/");
+  if (!ref || !["codex", "claude", "claude-code", "pi"].includes(ref.agent)) return null;
+  const codex = ref.agent === "codex", pi = ref.agent === "pi", format = pi ? "pi" : codex;
+  const id = typeof ref.value === "string" && ref.value.startsWith("~/") ? p.host.home + ref.value.slice(1) : ref.value;
+  const root = p.host.home + (pi ? "/.pi/agent/sessions/" : codex ? "/.codex/sessions/" : "/.claude/projects/");
   const key = JSON.stringify([p.host.id,root,ref.agent,ref.kind,id]);
   if (state.key !== key) {
     if (older) throw Error("会话已变化");
     let path;
     if (ref.kind === "path" && typeof id === "string" && id.startsWith(root) &&
-        !id.includes("/../") && id.endsWith(".jsonl")) path = id;
+        !/\/\.\.?\//.test(id) && id.endsWith(".jsonl")) path = id;
     else if (ref.kind === "id" && /^[a-zA-Z0-9_-]{8,100}$/.test(id)) {
-      const mask = codex ? "rollout-*-" + id + ".jsonl" : id + ".jsonl";
+      const mask = pi ? "*_" + id + ".jsonl" : codex ? "rollout-*-" + id + ".jsonl" : id + ".jsonl";
       path = (await exec(p.host, "find " + quote(root) + " -type f -name " + quote(mask) + " -print -quit")).trim();
     }
     if (!path?.startsWith(root) || /[\r\n\0]/.test(path) || !active()) return null;
@@ -1084,7 +1144,7 @@ async function transcript(p, state = {}, older = false, active = () => true) {
     boundary = newline < 0 ? bytes.length : newline + 1;
   }
   const decoder = new TextDecoder();
-  const decoded = transcriptRecords(decoder.decode(bytes.subarray(boundary)), codex);
+  const decoded = transcriptRecords(decoder.decode(bytes.subarray(boundary)), format);
   if (!append) {
     state.offset = start;
     state.head = start && boundary <= transcriptPageBytes ? bytes.slice(0, boundary) : null;
@@ -1102,7 +1162,7 @@ async function transcript(p, state = {}, older = false, active = () => true) {
     const records = append ? (state.records || []).slice(0, state.complete) : [];
     state.records = records.concat(decoded);
     state.complete = state.records.length - (state.open < end && state.open >= start + boundary
-      ? transcriptRecords(decoder.decode(bytes.subarray(state.open - start)), codex).length : 0);
+      ? transcriptRecords(decoder.decode(bytes.subarray(state.open - start)), format).length : 0);
   }
   if (older) state.complete += decoded.length;
   state.rows = transcriptRows(state.records);

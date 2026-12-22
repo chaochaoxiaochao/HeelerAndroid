@@ -8,7 +8,7 @@ button { touch-action: manipulation; }
 .paneRow.revealed > button { opacity:1; }
 .paneRow:has(> .tracking):not(.revealed) { background:#ffffff14; }
 .paneRow > button.tracking { background:#ffffff0c; opacity:1; }
-.swipeTray { position:absolute; top:0; bottom:0; overflow:hidden; color:white; }
+.swipeTray { position:absolute; top:0; bottom:0; z-index:2; overflow:hidden; color:white; touch-action:manipulation; }
 .swipeTray.leading { background:#ff9500; left:0; }
 .swipeTray.trailing { background:#ff3b30; right:0; }
 .swipeTray button { width:100%; height:100%; font-size:12px; font-weight:600; gap:2px; flex-direction:column; white-space:nowrap; }
@@ -46,6 +46,9 @@ button.tracking:not(:disabled) { opacity:.56; }
   *,*:after,*:before { animation-duration:.001ms!important; transition-duration:.001ms!important; scroll-behavior:auto!important; }
 }
 .detail #screen { touch-action:pan-y pinch-zoom; }
+/* bindTerminalScroll and bindZoom own every terminal touch. touch-action stops
+   inheriting at a scroller, so the xterm viewport needs it as well. */
+.detail #screen:not(.chat), .detail #screen:not(.chat) * { touch-action:none; }
 #overlay > .sheet.startMenu {
   position:absolute; right:max(14px,calc((100% - 770px)/2)); top:24px; margin:0;
   border-radius:25px; width:min(256px,90%); padding:6px; --card:transparent;
@@ -72,3 +75,4 @@ button.tracking:not(:disabled) { opacity:.56; }
 #resumeAction .primary {background:#0065cf}
 #resumeHint {display:flex;align-items:center;padding:6px 16px;background:#ffffff06}
 #resumeHint .grow {flex-direction:column;align-items:start;gap:0;text-align:left}
+.detail #screen .xterm-screen { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }

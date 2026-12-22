@@ -129,13 +129,21 @@ const assets = path.resolve(__dirname, "../../assets");
     await open();
     await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
     await tap("Enter");
+    await tap("Enter");
     assert.deepEqual(await writes(), []);
     await type("你好");
-    await p.waitForFunction(() => writes.length === 1);
-    await tap("Enter");
+    await p.waitForFunction(() => writes.length === 2);
+    await p.waitForTimeout(100);
     assert.deepEqual(await writes(), ["你好", "\r"]);
     assert.equal(await pending(), false);
-    console.log("PASS toolbar Enter never precedes the IME commit and works after candidate selection");
+    await cdp.send("Input.imeSetComposition", { text: "zai", selectionStart: 3, selectionEnd: 3 });
+    await tap("Enter");
+    await p.waitForTimeout(1700);
+    assert.deepEqual(await writes(), ["你好", "\r"]);
+    await type("在");
+    await p.waitForTimeout(100);
+    assert.deepEqual(await writes(), ["你好", "\r", "在"]);
+    console.log("PASS toolbar Enter waits for the IME commit once and is dropped if no commit follows");
 
     await open();
     await p.evaluate(() => {
