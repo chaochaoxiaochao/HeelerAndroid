@@ -471,14 +471,7 @@ public class Main extends Activity {
         return "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP);
       }
       case "licenses":
-        try (
-          BufferedReader r = new BufferedReader(new InputStreamReader(getAssets().open("NOTICE.txt"), UTF_8))
-        ) {
-          StringBuilder sb = new StringBuilder();
-          String line;
-          while ((line = r.readLine()) != null) sb.append(line).append((char) 10);
-          return sb.toString();
-        }
+        return readLicenses();
       case "list":
         JSONArray a = new JSONArray();
         for (String k : prefs.getAll().keySet()) if (k.startsWith("h")) a.put(summary(host(k.substring(1))));
@@ -1070,6 +1063,32 @@ public class Main extends Activity {
       }
     };
     getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(networkWatch);
+  }
+
+  private String readAsset(String name) throws IOException {
+    try (BufferedReader r = new BufferedReader(new InputStreamReader(getAssets().open(name), UTF_8))) {
+      StringBuilder sb = new StringBuilder();
+      String line;
+      while ((line = r.readLine()) != null) sb.append(line).append('\n');
+      return sb.toString().trim();
+    }
+  }
+
+  private String readLicenses() throws IOException {
+    String[][] sections = {
+      { null, "NOTICE.txt" },
+      { "Apache License 2.0", "LICENSE.txt" },
+      { "Third-Party Licenses", "THIRD_PARTY_LICENSES.txt" },
+      { "JetBrains Mono (SIL OFL 1.1)", "JetBrainsMono-OFL-1.1.txt" },
+      { "IBM Plex Mono (SIL OFL 1.1)", "IBMPlexMono-OFL-1.1.txt" },
+    };
+    StringBuilder sb = new StringBuilder();
+    for (String[] section : sections) {
+      if (sb.length() > 0) sb.append("\n\n");
+      if (section[0] != null) sb.append("====================\n").append(section[0]).append("\n====================\n\n");
+      sb.append(readAsset(section[1]));
+    }
+    return sb.append('\n').toString();
   }
 
   private void releaseSession() {
