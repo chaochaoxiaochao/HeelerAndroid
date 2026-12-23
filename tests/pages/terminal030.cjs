@@ -182,6 +182,8 @@ const assets = path.join(__dirname, "../../assets");
         ch.port1.postMessage("tport1:0:" + btoa("hi\x1b[?1016$p\x1b[cworld"));
         ch.port1.postMessage("staleTid:1:" + btoa("ignored"));
         await ackDone;
+        // Wait for rAF-coalesced 2nd chunk flush before restoring terminal.write.
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         return {acks, writes};
       } finally {
         terminal.write = origWrite;

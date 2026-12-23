@@ -323,7 +323,7 @@ function tapMouse(el, term, x, y) {
   return hitJumpBanner;
 }
 function bindTerminalScroll(el,term) {
-  let drag = null, rest = 0, glide = 0, dragRaf = 0, pendingDy = 0;
+  let drag = null, rest = 0, glide = 0, dragRaf = 0, pendingDy = 0, lastRemoteEmit = 0;
   let cachedRect = null, cachedLine = 0;
   const stop = () => {
     if (glide) { cancelAnimationFrame(glide); glide = 0; }
@@ -331,6 +331,12 @@ function bindTerminalScroll(el,term) {
     pendingDy = 0;
   };
   term.gliding = () => !!glide;
+  const isLocalScroll = () =>
+    term.buffer.active.type === "normal" && term.modes.mouseTrackingMode === "none";
+  const remoteCadenceMs = () => {
+    const rtt = typeof current === "object" ? current?.host?.ms || 0 : 0;
+    return rtt >= 140 ? 48 : rtt >= 60 ? 36 : 28;
+  };
   function refreshGeometry() {
     const screen = el.querySelector(".xterm-screen");
     if (!screen || !term.rows) { cachedRect = null; cachedLine = 0; return 0; }
@@ -338,33 +344,45 @@ function bindTerminalScroll(el,term) {
     cachedLine = cachedRect.height / term.rows;
     return cachedLine;
   }
-  function scroll(dy,x,y,maxRemoteRows = 5) {
+  function scroll(dy,x,y,maxRemoteRows = 6) {
     const size = cachedLine || refreshGeometry();
-    if (!size) return;
+    if (!size) return false;
     rest += dy;
     const rows = -Math.trunc(rest/size);
     rest += rows*size;
-    if (!rows) return;
-    if (term.buffer.active.type === "normal" && term.modes.mouseTrackingMode === "none")
-      return term.scrollLines(rows);
+    if (!rows) return false;
+    if (isLocalScroll()) {
+      term.scrollLines(rows);
+      return true;
+    }
     wheelRows(el,term,Math.sign(rows)*Math.min(Math.abs(rows),maxRemoteRows),x,y,cachedRect);
     if (typeof noteRemoteScroll === "function") noteRemoteScroll(term,rows < 0);
+    return true;
   }
-  function flushDrag() {
+  function flushDrag(now) {
     dragRaf = 0;
     if (!pendingDy || !drag?.at) { pendingDy = 0; return; }
+    if (!isLocalScroll()) {
+      const cadence = remoteCadenceMs();
+      if (lastRemoteEmit && now - lastRemoteEmit < cadence) {
+        dragRaf = requestAnimationFrame(flushDrag);
+        return;
+      }
+      lastRemoteEmit = now;
+    }
     const dy = pendingDy;
     pendingDy = 0;
-    scroll(dy, drag.at[0], drag.at[1], 5);
+    scroll(dy, drag.at[0], drag.at[1], 6);
   }
   el.addEventListener("touchstart",e => {
     stop();
     rest = 0;
+    lastRemoteEmit = 0;
     refreshGeometry();
     const t = e.touches[0];
     const now = performance.now();
     drag = e.touches.length === 1
-      ? {x:t.clientX,y:t.clientY,last:t.clientY,time:now,axis:"",samples:[{y:t.clientY,t:now}]}
+      ? {x:t.clientX,y:t.clientY,last:t.clientY,time:now,lastDy:0,axis:"",samples:[{y:t.clientY,t:now}]}
       : null;
   },{passive:true,capture:true});
   el.addEventListener("touchmove",e => {
@@ -381,9 +399,10 @@ function bindTerminalScroll(el,term) {
     const now = performance.now(), dy = t.clientY-drag.last;
     drag.last = t.clientY;
     drag.time = now;
+    drag.lastDy = dy;
     drag.at = [t.clientX,t.clientY];
     drag.samples.push({y:t.clientY,t:now});
-    while (drag.samples.length > 2 && now - drag.samples[0].t > 70) drag.samples.shift();
+    while (drag.samples.length > 2 && now - drag.samples[0].t > 45) drag.samples.shift();
     pendingDy += dy;
     if (!dragRaf) dragRaf = requestAnimationFrame(flushDrag);
   },{passive:false,capture:true});
@@ -395,29 +414,45 @@ function bindTerminalScroll(el,term) {
       // Flush remaining accumulated pixels synchronously on lift (preserves
       // full distance on fast or synthetic gestures before inertia begins).
       const size = cachedLine || refreshGeometry();
-      const approxRows = size ? Math.ceil(Math.abs(dy) / size) : 5;
-      scroll(dy, drag.at[0], drag.at[1], Math.min(Math.max(5, approxRows), 16));
+      const approxRows = size ? Math.ceil(Math.abs(dy) / size) : 6;
+      scroll(dy, drag.at[0], drag.at[1], Math.min(Math.max(6, approxRows), 16));
+      lastRemoteEmit = performance.now();
     }
     const g = drag;
     drag = null;
     if (g?.axis !== "y" || !g.at || matchMedia("(prefers-reduced-motion:reduce)").matches) return;
     const now = performance.now();
-    // Ignore stale lifts where the finger paused before releasing.
-    if (now - g.time > 90) return;
+    // If the finger paused or braked to rest before lifting, stop immediately
+    // with zero trailing inertia.
+    if (now - g.time > 45 || Math.abs(g.lastDy) < 0.5) return;
     const first = g.samples[0], last = g.samples[g.samples.length - 1];
     const span = Math.max(1, last.t - first.t);
     let v = (last.y - first.y) / span;
-    if (Math.abs(v) < 0.25) return;
-    let time = now;
+    const local = isLocalScroll();
+    const minLaunch = local ? 0.25 : 0.35;
+    if (Math.abs(v) < minLaunch) return;
+    // Clamp peak velocity so a remote TUI never accumulates a post-stop redraw backlog.
+    if (!local) v = Math.max(-2.6, Math.min(2.6, v));
+    const tau = local ? 300 : 165;
+    const stopV = local ? 0.025 : 0.12;
+    const maxEnd = local ? Infinity : now + 420;
+    const cadence = local ? 0 : remoteCadenceMs();
+    let time = now, bucketDy = 0, lastEmit = now;
     const frame = ts => {
       if (!el.isConnected) { glide = 0; return; }
       const dt = Math.min(34, Math.max(1, ts - time));
       time = ts;
-      scroll(v * dt, g.at[0], g.at[1], 5);
-      // Time-based exponential decay (tau = 320ms, matches ~0.95/frame at 60Hz
-      // and stays identical on 90Hz/120Hz displays).
-      v *= Math.exp(-dt / 320);
-      glide = Math.abs(v) > 0.025 ? requestAnimationFrame(frame) : 0;
+      bucketDy += v * dt;
+      v *= Math.exp(-dt / tau);
+      const done = Math.abs(v) <= stopV || ts >= maxEnd;
+      if (local || done || ts - lastEmit >= cadence) {
+        if (bucketDy) {
+          scroll(bucketDy, g.at[0], g.at[1], 6);
+          bucketDy = 0;
+          lastEmit = ts;
+        }
+      }
+      glide = done ? 0 : requestAnimationFrame(frame);
     };
     glide = requestAnimationFrame(frame);
   });
@@ -520,7 +555,7 @@ function bindTerminalSelect(el,term) {
   // xterm moves and focuses its textarea on contextmenu, which opens the
   // keyboard; Android fires it for every long press.
   el.addEventListener("contextmenu",e => { e.preventDefault(); e.stopPropagation(); },true);
-  term.onScroll(closeMenu);
+  return term.onScroll(closeMenu);
 }
 function bindTerminalTaps(el,term,p) {
   const viewport = el.querySelector(".xterm-viewport");

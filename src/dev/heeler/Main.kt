@@ -152,6 +152,7 @@ class Main : Activity() {
 
     @JvmField val terminals: MutableMap<String, Remote.Terminal> = ConcurrentHashMap()
     private val terminalSlots: MutableMap<String, Semaphore> = ConcurrentHashMap()
+    private val pendingScrollInput: MutableMap<String, StringBuilder> = ConcurrentHashMap()
     @Volatile private var streamPort: WebMessagePort? = null
     private var pendingStreamPort: WebMessagePort? = null
     // Allocate a ticket in bridge call order, before work can be reordered by the pool.
@@ -348,23 +349,40 @@ class Main : Activity() {
                         return
                     }
                     // Fire-and-forget scroll/wheel input ("i:<tid>:<payload>")
-                    // avoids JSONObject allocation and window.reply() UI round trips.
+                    // coalesces bursts queued behind an active SSH write into
+                    // one packet, avoiding JSON and window.reply() overhead.
                     if (data.startsWith("i:")) {
                         val sep = data.indexOf(':', 2)
                         if (sep > 2) {
                             val targetTid = data.substring(2, sep)
                             val payload = data.substring(sep + 1)
                             if (payload.isNotEmpty()) {
-                                try {
-                                    keys.execute {
-                                        if (!closed) {
-                                            try {
-                                                terminals[targetTid]?.send(payload)
-                                            } catch (_: Exception) {
+                                val scheduleDrain = synchronized(pendingScrollInput) {
+                                    val existing = pendingScrollInput[targetTid]
+                                    if (existing != null) {
+                                        existing.append(payload)
+                                        false
+                                    } else {
+                                        pendingScrollInput[targetTid] = StringBuilder(payload)
+                                        true
+                                    }
+                                }
+                                if (scheduleDrain) {
+                                    try {
+                                        keys.execute {
+                                            val merged = synchronized(pendingScrollInput) {
+                                                pendingScrollInput.remove(targetTid)?.toString()
+                                            }
+                                            if (!closed && !merged.isNullOrEmpty()) {
+                                                try {
+                                                    terminals[targetTid]?.send(merged)
+                                                } catch (_: Exception) {
+                                                }
                                             }
                                         }
+                                    } catch (_: RejectedExecutionException) {
+                                        synchronized(pendingScrollInput) { pendingScrollInput.remove(targetTid) }
                                     }
-                                } catch (_: RejectedExecutionException) {
                                 }
                             }
                         }
@@ -742,6 +760,7 @@ class Main : Activity() {
             "close" -> {
                 val removed = terminals.remove(t)
                 terminalSlots.remove(t)?.release(8)
+                synchronized(pendingScrollInput) { pendingScrollInput.remove(t) }
                 if (removed != null) {
                     try {
                         pool.execute {
@@ -1367,6 +1386,7 @@ class Main : Activity() {
         pendingStreamPort = null
         terminalSlots.values.forEach { it.release(8) }
         terminalSlots.clear()
+        synchronized(pendingScrollInput) { pendingScrollInput.clear() }
         hostManager.shutdown()
         pool.shutdown()
         keys.shutdown()

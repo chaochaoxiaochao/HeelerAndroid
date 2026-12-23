@@ -374,16 +374,46 @@ function ensureTermPoolHost() {
   termPoolHost = document.createElement("div");
   termPoolHost.id = "termPool";
   termPoolHost.setAttribute("aria-hidden", "true");
-  termPoolHost.style.cssText =
-    "position:fixed;left:-200vw;top:0;visibility:hidden;pointer-events:none;overflow:hidden;z-index:-1;";
+  // display:none removes parked xterm DOM subtrees completely from Blink's
+  // layout, paint and compositor layer trees until re-mounted.
+  termPoolHost.style.display = "none";
   document.body.append(termPoolHost);
   return termPoolHost;
+}
+function flushTermWriteQueue(term) {
+  if (!term) return;
+  if (term._writeRaf) {
+    cancelAnimationFrame(term._writeRaf);
+    term._writeRaf = 0;
+  }
+  const q = term._writeQueue;
+  term._writeQueue = null;
+  if (!q?.length) return;
+  let bytes;
+  if (q.length === 1) {
+    bytes = q[0];
+  } else {
+    let total = 0;
+    for (const c of q) total += c.length;
+    bytes = new Uint8Array(total);
+    let off = 0;
+    for (const c of q) {
+      bytes.set(c, off);
+      off += c.length;
+    }
+  }
+  term.write(bytes);
 }
 function disposeScreenListeners(term) {
   if (term?.previewHoldTimer) {
     clearTimeout(term.previewHoldTimer);
     term.previewHoldTimer = 0;
   }
+  if (term?._writeRaf) {
+    cancelAnimationFrame(term._writeRaf);
+    term._writeRaf = 0;
+  }
+  if (term?._writeQueue?.length) flushTermWriteQueue(term);
   if (!term?._screenDisposables) return;
   for (const d of term._screenDisposables) {
     try { d.dispose(); } catch (_) {}
@@ -441,10 +471,9 @@ function parkCurrentTerminal() {
   if (existing) dropPooledEntry(existing, true);
   disposeScreenListeners(terminal);
   terminal.onFirstLive = null;
-  const screenEl = $("#screen");
+  // Pause cursor blink while parked so hidden terminals trigger zero background timers/repaints.
+  terminal.options.cursorBlink = false;
   const wrapper = document.createElement("div");
-  wrapper.style.width = (screenEl?.clientWidth || 380) + "px";
-  wrapper.style.height = (screenEl?.clientHeight || 600) + "px";
   wrapper.append(terminal.element);
   ensureTermPoolHost().append(wrapper);
   const entry = {
@@ -3393,6 +3422,32 @@ function flushHeldPreview(term, active) {
     cb();
   }
 }
+function enqueueTermWrite(term, bytes, active) {
+  // Interactive single-chunk writes flush immediately (0ms latency).
+  // Subsequent chunks arriving within the same display frame (scroll bursts or
+  // TCP backlogs) merge into ONE xterm.write() on the next rAF so DomRenderer
+  // paints only the final screen state once per frame.
+  if (!active) {
+    term.write(bytes);
+    return;
+  }
+  if (!term._writeRaf && !term._writeQueue?.length) {
+    term.write(bytes);
+    term._writeRaf = requestAnimationFrame(() => {
+      term._writeRaf = 0;
+      if (term._writeQueue?.length) flushTermWriteQueue(term);
+    });
+    return;
+  }
+  if (!term._writeQueue) term._writeQueue = [];
+  term._writeQueue.push(bytes);
+  if (!term._writeRaf) {
+    term._writeRaf = requestAnimationFrame(() => {
+      term._writeRaf = 0;
+      flushTermWriteQueue(term);
+    });
+  }
+}
 function stream(id, b64, preFiltered) {
   if (!b64) return;
   const slot = termSlotByTid(id);
@@ -3416,7 +3471,7 @@ function stream(id, b64, preFiltered) {
     return;
   }
   term.hasLiveOutput = true;
-  term.write(bytes);
+  enqueueTermWrite(term, bytes, slot.active);
   if (slot.active && term.onFirstLive) {
     const cb = term.onFirstLive;
     term.onFirstLive = null;
@@ -3574,6 +3629,7 @@ async function openTerminal(p, takeover) {
     sentSeed = pooled.sentSeed || null;
     attachedAt = pooled.attachedAt || Date.now();
     term.element.style.transform = "";
+    term.options.cursorBlink = true;
     el.append(term.element);
     pooled.wrapper?.remove();
     fontReady = Promise.resolve();
@@ -3605,7 +3661,8 @@ async function openTerminal(p, takeover) {
   bindZoom(el, term);
   bindTerminalTaps(el, term, p);
   bindTerminalScroll(el, term);
-  bindTerminalSelect(el, term);
+  const selectDisp = bindTerminalSelect(el, term);
+  if (selectDisp) disposables.push(selectDisp);
   jumping = 0;
   syncFloat = null;
   typedLine = "";
@@ -3721,8 +3778,11 @@ async function openTerminal(p, takeover) {
   disposables.push(term.onCursorMove(slide));
   disposables.push(term.onResize(slide));
   if (pooled && tid) {
-    // Reattached warm pooled terminal at 0 ms: refresh canvas and sync size only if changed.
-    term.refresh(0, term.rows - 1);
+    // Reattached warm pooled terminal at 0 ms: refresh canvas on next animation
+    // frame after #screen layout settles and sync size only if changed.
+    requestAnimationFrame(() => {
+      if (terminal === term && el.isConnected) term.refresh(0, term.rows - 1);
+    });
     const size = term.cols + "x" + term.rows;
     if (size !== term.sentSize) {
       term.sentSize = size;
