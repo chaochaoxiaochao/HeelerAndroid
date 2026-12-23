@@ -681,9 +681,9 @@ function markSeen(p) {
     .finally(() => { p.seenPending = false; });
 }
 function focusHerdrAgent(p) {
-  // Always inform Herdr which non-blocked agent the user is viewing so active
-  // subagent tabs stay focused (preventing premature auto-close on completion).
-  if (demo || p.backend !== "herdr" || !p.agent || !p.id || p.status === "blocked") return;
+  // Sync Herdr focus whenever the user views any Herdr agent (regardless of
+  // status), keeping active/subagent tabs focused and clearing Done.
+  if (demo || p.backend !== "herdr" || !p.agent || !p.id) return;
   if (p.status === "done") {
     markSeen(p);
     return;
