@@ -252,9 +252,65 @@ function wheelRows(el,term,rows,x,y) {
     term.options.disableStdin = locked;
   }
 }
+function findJumpBanner(term, row) {
+  const line = term.buffer.active.getLine(term.buffer.active.viewportY + row);
+  if (!line) return null;
+  let s = "";
+  const cols = [];
+  for (let c = 0; c < term.cols; c++) {
+    const cell = line.getCell(c);
+    if (!cell || cell.getWidth() === 0) continue;
+    const ch = cell.getChars() || " ";
+    for (let k = 0; k < ch.length; k++) cols.push(c);
+    s += ch;
+  }
+  const m = /↓\s*Jump to latest message(?:\s*·\s*\S+)?/.exec(s);
+  if (!m) return null;
+  const start = cols[m.index] ?? 0;
+  const end = cols[Math.min(cols.length - 1, m.index + m[0].length - 1)] ?? start;
+  return { start, end };
+}
+// Forward a tap to a mouse-tracking remote TUI without focusing xterm's
+// textarea (so output-area taps work in every input mode without raising IME).
+function tapMouse(el, term, x, y) {
+  const screen = el.querySelector(".xterm-screen"), mouse = term._core?.coreMouseService;
+  if (!screen || !mouse?.areMouseEventsActive || !term.cols || !term.rows) return false;
+  const r = screen.getBoundingClientRect();
+  if (!r.width || !r.height) return false;
+  const clamp = (v, max) => Math.max(0, Math.min(max - 1, v));
+  let col = clamp(Math.floor((x - r.left) / (r.width / term.cols)), term.cols);
+  let row = clamp(Math.floor((y - r.top) / (r.height / term.rows)), term.rows);
+  let hitJumpBanner = false;
+  for (const offset of [0, -1, 1]) {
+    const candidate = row + offset;
+    if (candidate < 0 || candidate >= term.rows) continue;
+    const banner = findJumpBanner(term, candidate);
+    if (banner && col >= banner.start - 2 && col <= banner.end + 2) {
+      row = candidate;
+      col = Math.max(banner.start, Math.min(banner.end, col));
+      hitJumpBanner = true;
+      break;
+    }
+  }
+  const px = Math.round((col + 0.5) * (r.width / term.cols));
+  const py = Math.round((row + 0.5) * (r.height / term.rows));
+  const locked = term.options.disableStdin;
+  term.options.disableStdin = false;
+  term.scrolling = true;
+  try {
+    mouse.triggerMouseEvent({ col, row, x: px, y: py, button: 0, action: 1, ctrl: false, alt: false, shift: false });
+    mouse.triggerMouseEvent({ col, row, x: px, y: py, button: 0, action: 0, ctrl: false, alt: false, shift: false });
+  } finally {
+    term.scrolling = false;
+    term.options.disableStdin = locked;
+  }
+  if (hitJumpBanner && typeof noteJumpLive === "function") noteJumpLive(term);
+  return hitJumpBanner;
+}
 function bindTerminalScroll(el,term) {
   let drag = null, rest = 0, glide = 0;
   const stop = () => { cancelAnimationFrame(glide); glide = 0; };
+  term.gliding = () => !!glide;
   const line = () => (el.querySelector(".xterm-screen")?.clientHeight || 0) / term.rows;
   function scroll(dy,x,y) {
     const size = line();
@@ -425,29 +481,172 @@ function bindTerminalTaps(el,term,p) {
   };
   el.addEventListener("pointerdown",e => {
     const start = performance.now();
-    tap = e.isPrimary && e.button === 0 && start-scrolled >= 110 && !term.hasSelection()
+    tap = e.isPrimary && e.button === 0 && start-scrolled >= 110 && !term.hasSelection() &&
+      !term.gliding?.() && !e.target.closest(".termSelectMenu")
       ? {x:e.clientX,y:e.clientY,start} : null;
   },true);
   const moved = e => Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>10;
   el.addEventListener("pointermove",e => { if (tap && moved(e)) tap=null; },true);
   el.addEventListener("pointercancel",()=>{tap=null;});
-  const canFocus = e => current === p && tap && !term.hasSelection() &&
-    performance.now()-tap.start < 500 && !moved(e) && allowed(e.clientY);
-  // xterm focuses on synthetic mouse-down after a touch. Gate only the focus,
-  // leaving scrolling, selection and mouse reporting with the terminal.
+  const validTap = e => current === p && tap && !term.hasSelection() &&
+    performance.now()-tap.start < 500 && !moved(e);
+  const canFocus = e => validTap(e) && allowed(e.clientY);
+  // xterm focuses on synthetic mouse-down after a touch. Keep mousedown from
+  // focusing outside allowed rows, and forward mouse-tracking clicks via
+  // tapMouse() on click so they work in any input mode without raising IME.
   el.addEventListener("mousedown",e => {
-    if (!directMode || more || !canFocus(e)) e.stopPropagation();
+    if (!directMode || more || !canFocus(e) || term.modes.mouseTrackingMode !== "none") e.stopPropagation();
   },true);
   el.addEventListener("click",e => {
-    if (canFocus(e)) focusInput();
+    if (validTap(e)) {
+      const hitBanner = term.modes.mouseTrackingMode !== "none" && tapMouse(el, term, e.clientX, e.clientY);
+      if (!hitBanner && allowed(e.clientY)) focusInput();
+    }
     tap = null;
   });
 }
 
 
-// Track one pointer and choose the gesture only after movement has a direction.
-// Native vertical scroll takes precedence via touch-action and pointercancel.
-let swallowed = null;
+// Unified button tap, press-feedback, hold, and click-suppression layer.
+// One contact owns the press; fixed/floating chrome commits on touch release
+// with generous thumb-drift tolerance so WebView never drops fast edge taps,
+// while scrollable list/sheet buttons keep a tighter scroll-cancel threshold.
+const KEY_BUTTON_SELECTOR = ".keyline button,.shortcuts button,.chat-controls button";
+const FIXED_BUTTON_SELECTOR = "#termFloat > button,nav button,.caption button,#inputCard button:not(.chip)";
+const SCROLL_TAP_DRIFT = 9;
+const FIXED_TAP_DRIFT = 24;
+let suppressed = null;
+function haptic() {
+  window.Android?.call(0, "keyTap", "{}");
+}
+function suppressClick(target = null, ms = 650) {
+  suppressed = { target, until: performance.now() + ms };
+}
+function clearSuppressedClick(target = null) {
+  if (suppressed && (!target || suppressed.target === target)) suppressed = null;
+}
+function commitTouchTap(button, { haptic: pulse = false } = {}) {
+  if (!button?.isConnected || button.disabled) return false;
+  suppressClick(null, 450);
+  if (pulse) haptic();
+  button.click();
+  return true;
+}
+// Composable press-or-hold button (used by chat jump up/down).
+function bindHoldTap(button, { holdMs = 350, onHold, onTap }) {
+  let press = null;
+  const clear = () => {
+    if (!press) return;
+    clearTimeout(press.timer);
+    button.classList.remove("tracking");
+    press = null;
+  };
+  button.dataset.customTap = "1";
+  button.oncontextmenu = e => e.preventDefault();
+  button.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || e.button !== 0 || button.disabled) return;
+    clear();
+    clearSuppressedClick();
+    const p = press = { id: e.pointerId, x: e.clientX, y: e.clientY, held: false, cancelled: false };
+    button.classList.add("tracking");
+    p.timer = setTimeout(() => {
+      if (press !== p || !button.isConnected || button.hidden || button.disabled) return;
+      p.held = true;
+      button.classList.remove("tracking");
+      suppressClick(button);
+      onHold?.();
+    }, holdMs);
+  });
+  button.addEventListener("pointermove", e => {
+    const p = press;
+    if (!p || e.pointerId !== p.id || p.held || p.cancelled) return;
+    const dist = Math.hypot(e.clientX - p.x, e.clientY - p.y);
+    if (dist > 10) clearTimeout(p.timer);
+    if (dist >= FIXED_TAP_DRIFT) {
+      p.cancelled = true;
+      button.classList.remove("tracking");
+      suppressClick(button);
+    }
+  });
+  const end = e => {
+    const p = press;
+    if (!p || e.pointerId !== p.id) return;
+    clear();
+    if (p.held || p.cancelled) return;
+    if (e.type === "pointerup") {
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) >= FIXED_TAP_DRIFT) {
+        suppressClick(button);
+        return;
+      }
+      if (e.pointerType === "touch") commitTouchTap(button);
+    }
+  };
+  button.addEventListener("pointerup", end);
+  button.addEventListener("pointercancel", end);
+  button.addEventListener("click", e => {
+    if (!button.disabled) onTap?.(e);
+  });
+}
+// Composable edge-docked group: quick tap commits the child button (with 24px
+// thumb-drift tolerance), while a 400ms hold lifts and slides along the edge.
+function bindEdgeLift(group, { holdMs = 400, onMove, onDrop } = {}) {
+  let press = null;
+  group.dataset.customTap = "1";
+  group.oncontextmenu = e => e.preventDefault();
+  group.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    clearSuppressedClick();
+    const btn = e.target.closest("button");
+    const p = press = {
+      id: e.pointerId, x: e.clientX, y: e.clientY,
+      top: group.offsetTop, btn, lifted: false, cancelled: false,
+    };
+    btn?.classList.add("tracking");
+    p.timer = setTimeout(() => {
+      if (press !== p || !group.isConnected || group.hidden) return;
+      p.lifted = true;
+      p.btn?.classList.remove("tracking");
+      group.classList.add("lifted");
+      navigator.vibrate?.(12);
+      try { group.setPointerCapture(p.id); } catch {}
+    }, holdMs);
+  });
+  group.addEventListener("pointermove", e => {
+    const p = press;
+    if (!p || e.pointerId !== p.id) return;
+    const dy = e.clientY - p.y, dist = Math.hypot(e.clientX - p.x, dy);
+    if (!p.lifted) {
+      if (dist > 10) clearTimeout(p.timer);
+      if (dist >= FIXED_TAP_DRIFT && !p.cancelled) {
+        p.cancelled = true;
+        p.btn?.classList.remove("tracking");
+        suppressClick(p.btn || group);
+      }
+      return;
+    }
+    onMove?.(p.top + dy);
+  });
+  const end = e => {
+    const p = press;
+    if (!p || e.pointerId !== p.id) return;
+    clearTimeout(p.timer);
+    p.btn?.classList.remove("tracking");
+    press = null;
+    if (!p.lifted) {
+      if (e.type === "pointerup" && !p.cancelled && p.btn && !p.btn.hidden &&
+          Math.hypot(e.clientX - p.x, e.clientY - p.y) < FIXED_TAP_DRIFT &&
+          e.pointerType === "touch") {
+        commitTouchTap(p.btn);
+      }
+      return;
+    }
+    suppressClick(null, 600);
+    group.classList.remove("lifted");
+    onDrop?.(e.type === "pointerup");
+  };
+  group.addEventListener("pointerup", end);
+  group.addEventListener("pointercancel", end);
+}
 function cancelGesture() {
   if (!gesture) return;
   const g = gesture;
@@ -458,15 +657,23 @@ function cancelGesture() {
   if (g.kind === "row" && g.dragging) closeSwipe();
 }
 function blockClick(g) {
-  swallowed = {button:g.held || g.dragging ? null : g.button,until:performance.now()+650};
+  suppressClick(g.held || g.dragging ? null : g.button);
 }
 document.addEventListener("click", e => {
-  if (e.detail && swallowed && performance.now()<swallowed.until &&
-      (!swallowed.button || swallowed.button.contains(e.target))) {
-    swallowed = null;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    return;
+  if (e.detail) {
+    if (e.isTrusted && suppressed && performance.now() < suppressed.until &&
+        (!suppressed.target || suppressed.target.contains(e.target))) {
+      suppressed = null;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    const keyBtn = e.target.closest(KEY_BUTTON_SELECTOR);
+    if (keyBtn && (e.pointerType === "touch" || e.sourceCapabilities?.firesTouchEvents || keyBtn.disabled || overlay.childElementCount)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
   }
   const button = e.target.closest(".paneRow > button,.switcher .chip");
   const entry = paneButtons.get(button);
@@ -477,7 +684,14 @@ document.addEventListener("click", e => {
   }
 },true);
 document.addEventListener("mousedown",e=>{
-  if (e.target.closest(".switcher .chip,#inputCard .composerGrip")) e.preventDefault();
+  if (e.isTrusted && suppressed && performance.now() < suppressed.until &&
+      (!suppressed.target || suppressed.target.contains(e.target))) {
+    e.preventDefault();
+    return;
+  }
+  if (e.target.closest(
+    ".shortcuts button,#inputButtons button,.composer button,.terminal-pad button,.kbd-tabs button,.shellBar button,.switcher .chip,#inputCard .composerGrip,#termFloat button,.chatJump button"
+  )) e.preventDefault();
 },true);
 function holdMenu(g) {
   if (gesture!==g || g.held || !g.button.isConnected || overlay.childElementCount) return;
@@ -497,7 +711,7 @@ document.addEventListener("contextmenu",e=>{
 document.addEventListener("pointerdown",e=>{
   cancelGesture();
   if (!e.isPrimary || e.button!==0) return;
-  swallowed = null;
+  clearSuppressedClick();
   const button=e.target.closest("button"), entry=paneButtons.get(button);
   const g={x:e.clientX,y:e.clientY,pointer:e.pointerId,started:performance.now(),entry,button};
   if (swipe && e.target.closest(".swipeTray")) {
@@ -513,7 +727,7 @@ document.addEventListener("pointerdown",e=>{
     closeSwipe();
     if (tappedOpenRow) return blockClick(g);
   }
-  if (button?.disabled || e.target.closest(".keyline,.shortcuts,.chat-controls,.key-pages")) return;
+  if (button?.disabled || e.target.closest(".keyline,.shortcuts,.chat-controls,.key-pages,[data-custom-tap]")) return;
   const sheet=e.target.closest(".sheet");
   const inTop = sheet && !button && !e.target.closest("input,select,textarea") &&
     (e.clientY-sheet.getBoundingClientRect().top<28 || e.target.closest(".editNav,.bar"));
@@ -526,6 +740,8 @@ document.addEventListener("pointerdown",e=>{
     g.kind="grip"; g.surface=$("#inputCard");
   } else if (current && !overlay.childElementCount && !button && e.clientX<=24 && e.target.closest("#screen")) {
     g.kind="back"; g.surface=main; g.page=current;
+  } else if (button && button.matches(FIXED_BUTTON_SELECTOR)) {
+    g.kind="fixed";
   } else if (!button) return;
   gesture=g;
   button?.classList.add("tracking");
@@ -534,15 +750,15 @@ document.addEventListener("pointermove", e=>{
   const g=gesture;
   if (!g || e.pointerId!==g.pointer || g.held) return;
   const dx=e.clientX-g.x,dy=e.clientY-g.y;
-  if (g.kind==="tray") {
-    if (Math.hypot(dx,dy)>=24) {
-      g.button?.classList.remove("tracking");
+  if (g.kind==="tray" || g.kind==="fixed") {
+    if (Math.hypot(dx,dy)>=FIXED_TAP_DRIFT) {
+      if (g.button) blockClick(g);
       cancelGesture();
     }
     return;
   }
   if (!g.dragging) {
-    if (Math.hypot(dx,dy)<9) return;
+    if (Math.hypot(dx,dy)<SCROLL_TAP_DRIFT) return;
     clearTimeout(g.timer);
     g.button?.classList.remove("tracking");
     if (!g.kind || g.kind==="chip" ||
@@ -574,23 +790,22 @@ document.addEventListener("pointerup", e=>{
     const active = swipe;
     const dx = e.clientX - g.x, dy = e.clientY - g.y;
     const hit = active && active.tray.contains(g.button) &&
-      (Math.hypot(dx, dy) < 24 || g.button.contains(document.elementFromPoint(e.clientX, e.clientY)));
+      (Math.hypot(dx, dy) < FIXED_TAP_DRIFT || g.button.contains(document.elementFromPoint(e.clientX, e.clientY)));
     if (hit) {
-      // Android WebView can drop synthetic click right after a horizontal swipe;
-      // also swallow any trailing synthetic click so it cannot dismiss the sheet.
-      blockClick({ dragging: true });
+      suppressClick(null);
       swipeAction(active);
     }
     return;
   }
-  if (g.held) return blockClick(g);
-  if (g.kind==="tray") {
-    if (Math.hypot(dx,dy)>=24) {
-      g.button?.classList.remove("tracking");
-      cancelGesture();
-    }
+  if (g.kind==="fixed") {
+    const dx = e.clientX - g.x, dy = e.clientY - g.y;
+    const hit = g.button?.isConnected && !g.button.disabled &&
+      (Math.hypot(dx, dy) < FIXED_TAP_DRIFT || g.button.contains(document.elementFromPoint(e.clientX, e.clientY)));
+    if (!hit) return blockClick(g);
+    if (e.pointerType === "touch") commitTouchTap(g.button);
     return;
   }
+  if (g.held) return blockClick(g);
   if (!g.dragging) {
     if (g.button && !g.button.contains(document.elementFromPoint(e.clientX,e.clientY))) blockClick(g);
     return;

@@ -551,6 +551,12 @@ function noteRemoteScroll(term, older) {
   else reach.oldest = false;
   syncFloat?.();
 }
+function noteJumpLive(term) {
+  if (term !== terminal) return;
+  jumping = 0;
+  reach.live = true;
+  syncFloat?.();
+}
 // The bottom rows hold the editor and a spinner that repaints on its own.
 function remoteFrame(term) {
   const b = term.buffer.active, lines = [];
@@ -626,46 +632,15 @@ async function jumpTerm(direction) {
 // iOS edgeDockLift: a 0.4 s press lifts the tab, a drag slides it along the
 // edge, and the release that ends a lift is never a jump.
 function bindJumpTab(group) {
-  let press = null, liftEnd = 0;
-  group.addEventListener("click", e => {
-    if (performance.now() - liftEnd < 600) { e.stopPropagation(); e.preventDefault(); }
-  }, true);
-  group.oncontextmenu = e => e.preventDefault();
-  group.addEventListener("pointerdown", e => {
-    if (!e.isPrimary || e.button !== 0) return;
-    const p = press = {id: e.pointerId, y: e.clientY, top: group.offsetTop, lifted: false};
-    p.timer = setTimeout(() => {
-      if (press !== p) return;
-      p.lifted = true;
-      group.classList.add("lifted");
-      navigator.vibrate?.(12);
-      try { group.setPointerCapture(p.id); } catch {}
-    }, 400);
+  bindEdgeLift(group, {
+    holdMs: 400,
+    onMove: top => { group.style.top = Math.max(0, Math.min(group.lowest ?? 0, top)) + "px"; },
+    onDrop: committed => {
+      if (committed && group.lowest > 0)
+        localStorage.jumpDock = Math.min(1, Math.max(0, group.offsetTop / group.lowest)).toFixed(3);
+      syncFloat?.();
+    },
   });
-  group.addEventListener("pointermove", e => {
-    const p = press;
-    if (!p || e.pointerId !== p.id) return;
-    const dy = e.clientY - p.y;
-    if (!p.lifted) {
-      if (Math.abs(dy) > 10) { clearTimeout(p.timer); press = null; }
-      return;
-    }
-    group.style.top = Math.max(0, Math.min(group.lowest ?? 0, p.top + dy)) + "px";
-  });
-  const end = e => {
-    const p = press;
-    if (!p || e.pointerId !== p.id) return;
-    clearTimeout(p.timer);
-    press = null;
-    if (!p.lifted) return;
-    liftEnd = performance.now();
-    group.classList.remove("lifted");
-    if (e.type === "pointerup" && group.lowest > 0)
-      localStorage.jumpDock = Math.min(1, Math.max(0, group.offsetTop / group.lowest)).toFixed(3);
-    syncFloat?.();
-  };
-  group.addEventListener("pointerup", end);
-  group.addEventListener("pointercancel", end);
 }
 // Only scroll xterm's local transcript. Never synthesize cursor keys in the PTY.
 function scrollTerm(direction) {
@@ -1941,18 +1916,11 @@ function chatNavigation(el, pages = {}) {
   };
   for (const button of [up, down]) {
     const dir = button === up ? -1 : 1;
-    let timer, held;
-    button.onpointerdown = e => {
-      if (!e.isPrimary || e.button !== 0) return;
-      held = false;
-      timer = setTimeout(() => {
-        held = true;
-        jump(dir, true);
-      }, 350);
-    };
-    button.onpointerup = button.onpointercancel = button.onpointerleave = () => clearTimeout(timer);
-    button.oncontextmenu = e => e.preventDefault();
-    button.onclick = e => { if (!held || !e.detail) jump(dir, false); };
+    bindHoldTap(button, {
+      holdMs: 350,
+      onHold: () => jump(dir, true),
+      onTap: () => jump(dir, false),
+    });
   }
   el.addEventListener("scroll", sync, {passive:true});
   // stopDetail disconnects this observer on navigation. Follow a changing
@@ -1994,8 +1962,14 @@ function loadChat(p) {
     return;
   }
   const target = targetID(p), home = p.host.home;
+  const sessionKey = (row) => JSON.stringify(row?.session ?? null);
+  const initialSession = sessionKey(p);
   const mounted = () => el.isConnected && current === p && mode === "chat";
-  const live = () => mounted() && p.host.home === home && liveRow(p, target);
+  const live = () => {
+    if (!mounted() || p.host.home !== home) return null;
+    const row = liveRow(p, target);
+    return row && sessionKey(row) === initialSession ? row : null;
+  };
   // Bound layout work separately from the SSH byte window. A page of
   // one-line prompts can contain thousands of rows. Release it on navigation.
   const step = 100, limit = 3 * step;
@@ -2349,14 +2323,6 @@ document.addEventListener("focusout", (e) => {
     setTimeout(() => {
       if (!document.activeElement.matches("#draft,.xterm-helper-textarea")) updateSoft(false);
     }, 0);
-});
-document.addEventListener("mousedown", (e) => {
-  if (
-    e.target.closest(
-      ".shortcuts button,#inputButtons button,.composer button,.terminal-pad button,.kbd-tabs button,.shellBar button,.switcher .chip",
-    )
-  )
-    e.preventDefault();
 });
 function updateBar(p) {
   if (!$("#inputButtons")) return;
@@ -2822,14 +2788,12 @@ async function fillToolList(p, el, tab) {
 // One contact owns the press. Scrolling, swiping or losing the window must
 // suppress the click synthesized by WebView after pointerup.
 let heldKey = null;
-const suppressClicks = new WeakSet();
-const keySelector = ".keyline button,.shortcuts button,.chat-controls button";
 function cancelKey(hold) {
   clearTimeout(hold.timer);
   hold.cancelled = true;
   if (hold.button) {
     hold.button.classList.remove("key-down");
-    suppressClicks.add(hold.button);
+    suppressClick(hold.button);
   }
 }
 function clearRepeat(event) {
@@ -2853,19 +2817,11 @@ function clearRepeat(event) {
   if (!release || hold.cancelled || hold.repeated) return cancelKey(hold);
   // Chromium can omit the compatibility click just after a page swipe.
   // Commit touch keys on release and ignore any generated touch click.
-  const b = hold.button;
-  if (event.pointerType === "touch" && b?.isConnected && !b.disabled) {
-    suppressClicks.add(b);
-    haptic();
-    b.click();
-  }
-}
-function haptic() {
-  window.Android?.call(0, "keyTap", "{}");
+  if (event.pointerType === "touch") commitTouchTap(hold.button, { haptic: true });
 }
 document.addEventListener("pointerdown", (e) => {
   clearRepeat();
-  const b = e.target.closest(keySelector);
+  const b = e.target.closest(KEY_BUTTON_SELECTOR);
   const pager = e.target.closest(".key-pages");
   if ((!b && !pager) || !e.isPrimary || e.button !== 0 || b?.disabled || overlay.childElementCount) return;
   const hold = (heldKey = {
@@ -2873,7 +2829,7 @@ document.addEventListener("pointerdown", (e) => {
     bounds: b?.getBoundingClientRect(),
   });
   if (!b) return;
-  suppressClicks.delete(b);
+  clearSuppressedClick(b);
   b.classList.add("key-down");
   if (!b.matches('[aria-label="⌫"],.chat-controls [aria-label="退格"]')) return;
   hold.backspace = true;
@@ -2919,19 +2875,6 @@ for (const type of ["pointerup", "pointercancel", "blur", "pagehide"])
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) clearRepeat();
 });
-document.addEventListener(
-  "click",
-  (e) => {
-    if (!e.detail) return; // keyboard or accessibility activation
-    const b = e.target.closest(keySelector);
-    if (!b) return;
-    if (suppressClicks.delete(b) || e.pointerType === "touch" || e.sourceCapabilities?.firesTouchEvents || b.disabled || overlay.childElementCount) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-    }
-  },
-  true,
-);
 const terminalDrafts = new Map();
 const returnDisabled = new Set();
 const characterSegments =
