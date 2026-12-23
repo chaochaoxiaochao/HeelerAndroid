@@ -20,7 +20,8 @@ fs.mkdirSync(out,{recursive:true});
     const errors=[], writes=[];
     page.on("pageerror",e=>errors.push(e.message));
     await page.goto("https://heeler.invalid/index.html");
-    child = spawn("java",["-cp",dir+":libs/*:"+process.env.JSON_JAR,"dev.heeler.KeyFeed",dir,port,fp],
+    const cp = [dir, "libs/*", process.env.JSON_JAR, process.env.KOTLIN_STDLIB].filter(Boolean).join(":");
+    child = spawn("java",["-cp",cp,"dev.heeler.KeyFeed",dir,port,fp],
       {stdio:["pipe","pipe","inherit"]});
     await page.exposeFunction("writeLine",p=>{
       writes.push(p.text);

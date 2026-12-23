@@ -21,7 +21,24 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 KIT = Path(os.environ.get("HEELER_HOST_KIT", ROOT.parent / "Heeler-Host-Kit")).resolve()
-CP = str(ROOT / "libs/*") + ":" + str(Path(os.environ["JSON_JAR"]).resolve())
+def find_kotlin():
+    klib = os.environ.get("KOTLIN_LIB")
+    if not klib:
+        guser = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle"))
+        matches = sorted(guser.glob("wrapper/dists/gradle-8.9-bin/*/gradle-8.9/lib"))
+        if not matches:
+            raise RuntimeError("Set KOTLIN_LIB to the Kotlin or Gradle lib directory")
+        klib = str(matches[0])
+    stdlib = next(
+        p for p in sorted(Path(klib).glob("kotlin-stdlib*.jar"))
+        if not any(s in p.name for s in ("-jdk", "-sources", "-js"))
+    )
+    return Path(klib), stdlib
+
+
+KOTLIN_LIB, KOTLIN_STDLIB = find_kotlin()
+LIBS_CP = ":".join(str(p) for p in sorted((ROOT / "libs").glob("*.jar")))
+CP = LIBS_CP + ":" + str(Path(os.environ["JSON_JAR"]).resolve()) + ":" + str(KOTLIN_STDLIB)
 NODE = shutil.which("node")
 HERDR = shutil.which("herdr")
 SSHD = shutil.which("sshd")
@@ -146,7 +163,12 @@ def main(home):
     shutil.copytree(KIT / "plugin/src", home / "plugin/src")
     shutil.copy(KIT / "plugin/package.json", home / "plugin")
     (home / "plugin/node_modules").symlink_to(KIT / "heeler-pair/node_modules", target_is_directory=True)
-    sp.run(["javac", "--release", "11", "-cp", CP, "-d", home, "src/dev/heeler/Remote.java",
+    sp.run(["java", "-Xmx256m", "-cp", str(KOTLIN_LIB / "*"),
+            "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+            "-no-stdlib", "-no-reflect", "-jvm-target", "11",
+            "-classpath", CP, "-d", str(home), "src/dev/heeler/Remote.kt"],
+           cwd=ROOT, env=env, check=True, timeout=45)
+    sp.run(["javac", "--release", "11", "-cp", str(home) + ":" + CP, "-d", str(home),
             HERE / "pairing030.java"],
            cwd=ROOT, env=env, check=True, timeout=25)
     sp.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", home / "host"], env=env, check=True)

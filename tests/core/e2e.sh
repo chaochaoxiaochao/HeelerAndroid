@@ -16,7 +16,8 @@ printf '%s\n' "ListenAddress 127.0.0.1" "Port $port" "PidFile $d/pid" "HostKey $
 server=$!
 trap '"$core" server stop >/dev/null || true; kill "$server" 2>/dev/null || true; python3 -c "import shutil,sys;shutil.rmtree(sys.argv[1])" "$d"' EXIT
 "$core" server start
-javac --release 11 -cp "libs/*:$JSON_JAR" -d "$d" src/dev/heeler/{Remote,Jump}.java tests/core/CoreTest.java
+source tests/kotlin-env.sh
+compile_jvm "$d" "libs/*:$JSON_JAR" src/dev/heeler/Remote.kt src/dev/heeler/Jump.kt tests/core/CoreTest.java
 mkfifo "$d/requests"
-timeout 45 java -ea -cp "$d:libs/*:$JSON_JAR" dev.heeler.CoreTest "$d" "$port" "$fp" <"$d/requests" | CORE_E2E=1 timeout 40 node tests/core/test.cjs 3>"$d/requests"
+timeout 45 java -ea -cp "$d:libs/*:$JSON_JAR:$KOTLIN_STDLIB" dev.heeler.CoreTest "$d" "$port" "$fp" <"$d/requests" | CORE_E2E=1 timeout 40 node tests/core/test.cjs 3>"$d/requests"
 

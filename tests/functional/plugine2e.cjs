@@ -11,9 +11,10 @@ const { setTimeout: delay } = require("node:timers/promises");
 const [home, port, fp] = process.argv.slice(2);
 const user = os.userInfo().username;
 const socket = home + "/.config/herdr/herdr.sock";
+const cp = [home, "libs/*", process.env.JSON_JAR, process.env.KOTLIN_STDLIB].filter(Boolean).join(":");
 const java = spawn(
   "java",
-  ["-ea", "-cp", home + ":libs/*:" + process.env.JSON_JAR, "dev.heeler.Bridge", home],
+  ["-ea", "-cp", cp, "dev.heeler.Bridge", home],
   { stdio: ["pipe", "pipe", "inherit"] },
 );
 let finished = false;
