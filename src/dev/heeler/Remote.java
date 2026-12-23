@@ -4,6 +4,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.jcraft.jsch.*;
 import java.io.*;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.util.*;
@@ -170,8 +172,66 @@ final class Remote {
     public void showMessage(String message) {}
   }
 
+  /**
+   * JSch's Session.disconnect() is a no-op while isConnected is still false
+   * (during TCP connect or preauth handshake). Tracking the raw Socket lets
+   * cancel() unblock a stuck dial immediately.
+   */
+  static final class CancellableSocketFactory implements SocketFactory {
+
+    private final int connectTimeoutMs;
+    private volatile boolean cancelled;
+    private volatile Socket activeSocket;
+
+    CancellableSocketFactory(int connectTimeoutMs) {
+      this.connectTimeoutMs = connectTimeoutMs;
+    }
+
+    @Override
+    public Socket createSocket(String host, int port) throws IOException {
+      if (cancelled) throw new IOException("连接已取消");
+      Socket s = new Socket();
+      activeSocket = s;
+      if (cancelled) {
+        try { s.close(); } catch (IOException ignored) {}
+        throw new IOException("连接已取消");
+      }
+      try {
+        s.connect(new InetSocketAddress(host, port), connectTimeoutMs);
+      } catch (IOException e) {
+        try { s.close(); } catch (IOException ignored) {}
+        throw e;
+      }
+      if (cancelled) {
+        try { s.close(); } catch (IOException ignored) {}
+        throw new IOException("连接已取消");
+      }
+      return s;
+    }
+
+    @Override
+    public InputStream getInputStream(Socket socket) throws IOException {
+      return socket.getInputStream();
+    }
+
+    @Override
+    public OutputStream getOutputStream(Socket socket) throws IOException {
+      return socket.getOutputStream();
+    }
+
+    void cancel() {
+      cancelled = true;
+      Socket s = activeSocket;
+      if (s != null) {
+        try { s.close(); } catch (IOException ignored) {}
+      }
+    }
+  }
+
   final Session session;
   final Pin pin;
+  private final CancellableSocketFactory sockets = new CancellableSocketFactory(12000);
+  private volatile Proxy activeJump;
   String socket, home;
 
   Remote(JSONObject h, Device device) throws Exception {
@@ -196,8 +256,24 @@ final class Remote {
       "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256"
     );
     if (!password.isEmpty()) session.setPassword(password);
+    session.setSocketFactory(sockets);
     session.setServerAliveInterval(15000);
     session.setServerAliveCountMax(3);
+  }
+
+  void setJump(Proxy jump) {
+    activeJump = jump;
+    session.setProxy(jump);
+  }
+
+  /** Abort an in-flight TCP/preauth dial or disconnect an established session immediately. */
+  void cancel() {
+    sockets.cancel();
+    Proxy jump = activeJump;
+    if (jump != null) {
+      try { jump.close(); } catch (Exception ignored) {}
+    }
+    try { session.disconnect(); } catch (Exception ignored) {}
   }
 
   boolean connect() throws Exception {
@@ -267,7 +343,7 @@ final class Remote {
     return request(ch, null);
   }
 
-  /** Asks the server for a reply and drops the session when none comes in 5 s. */
+  /** Asks the server for a reply and drops the session when none comes in 3 s. */
   boolean probe() {
     if (!session.isConnected()) return false;
     long start = System.nanoTime();
@@ -275,10 +351,10 @@ final class Remote {
     try {
       ch = (ChannelExec) session.openChannel("exec");
       ch.setCommand("true");
-      ch.connect(5000);
+      ch.connect(3000);
     } catch (Exception e) {
       // A quick refusal, such as a session limit, still came from the server.
-      if (System.nanoTime() - start >= 4_500_000_000L) session.disconnect();
+      if (System.nanoTime() - start >= 2_500_000_000L) session.disconnect();
     } finally {
       if (ch != null) ch.disconnect();
     }

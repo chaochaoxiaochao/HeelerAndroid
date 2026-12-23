@@ -240,8 +240,9 @@ function fromTmux(host, raw) {
     })
     .filter((p) => /^%\d+$/.test(p.id) && p.dead !== "1" && !p.privateAttach);
 }
-async function inventory(h) {
-  if (h.busy || !h.online || h.demo) return;
+async function inventory(h, force = false) {
+  if ((h.busy && force !== true) || !h.online || h.demo) return;
+  const gen = (h.invGen = (h.invGen || 0) + 1);
   h.busy = true;
   try {
     let start = Date.now();
@@ -290,14 +291,14 @@ async function inventory(h) {
         h.warning = [h.warning, "Core · " + e.message].filter(Boolean).join(" · ");
       }
     }
-    if (!h.online) return;
+    if (!h.online || h.invGen !== gen) return;
     // Only enabled services may publish panes, notifications or Git probes.
     if (typeof filterHostServices === "function") items = filterHostServices(h, detected, items);
     else h.backends = detected.length ? detected : ["SSH"];
     if (typeof discoverDevin === "function") {
       for (const pane of items) if (pane.kind === "devin" && pane.backend === "tmux")
         await discoverDevin(pane);
-      if (!h.online) return;
+      if (!h.online || h.invGen !== gen) return;
       if (typeof filterHostServices === "function") items = filterHostServices(h, detected, items);
     }
     for (let p of items) {
@@ -320,9 +321,10 @@ async function inventory(h) {
     if (Date.now() - (h.lastGit || 0) > 30000) {
       h.lastGit = Date.now();
       for (let cwd of new Set(items.filter((p) => p.agent).map((p) => p.cwd))) {
-        if (!h.online) break;
+        if (!h.online || h.invGen !== gen) break;
         const summary = await git({ cwd, host: h },
           "branch --show-current && LC_ALL=C git --no-pager diff --no-ext-diff --shortstat HEAD --").catch(() => "");
+        if (h.invGen !== gen) break;
         const [branch, diff = ""] = summary.split("\n");
         for (let p of items)
           if (p.cwd === cwd) {
@@ -332,20 +334,24 @@ async function inventory(h) {
       }
     }
   } catch (e) {
-    // A slow command is not a lost connection. SSH keepalive decides that;
+    if (h.invGen !== gen) return;
+    // A slow command is not a lost connection. Native session state decides that;
     // until then keep the last list and try again on the next poll.
     if (h.online && (await call("connected", { id: h.id }).catch(() => false)) === true) {
+      if (h.invGen !== gen) return;
       h.warning = e.message;
       return;
     }
-    h.online = false;
-    h.wasOnline = true;
-    if (typeof invalidateUsage === "function") invalidateUsage(h);
-    h.warning = e.message;
-    h.items = [];
+    if (h.invGen !== gen) return;
+    if (!window.Android?.hasNativeHostManager?.()) {
+      h.online = false;
+      h.wasOnline = true;
+      if (typeof invalidateUsage === "function") invalidateUsage(h);
+      h.warning = e.message;
+      h.items = [];
+    }
   } finally {
-    h.busy = false;
-    if (!h.online && !h.connecting && typeof scheduleReconnect === "function") scheduleReconnect(h);
+    if (h.invGen === gen) h.busy = false;
   }
 }
 async function usageReport(h) {

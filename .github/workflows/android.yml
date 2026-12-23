@@ -201,11 +201,12 @@ jobs:
       - name: Check history, concurrent resumes and APK over SSH on tmux 3.4 and 3.5a
         run: bash ci/resume-matrix.sh
 
-      - name: Check native encoding and Java fallback
+      - name: Check native encoding, host session state machine and Java fallback
         run: |
           mkdir -p build/ci/logs
           KOTLIN_LIB="$(echo "${GRADLE_USER_HOME:-$HOME/.gradle}"/wrapper/dists/gradle-8.9-bin/*/gradle-8.9/lib)"
           KOTLIN_LIB="$KOTLIN_LIB" bash cpp/test-host.sh 2>&1 | tee build/ci/logs/jni.txt
+          KOTLIN_LIB="$KOTLIN_LIB" bash tests/functional/host-session-test.sh 2>&1 | tee build/ci/logs/host-session.txt
 
       - name: Check Kotlin subscription, heartbeat, reconnect and removal over OpenSSH
         run: |

@@ -73,6 +73,28 @@ const path = require("node:path");
     assert.equal(await count("input"), 0);
     await page.evaluate(()=>{ terminal.options.disableStdin = false; });
     console.log("PASS history scrolls while the composer locks typing");
+
+    // Tapping Pi's "↓ Jump to latest message · Ctrl+End" in the upper/middle
+    // viewport reports an SGR left click in both direct and composer modes
+    // without popping up the keyboard, and snaps ±1 row onto the 1-row banner.
+    const bannerTarget = await page.evaluate(async()=>{
+      await new Promise(r=>terminal.write("\x1b[2J\x1b[11;6H\u2193 Jump to latest message \u00b7 Ctrl+End", r));
+      const rect = $(".xterm-screen").getBoundingClientRect();
+      const rowH = rect.height / terminal.rows, colW = rect.width / terminal.cols;
+      return { x: rect.left + 12 * colW, yExact: rect.top + 10.5 * rowH, yAbove: rect.top + 9.5 * rowH };
+    });
+    await page.evaluate(()=>{ log.length = 0; });
+    await page.touchscreen.tap(bannerTarget.x, bannerTarget.yExact);
+    await page.waitForTimeout(80);
+    assert.match(await page.evaluate(()=>log.filter(x=>x[0]==="input").map(x=>x[1].text).join("")), /^\x1b\[<0;\d+;11M\x1b\[<0;\d+;11m$/);
+    assert.equal(await page.evaluate(()=>softOpen), false);
+    await page.evaluate(()=>{ log.length = 0; terminal.options.disableStdin = true; reach.live = false; });
+    await page.touchscreen.tap(bannerTarget.x, bannerTarget.yAbove);
+    await page.waitForTimeout(80);
+    assert.match(await page.evaluate(()=>log.filter(x=>x[0]==="input").map(x=>x[1].text).join("")), /^\x1b\[<0;\d+;11M\x1b\[<0;\d+;11m$/);
+    assert.deepEqual(await page.evaluate(()=>[softOpen, terminal.options.disableStdin, reach.live]), [false, true, true]);
+    await page.evaluate(()=>{ terminal.options.disableStdin = false; });
+    console.log("PASS tapping Jump to latest message works in direct & composer modes with ±1 row snap and no IME");
     // The agent identity changes after /new, or the host is briefly offline.
     await page.evaluate(()=>{ hosts[0].online = false; });
     assert.match((await drag(box.x+150, box.y+100, 3))[0], /64;/);
@@ -119,13 +141,14 @@ const path = require("node:path");
     await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
     await page.evaluate(()=>{ Android.call = window._realCall; alive = true; });
     assert.match(await lastOpen(), /--takeover/);
-    // Wi-Fi switch: networkChanged -> probe(false) reconnects new SSH session BEFORE old tid ends.
+    // Wi-Fi switch: native HostConnectionManager drops old session and connects a new one
+    // BEFORE old tid's ended() fires; noteHostDrop() still triggers --takeover.
     await page.evaluate(async()=>{
-      log.length = 0; quickDrops = 0; alive = false;
+      log.length = 0; quickDrops = 0; alive = true;
       const oldTid = tid;
-      networkChanged();
+      hostState({ id: "h", phase: "connecting", connGen: 1, wasOnline: true, error: "" });
+      hostState({ id: "h", phase: "connected", connGen: 2, wasOnline: true, home: "/h", socket: "/s", error: "" });
       await new Promise(r=>setTimeout(r, 30));
-      alive = true; // New SSH session is already connected before old terminal's ended() fires.
       ended(oldTid, "Disconnected");
     });
     await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
@@ -150,8 +173,68 @@ const path = require("node:path");
     await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
     assert.doesNotMatch(await lastOpen(), /--takeover/);
     console.log("PASS a lost connection replaces its own stale client; a live one never takes over");
-    await page.evaluate(async()=>{ log.length = 0; networkChanged(); });
-    assert.deepEqual(await page.evaluate(()=>log.filter(x=>x[0]==="connected").map(x=>x[1].probe)), [true]);
+
+    // Native hostState(connected) forces a fresh inventory() even when a stale poll still holds
+    // h.busy, and late failures from the superseded exec never clobber the fresh online state.
+    await page.evaluate(async()=>{
+      const h = hosts[0];
+      log.length = 0;
+      const real = Android.call;
+      let staleExec;
+      Android.call = (n, op, raw)=>{
+        if (op === "exec" && !staleExec) { staleExec = () => reply(n, null, "SSH timeout"); log.push([op, JSON.parse(raw)]); return; }
+        return real(n, op, raw);
+      };
+      inventory(h);
+      await new Promise(r=>setTimeout(r, 20));
+      hostState({ id: "h", phase: "backingOff", connGen: 2, wasOnline: true, error: "Read timed out" });
+      if (hostIssue(h)?.condition !== "reconnecting") throw Error("expected reconnecting");
+      hostState({ id: "h", phase: "connected", connGen: 3, wasOnline: true, home: "/h", socket: "/s", error: "" });
+      await new Promise(r=>setTimeout(r, 50));
+      staleExec();
+      await new Promise(r=>setTimeout(r, 30));
+      Android.call = real;
+    });
+    assert.deepEqual(await page.evaluate(()=>[hosts[0].online, hosts[0].connecting, hosts[0].backingOff, hosts[0].warning, hosts[0].items.length]), [true, false, false, "", 1]);
+    console.log("PASS native hostState forces fresh inventory and ignores stale hanging exec");
+
+    // Cold-start / reconnect gap: once SSH connects (hostState "connected")
+    // but before the initial inventory() completes, Agents list must stay
+    // pending instead of flashing the empty "暂无 Agent" screen.
+    const coldEmptyState = await page.evaluate(async()=>{
+      leave();
+      go(0);
+      const h = hosts[0];
+      h.online = false;
+      h.items = undefined;
+      let releaseInv;
+      const real = Android.call;
+      Android.call = (n, op, raw)=>{
+        if (op === "exec" && !releaseInv) {
+          releaseInv = () => real(n, op, raw);
+          return;
+        }
+        return real(n, op, raw);
+      };
+      hostState({ id: "h", phase: "connected", connGen: 4, wasOnline: true, home: "/h", socket: "/s", error: "" });
+      await new Promise(r=>setTimeout(r, 30));
+      const duringSync = {
+        pending: hostsPending(),
+        issue: hostIssue(h)?.condition || "",
+        emptyShown: $("#rows").innerText.includes("暂无 Agent"),
+      };
+      releaseInv();
+      await h.syncPromise;
+      await new Promise(r=>setTimeout(r, 30));
+      Android.call = real;
+      return { duringSync, afterCount: h.items?.length || 0, afterPending: hostsPending() };
+    });
+    assert.deepEqual(coldEmptyState, {
+      duringSync: { pending: true, issue: "connecting", emptyShown: false },
+      afterCount: 1,
+      afterPending: false,
+    });
+    console.log("PASS cold-start connected state stays pending until initial inventory returns");
 
     // Closing hides the row at once and restores it when the host refuses.
     const closed = await page.evaluate(async()=>{

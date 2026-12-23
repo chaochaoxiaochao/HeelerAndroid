@@ -6,7 +6,7 @@ import java.io.*;
 final class Jump implements Proxy {
 
   private final Session upstream;
-  private ChannelDirectTCPIP channel;
+  private volatile ChannelDirectTCPIP channel;
   private InputStream input;
   private OutputStream output;
 

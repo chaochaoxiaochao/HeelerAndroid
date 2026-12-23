@@ -81,7 +81,7 @@ async function scanHostServices(h, redial = false) {
   h.scanWarning = "";
   refresh();
   try {
-    if (redial || !h.online) await reconnect(h);
+    if (redial || !h.online) await reconnect(h, redial);
     else await inventory(h);
     if (!h.online || !hosts.includes(h)) return;
     await hostCoreVersion(h);
@@ -268,14 +268,10 @@ function refreshHostDetails() {
       cell("unplug","断开连接",async () => {
         if (h.connecting || h.removing) return;
         await call("disconnect",{id:h.id});
-        clearTimeout(h.retryTimer);
-        h.retryTimer = 0;
-        h.paused = true;
-        h.online = false;
-        invalidateUsage(h);
-        h.warning = h.scanWarning = "";
-        h.items = [];
-        h.detected = [];
+        if (!window.Android?.hasNativeHostManager?.()) {
+          applyHostState({ id: h.id, phase: "paused", connGen: h.connGen || 0, wasOnline: !!h.wasOnline, error: "" });
+        }
+        h.scanWarning = "";
         refresh();
       },"") : cell("power","连接",() => scanHostServices(h,true))) +
     btn(icon("trash-2") + "删除主机",() => confirmHostDelete(h),"cell red");

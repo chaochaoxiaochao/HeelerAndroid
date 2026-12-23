@@ -94,7 +94,7 @@ class PushService : Service() {
                 }
                 synchronized(a.hostTickets) {
                     synchronized(lock) {
-                        check(!a.closed && a.connections[id] === r && p.getString("pending:$id", null) == token) {
+                        check(!a.closed && a.hostManager.activeSession(id) === r && p.getString("pending:$id", null) == token) {
                             "连接已变化，请重新检查主机订阅"
                         }
                         val edit = p.edit().remove("pending:$id")

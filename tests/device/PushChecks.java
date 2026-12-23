@@ -275,7 +275,7 @@ final class PushChecks {
         m.prefs.edit().remove("h"+ID).commit();
       }
       // The cold notification check can have replaced this Activity.
-      t.mainForTest().disconnect(ID);
+      t.mainForTest().hostManager.pause(ID);
       m.deleteFile("push.pub");m.deleteFile("push.ready");
     }
   }

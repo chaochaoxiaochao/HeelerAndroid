@@ -32,7 +32,77 @@ public class Main extends Activity {
   Remote.Device device;
   final ExecutorService pool = Executors.newFixedThreadPool(8),
     keys = Executors.newSingleThreadExecutor();
-  final Map<String, Remote> connections = new ConcurrentHashMap<>();
+  final HostConnectionManager<Remote> hostManager = new HostConnectionManager<>(
+    new HostSessionRuntime<Remote>() {
+      @Override
+      public DialOutcome<Remote> dial(String hostId, CancelSink registerCancel) throws Exception {
+        JSONObject h = host(hostId);
+        String jump = h.optString("jump");
+        if (jump.equals(hostId)) throw new IOException("Invalid jump host");
+        SignIn signIn = new SignIn(hostId, h.optString("name", h.optString("addr")));
+        Remote r = new Remote(h, device, signIn);
+        registerCancel.register(r::cancel);
+        if (!jump.isEmpty()) r.setJump(new Jump(remote(jump).session));
+        try {
+          if (!r.connect()) throw new IOException("Host key verification required");
+        } catch (Exception e) {
+          if (String.valueOf(e.getMessage()).startsWith("Auth fail")) signIn.finish(false);
+          r.cancel();
+          throw e;
+        }
+        signIn.finish(true);
+        try {
+          r.init(h.optString("sock"));
+        } catch (Exception e) {
+          r.cancel();
+          throw e;
+        }
+        return new DialOutcome<>(r, r.home, r.socket);
+      }
+
+      @Override
+      public boolean probe(Remote session) {
+        return session.probe();
+      }
+
+      @Override
+      public boolean isAlive(Remote session) {
+        return session.session.isConnected();
+      }
+
+      @Override
+      public void disconnect(Remote session) {
+        session.cancel();
+      }
+
+      @Override
+      public String jumpHostId(String hostId) {
+        try {
+          return prefs.contains("h" + hostId) ? host(hostId).optString("jump") : "";
+        } catch (Exception e) {
+          return "";
+        }
+      }
+
+      @Override
+      public void onStateChanged(String hostId, HostSessionStateMachine.Snapshot snapshot) {
+        try {
+          emit(
+            "hostState",
+            new JSONObject()
+              .put("id", hostId)
+              .put("phase", snapshot.getPhase())
+              .put("connGen", snapshot.getConnGen())
+              .put("attempt", snapshot.getAttempt())
+              .put("wasOnline", snapshot.getWasOnline())
+              .put("home", snapshot.getHome())
+              .put("socket", snapshot.getSocket())
+              .put("error", snapshot.getError())
+          );
+        } catch (JSONException ignored) {}
+      }
+    }
+  );
   final Map<String, Remote.Terminal> terminals = new ConcurrentHashMap<>();
   // Allocate a ticket in bridge call order, before work can be reordered by the pool.
   final Map<String, Integer> hostTickets = new HashMap<>();
@@ -259,13 +329,8 @@ public class Main extends Activity {
     emit("reply", n, null, e.getMessage() == null ? e.toString() : e.getMessage());
   }
 
-  void disconnect(String id) {
-    Remote r = connections.remove(id);
-    if (r != null) r.session.disconnect();
-  }
-
   Remote remote(String id) throws IOException {
-    Remote r = connections.get(id);
+    Remote r = hostManager.activeSession(id);
     if (r == null || !r.session.isConnected()) throw new IOException("SSH disconnected");
     return r;
   }
@@ -350,14 +415,11 @@ public class Main extends Activity {
     }
   }
 
-  Object connect(JSONObject p, int ticket) throws Exception {
-    String id = p.getString("id");
-    JSONObject h;
-    boolean editing = p.has("addr");
+  Object connect(JSONObject h, int ticket) throws Exception {
+    String id = h.getString("id");
     synchronized (hostTickets) {
       requireCurrent(id, ticket);
-      h = editing ? p : host(id);
-      if (editing && h.optBoolean("keepPassword")) {
+      if (h.optBoolean("keepPassword")) {
         JSONObject saved = host(id);
         for (String field : new String[] { "addr", "port", "user", "fp", "jump" }) {
           if (!saved.optString(field).equals(h.optString(field))) throw new IOException(
@@ -368,21 +430,7 @@ public class Main extends Activity {
       }
       h.remove("keepPassword");
     }
-    // A second factor would ask again on every redial. Keep a live session.
-    Remote live = connections.get(id);
-    if (!editing && !h.has("seed") && live != null && live.session.isConnected()) {
-      try {
-        live.exec("true");
-        synchronized (hostTickets) {
-          requireCurrent(id, ticket);
-        }
-        return summary(h).put("home", live.home).put("socket", live.socket);
-      } catch (IOException e) {
-        if ("连接已取消".equals(e.getMessage())) throw e;
-      } catch (Exception e) {
-        // A dead transport falls through to a fresh connection.
-      }
-    }
+    // Synchronous add / edit / pair flow (needs verify prompt and atomic save).
     String jump = h.optString("jump");
     if (jump.equals(id)) throw new IOException("Invalid jump host");
     if (h.has("seed")) {
@@ -393,7 +441,7 @@ public class Main extends Activity {
       h.remove("password");
       Remote boot = new Remote(h, new Remote.Device(Base64.getUrlDecoder().decode(h.getString("seed"))),
         new SignIn(id, h.optString("name", h.optString("addr"))));
-      if (!jump.isEmpty()) boot.session.setProxy(new Jump(remote(jump).session));
+      if (!jump.isEmpty()) boot.setJump(new Jump(remote(jump).session));
       try {
         if (!boot.connect()) throw new IOException("Missing fingerprint");
         synchronized (hostTickets) {
@@ -401,7 +449,7 @@ public class Main extends Activity {
         }
         boot.enroll(device);
       } finally {
-        boot.session.disconnect();
+        boot.cancel();
       }
       h.remove("seed");
       h.remove("exp");
@@ -409,7 +457,7 @@ public class Main extends Activity {
     SignIn signIn = new SignIn(id, h.optString("name", h.optString("addr")));
     Remote r = new Remote(h, device, signIn);
     try {
-      if (!jump.isEmpty()) r.session.setProxy(new Jump(remote(jump).session));
+      if (!jump.isEmpty()) r.setJump(new Jump(remote(jump).session));
       try {
         if (!r.connect()) return new JSONObject().put("verify", r.pin.found);
       } catch (Exception e) {
@@ -418,26 +466,22 @@ public class Main extends Activity {
       }
       signIn.finish(true);
       r.init(h.optString("sock"));
-      Remote previous;
       synchronized (hostTickets) {
         requireCurrent(id, ticket);
-        if (editing) {
-          if (prefs.contains("h" + id)) {
-            JSONObject before = host(id);
-            for (String field : new String[]{"addr","port","user","fp","sock","herdr","jump"}) {
-              if (before.optString(field).equals(h.optString(field))) continue;
-              PushService.invalidate(this, id, true);
-              break;
-            }
+        if (prefs.contains("h" + id)) {
+          JSONObject before = host(id);
+          for (String field : new String[]{"addr","port","user","fp","sock","herdr","jump"}) {
+            if (before.optString(field).equals(h.optString(field))) continue;
+            PushService.invalidate(this, id, true);
+            break;
           }
-          save("h" + id, h.toString().getBytes(UTF_8));
         }
-        previous = connections.put(id, r);
+        save("h" + id, h.toString().getBytes(UTF_8));
       }
-      if (previous != null) previous.session.disconnect();
+      hostManager.adoptConnected(id, r, r.home, r.socket);
       return summary(h).put("home", r.home).put("socket", r.socket);
     } finally {
-      if (connections.get(id) != r) r.session.disconnect();
+      if (hostManager.activeSession(id) != r) r.cancel();
     }
   }
 
@@ -488,11 +532,9 @@ public class Main extends Activity {
       case "pushAcknowledge":
         return PushService.acknowledge(this, id, p.getString("receipt"));
       case "connected":
-        Remote known = connections.get(id);
-        return known != null && (p.optBoolean("probe") ? known.probe() : known.session.isConnected());
+        return hostManager.isConnected(id, p.optBoolean("probe"));
       case "delete":
       case "disconnect":
-        Remote previous;
         synchronized (hostTickets) {
           requireCurrent(id, ticket);
           PushService.invalidate(this, id, "delete".equals(op));
@@ -504,10 +546,13 @@ public class Main extends Activity {
               .remove("k" + id)
               .commit()
           ) throw new IOException("删除失败");
-          previous = connections.remove(id);
         }
-        if (previous != null) previous.session.disconnect();
-        if ("delete".equals(op)) UsageWidget.clear(this);
+        if ("delete".equals(op)) {
+          hostManager.delete(id);
+          UsageWidget.clear(this);
+        } else {
+          hostManager.pause(id);
+        }
         return true;
       case "pinUsageWidget":
         return UsageWidget.pin(this);
@@ -515,7 +560,7 @@ public class Main extends Activity {
         UsageWidget.clear(this);
         return true;
       case "usageWidget":
-        if (!connections.containsKey(id)) return false;
+        if (hostManager.activeSession(id) == null) return false;
         return UsageWidget.publish(this, p);
       case "coreRpc":
         return remote(id).requestRpc(
@@ -572,7 +617,8 @@ public class Main extends Activity {
           } catch (Exception e) {
             reason = e.toString();
           } finally {
-            boolean sessionLost = !owner.session.isConnected() || connections.get(id) != owner;
+            boolean sessionLost = !owner.session.isConnected() || hostManager.activeSession(id) != owner;
+            if (sessionLost) hostManager.reportTransportLost(id, owner, reason);
             terminals.remove(t, term);
             emit("ended", t, reason, sessionLost);
           }
@@ -757,6 +803,11 @@ public class Main extends Activity {
     }
 
     @JavascriptInterface
+    public boolean hasNativeHostManager() {
+      return true;
+    }
+
+    @JavascriptInterface
     public String pushGap(String id) {
       return PushService.gapReceipt(Main.this, id);
     }
@@ -853,6 +904,28 @@ public class Main extends Activity {
       JSONObject request;
       try {
         request = new JSONObject(json);
+        if (op.equals("connect") && !request.has("addr")) {
+          String hostId = request.getString("id");
+          synchronized (hostTickets) {
+            if (closed) return;
+            hostTickets.put(hostId, n);
+          }
+          boolean force = request.optBoolean("force");
+          hostManager.connect(hostId, force).thenAccept(snap -> {
+            if (closed) return;
+            if ("connected".equals(snap.getPhase())) {
+              try {
+                emit("reply", n, summary(host(hostId)).put("home", snap.getHome()).put("socket", snap.getSocket()), null);
+              } catch (Exception e) {
+                fail(n, e);
+              }
+            } else {
+              String msg = snap.getError().isEmpty() ? "连接已取消" : snap.getError();
+              fail(n, new IOException(msg));
+            }
+          });
+          return;
+        }
         if (Arrays.asList("connect", "delete", "disconnect").contains(op)) {
           synchronized (hostTickets) {
             if (closed) return;
@@ -1037,9 +1110,21 @@ public class Main extends Activity {
   }
 
   @Override
+  protected void onStart() {
+    super.onStart();
+    if (!closed) hostManager.onForeground();
+  }
+
+  @Override
   protected void onPause() {
     if (scanner != null && scanner.isShowing()) scanner.finish("");
     super.onPause();
+  }
+
+  @Override
+  protected void onStop() {
+    if (!closed) hostManager.onBackground();
+    super.onStop();
   }
 
   @Override
@@ -1061,7 +1146,15 @@ public class Main extends Activity {
           c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
         boolean changed = networkPath != null && !networkPath.equals(path);
         networkPath = path;
-        if (changed) emit("networkChanged");
+        if (changed && !closed) hostManager.onNetworkChanged();
+      }
+
+      @Override
+      public void onLost(android.net.Network network) {
+        if (networkPath != null) {
+          networkPath = "";
+          if (!closed) hostManager.onNetworkChanged();
+        }
       }
     };
     getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(networkWatch);
@@ -1103,7 +1196,7 @@ public class Main extends Activity {
     AgentStatus.update(this, null);
     if (scanner != null) scanner.finish("");
     signIns.values().forEach(reply -> reply.complete(null));
-    pool.execute(() -> connections.keySet().forEach(this::disconnect));
+    hostManager.shutdown();
     pool.shutdown();
     keys.shutdown();
     if (web.getParent() instanceof ViewGroup) ((ViewGroup) web.getParent()).removeView(web);

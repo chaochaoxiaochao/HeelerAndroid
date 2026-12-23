@@ -563,7 +563,7 @@ public final class DeviceChecks extends Instrumentation {
   // account is persisted. The local sshd forces a fixed echo program.
   void webEcho(Remote ssh) throws Exception {
     waitFor("document.querySelector('.welcome')");
-    main.connections.put("echo-fixture", ssh);
+    main.hostManager.adoptConnected("echo-fixture", ssh, "/", "");
     try {
       eval("shell({id:'echo-fixture',name:'OpenSSH',home:'/',online:true},'/')");
       waitFor("terminal && tid && document.querySelector('.xterm')");
@@ -593,7 +593,7 @@ public final class DeviceChecks extends Instrumentation {
       pass("Android WebView restored multiline draft -> JS bridge -> SSH -> xterm");
       eval("stopDetail()");
     } finally {
-      main.connections.remove("echo-fixture", ssh);
+      main.hostManager.delete("echo-fixture");
     }
   }
 
