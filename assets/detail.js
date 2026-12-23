@@ -3104,10 +3104,30 @@ function scrollInput(s) {
   });
   wheelQueue += s;
 }
-let filterOutput;
-function stream(id, b64) {
-  if (id === tid) terminal.write(filterOutput(decode64(b64)));
+let filterOutput, ptyPort = null;
+function stream(id, b64, preFiltered) {
+  if (id === tid && b64) terminal.write(preFiltered ? decode64(b64) : filterOutput(decode64(b64)));
 }
+window.addEventListener("message", (event) => {
+  if (event.data !== "heeler-pty-port" || !event.ports?.[0]) return;
+  ptyPort = event.ports[0];
+  ptyPort.onmessage = (e) => {
+    const msg = typeof e.data === "string" ? e.data : "";
+    const c1 = msg.indexOf(":");
+    const c2 = c1 > 0 ? msg.indexOf(":", c1 + 1) : -1;
+    if (c1 > 0 && c2 > c1) {
+      const id = msg.slice(0, c1);
+      const preFiltered = msg.slice(c1 + 1, c2) === "1";
+      const b64 = msg.slice(c2 + 1);
+      try {
+        stream(id, b64, preFiltered);
+      } finally {
+        ptyPort.postMessage(id);
+      }
+    }
+  };
+  ptyPort.postMessage("ready");
+});
 // A dropped attach channel leaves the pane running on the host. Reattach in
 // place once the host answers; a plain SSH shell would come back empty.
 let resumeTarget = null, resumeTakeover = false, droppedTid = "", attachedAt = 0, quickDrops = 0, resumeTimer = 0;
@@ -3384,6 +3404,7 @@ async function attachTerminal(p, term, takeover) {
       cmd: attachCommand(p, takeover, id),
       cols: term.cols,
       rows: term.rows,
+      filter: p.backend === "herdr" ? "herdr" : "",
     });
     if (fresh) setTimeout(() => {
       if (tid === id && !typedLine) call("input", { tid: id, text: "\x0c" }).catch(() => {});

@@ -158,6 +158,40 @@ const assets = path.join(__dirname, "../../assets");
             button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
         })), "Every key center receives pointer events");
     }
+    const portCheck = await page.evaluate(async () => {
+      const ch = new MessageChannel();
+      const acks = [];
+      const ackDone = new Promise(resolve => {
+        ch.port1.onmessage = e => {
+          acks.push(e.data);
+          if (acks.length === 4) resolve();
+        };
+      });
+      window.postMessage("heeler-pty-port", "*", [ch.port2]);
+      const prevTid = tid;
+      const prevFilter = filterOutput;
+      const writes = [];
+      const origWrite = terminal.write.bind(terminal);
+      terminal.write = data => {
+        writes.push(new TextDecoder().decode(data));
+      };
+      try {
+        tid = "tport1";
+        filterOutput = probeFilter();
+        ch.port1.postMessage("tport1:1:" + btoa("preFilteredOK"));
+        ch.port1.postMessage("tport1:0:" + btoa("hi\x1b[?1016$p\x1b[cworld"));
+        ch.port1.postMessage("staleTid:1:" + btoa("ignored"));
+        await ackDone;
+        return {acks, writes};
+      } finally {
+        terminal.write = origWrite;
+        tid = prevTid;
+        filterOutput = prevFilter;
+        ch.port1.close();
+      }
+    });
+    assert.deepEqual(portCheck.acks, ["ready", "tport1", "tport1", "staleTid"]);
+    assert.deepEqual(portCheck.writes, ["preFilteredOK", "hiworld"]);
     assert.deepEqual(errors, []);
     console.log("PASS multiline drafts, all keyboard rows and controls on smaller screens");
     if (output) fs.writeFileSync(path.join(output, "geometry.json"), JSON.stringify(results, null, 2));

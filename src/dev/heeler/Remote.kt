@@ -455,11 +455,34 @@ class Remote @JvmOverloads @Throws(Exception::class) constructor(
         @Throws(Exception::class)
         fun run(encoder: Encoder, output: Consumer<String>) {
             try {
-                val buf = ByteArray(8192)
+                val buf = ByteArray(65536)
                 while (true) {
-                    val n = `in`.read(buf)
-                    if (n == -1) break
-                    output.accept(encoder.encode(buf, n))
+                    val first = `in`.read(buf, 0, buf.size)
+                    if (first == -1) break
+                    var len = first
+                    while (len < buf.size && `in`.available() > 0) {
+                        val more = `in`.read(buf, len, minOf(`in`.available(), buf.size - len))
+                        if (more <= 0) break
+                        len += more
+                    }
+                    // Keep small interactive reads at 0ms latency; coalesce
+                    // multi-packet bursts up to 8ms / 64 KiB into one frame.
+                    if (len >= 1024 && len < buf.size) {
+                        val deadline = System.nanoTime() + 8_000_000L
+                        while (len < buf.size && !ch.isClosed && !ch.isEOF) {
+                            val avail = `in`.available()
+                            if (avail > 0) {
+                                val more = `in`.read(buf, len, minOf(avail, buf.size - len))
+                                if (more <= 0) break
+                                len += more
+                            } else {
+                                if (System.nanoTime() >= deadline) break
+                                Thread.sleep(1L)
+                            }
+                        }
+                    }
+                    val encoded = encoder.encode(buf, len)
+                    if (encoded.isNotEmpty()) output.accept(encoded)
                 }
             } finally {
                 ch.disconnect()

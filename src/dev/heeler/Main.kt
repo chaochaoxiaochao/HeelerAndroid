@@ -39,6 +39,8 @@ import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebMessage
+import android.webkit.WebMessagePort
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -149,6 +151,9 @@ class Main : Activity() {
     )
 
     @JvmField val terminals: MutableMap<String, Remote.Terminal> = ConcurrentHashMap()
+    private val terminalSlots: MutableMap<String, Semaphore> = ConcurrentHashMap()
+    @Volatile private var streamPort: WebMessagePort? = null
+    private var pendingStreamPort: WebMessagePort? = null
     // Allocate a ticket in bridge call order, before work can be reordered by the pool.
     internal val hostTickets = HashMap<String, Int>()
     @JvmField @Volatile var closed: Boolean = false
@@ -227,6 +232,12 @@ class Main : Activity() {
             }
 
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean = true
+
+            override fun onPageFinished(v: WebView, url: String?) {
+                if (!closed && v === web && url?.startsWith(ROOT) == true) {
+                    setupStreamPort(v)
+                }
+            }
 
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse {
                 val url = r.url.toString()
@@ -314,6 +325,34 @@ class Main : Activity() {
                     if (!closed && serial == tapSerial) emit("openAgentNotification", target)
                 }
             }
+        }
+    }
+
+    private fun setupStreamPort(view: WebView) {
+        streamPort = null
+        try {
+            pendingStreamPort?.close()
+        } catch (_: Exception) {
+        }
+        pendingStreamPort = null
+        try {
+            val ports = view.createWebMessageChannel()
+            val local = ports[0]
+            pendingStreamPort = local
+            local.setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
+                override fun onMessage(port: WebMessagePort, message: WebMessage) {
+                    if (closed) return
+                    val data = message.data ?: return
+                    if (data == "ready") {
+                        if (pendingStreamPort === port) streamPort = port
+                        return
+                    }
+                    terminalSlots[data]?.release()
+                }
+            })
+            view.postWebMessage(WebMessage("heeler-pty-port", arrayOf(ports[1])), Uri.parse(ROOT))
+        } catch (_: Exception) {
+            streamPort = null
         }
     }
 
@@ -613,13 +652,22 @@ class Main : Activity() {
                     term.ch.disconnect()
                     throw IOException("Closed")
                 }
+                val herdrFilter = if (p.optString("filter") == "herdr") NativePty.HerdrFilter() else null
+                val preFiltered = herdrFilter != null
+                val filterFlag = if (preFiltered) "1" else "0"
+                val encoder = if (herdrFilter != null) {
+                    Remote.Terminal.Encoder { bytes, len -> herdrFilter.encode(bytes, len) }
+                } else {
+                    Remote.Terminal.Encoder { bytes, len -> NativePty.encode(bytes, len) }
+                }
                 terminals[t] = term
                 pool.execute {
                     var reason = "Disconnected"
+                    val slots = Semaphore(8)
+                    terminalSlots[t] = slots
                     try {
-                        val slots = Semaphore(8)
                         term.run(
-                            Remote.Terminal.Encoder { bytes, len -> NativePty.encode(bytes, len) },
+                            encoder,
                             Consumer { data ->
                                 if (closed || terminals[t] !== term) return@Consumer
                                 try {
@@ -637,16 +685,29 @@ class Main : Activity() {
                                         slots.release()
                                         return@runOnUiThread
                                     }
+                                    val port = streamPort
+                                    if (port != null) {
+                                        try {
+                                            port.postMessage(WebMessage("$t:$filterFlag:$data"))
+                                            return@runOnUiThread
+                                        } catch (_: IllegalStateException) {
+                                            if (streamPort === port) streamPort = null
+                                        }
+                                    }
                                     web?.evaluateJavascript(
-                                        "window.stream(${JSONObject.quote(t)},${JSONObject.quote(data)})"
+                                        "window.stream(${JSONObject.quote(t)},${JSONObject.quote(data)},$preFiltered)"
                                     ) { slots.release() } ?: slots.release()
                                 }
                             }
                         )
-                        slots.tryAcquire(8, 10, TimeUnit.SECONDS)
+                        if (!closed && terminals[t] === term) {
+                            slots.tryAcquire(8, 10, TimeUnit.SECONDS)
+                        }
                     } catch (e: Exception) {
                         reason = e.toString()
                     } finally {
+                        terminalSlots.remove(t, slots)
+                        slots.release(8)
                         val sessionLost = !owner.session.isConnected || hostManager.activeSession(id) !== owner
                         if (sessionLost) hostManager.reportTransportLost(id, owner, reason)
                         terminals.remove(t, term)
@@ -657,6 +718,7 @@ class Main : Activity() {
             }
             "close" -> {
                 terminals.remove(t)?.ch?.disconnect()
+                terminalSlots.remove(t)?.release(8)
                 true
             }
             "input", "resize" -> {
@@ -1262,6 +1324,14 @@ class Main : Activity() {
         AgentStatus.update(this, null)
         scanner?.finish("")
         signIns.values.forEach { it.complete(null) }
+        streamPort = null
+        try {
+            pendingStreamPort?.close()
+        } catch (_: Exception) {
+        }
+        pendingStreamPort = null
+        terminalSlots.values.forEach { it.release(8) }
+        terminalSlots.clear()
         hostManager.shutdown()
         pool.shutdown()
         keys.shutdown()

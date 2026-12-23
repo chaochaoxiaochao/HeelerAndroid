@@ -46,8 +46,12 @@ const rpc = (h, method, params = {}) => call("rpc", { id: h.id, method, params }
 const inDir = (p) => "cd " + quote(p.cwd || p.host.home) + " && ";
 const git = (p, args) => exec(p.host, inDir(p) + "git --no-pager -c core.quotepath=false " + args);
 const herdr = (h) => "export HERDR_SOCKET_PATH=" + quote(h.socket) + "; " + quote(h.herdr || "herdr") + " ";
-const decode64 = (s) =>
-  Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const decode64 = (s) => {
+  const bin = atob(s.includes("-") || s.includes("_") ? s.replace(/-/g, "+").replace(/_/g, "/") : s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+};
 
 function pairing(code) {
   let m = /^HERDR-PAIR:([123]):([a-zA-Z0-9_-]+)$/.exec(code.trim());
