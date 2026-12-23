@@ -41,7 +41,8 @@ object HostSessionTest {
         testManagerBackgroundNetworkSwitchProbesAndReconnects()
         testManagerWakesJumpDependentHost()
         testManagerPauseAndDeleteTeardown()
-        println("PASS HostConnectionManager (4/4)")
+        testManagerEmitsDiagnosticLogs()
+        println("PASS HostConnectionManager (5/5)")
     }
 
     private fun testInitialConnectAndDedup() {
@@ -433,6 +434,49 @@ object HostSessionTest {
             checkEq(f.get(2, TimeUnit.SECONDS).phase, "paused", "waiter resolves paused")
             mgr.delete("h1")
             checkEq(mgr.snapshot("h1").phase, "idle", "deleted returns to idle")
+        } finally {
+            mgr.shutdown()
+        }
+    }
+
+    private fun testManagerEmitsDiagnosticLogs() {
+        val now = AtomicLong(1_000L)
+        val logs = CopyOnWriteArrayList<String>()
+        val failOnce = AtomicBoolean(true)
+        val runtime = object : HostSessionRuntime<FakeSession> {
+            override fun dial(hostId: String, registerCancel: CancelSink): DialOutcome<FakeSession> {
+                now.addAndGet(25L)
+                if (failOnce.compareAndSet(true, false)) throw IOException("Read timed out")
+                return DialOutcome(FakeSession(1), "/h", "/s")
+            }
+            override fun probe(session: FakeSession) = true
+            override fun isAlive(session: FakeSession) = true
+            override fun disconnect(session: FakeSession) { session.alive.set(false) }
+            override fun jumpHostId(hostId: String) = ""
+            override fun onStateChanged(hostId: String, snapshot: Snapshot) {}
+        }
+        val mgr = HostConnectionManager(
+            runtime = runtime,
+            policy = ReconnectPolicy(initialDelayMs = 20L, maxDelayMs = 50L, jitterRatio = 0.0),
+            clockMs = { now.get() },
+            randomUnit = { 0.5 },
+            log = { id, msg -> logs.add("[$id] $msg") }
+        )
+        try {
+            val first = mgr.connect("h1").get(2, TimeUnit.SECONDS)
+            checkEq(first.phase, "backingOff", "first attempt fails to backingOff")
+            // Wait for backoff retry to succeed.
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (mgr.snapshot("h1").phase != "connected" && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10)
+            }
+            checkEq(mgr.snapshot("h1").phase, "connected", "backoff retry succeeded")
+            val joined = logs.joinToString("\n")
+            checkTrue(joined.contains("[h1] dial start gen=1"), "logs dial start")
+            checkTrue(joined.contains("dial fail gen=1 (25ms) IOException: Read timed out -> backingOff"), "logs dial fail with class & elapsed")
+            checkTrue(joined.contains("backoff scheduled"), "logs backoff scheduled")
+            checkTrue(joined.contains("backoff fired"), "logs backoff fired")
+            checkTrue(joined.contains("dial ok gen=2 (25ms) -> connGen=1"), "logs dial ok")
         } finally {
             mgr.shutdown()
         }

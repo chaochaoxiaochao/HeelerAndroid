@@ -33,6 +33,7 @@ import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.speech.RecognizerIntent
+import android.util.Log
 import android.util.Size
 import android.view.ActionMode
 import android.view.HapticFeedbackConstants
@@ -57,6 +58,8 @@ import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.Collections
 import java.util.UUID
@@ -88,9 +91,28 @@ class Main : Activity() {
     val pool: ExecutorService = Executors.newFixedThreadPool(8)
     val keys: ExecutorService = Executors.newSingleThreadExecutor()
 
+    private val connLogs = ArrayDeque<Pair<String, String>>(128)
+
+    internal fun recordConnLog(hostId: String, message: String) {
+        val ts = LocalTime.now().format(LOG_TIME_FMT)
+        val line = "$ts $message"
+        Log.i(CONN_LOG_TAG, "[$hostId] $message")
+        synchronized(connLogs) {
+            if (connLogs.size >= MAX_CONN_LOGS) connLogs.removeFirst()
+            connLogs.addLast(hostId to line)
+        }
+    }
+
+    internal fun readConnLog(hostId: String): String = synchronized(connLogs) {
+        connLogs.asSequence()
+            .filter { (id, _) -> id == "*" || id == hostId }
+            .map { (_, line) -> line }
+            .joinToString("\n")
+    }
+
     @JvmField
     val hostManager: HostConnectionManager<Remote> = HostConnectionManager(
-        object : HostSessionRuntime<Remote> {
+        runtime = object : HostSessionRuntime<Remote> {
             override fun dial(hostId: String, registerCancel: CancelSink): DialOutcome<Remote> {
                 val h = host(hostId)
                 val jump = h.optString("jump")
@@ -147,7 +169,8 @@ class Main : Activity() {
                 } catch (_: JSONException) {
                 }
             }
-        }
+        },
+        log = { hostId, msg -> recordConnLog(hostId, msg) }
     )
 
     @JvmField val terminals: MutableMap<String, Remote.Terminal> = ConcurrentHashMap()
@@ -962,6 +985,9 @@ class Main : Activity() {
         fun hasNativeHostManager(): Boolean = true
 
         @JavascriptInterface
+        fun connectionLog(id: String): String = readConnLog(id)
+
+        @JavascriptInterface
         fun pushGap(id: String): String = PushService.gapReceipt(this@Main, id)
 
         @JavascriptInterface
@@ -1318,17 +1344,24 @@ class Main : Activity() {
     private fun watchNetwork() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, c: NetworkCapabilities) {
-                val path = "$network:${c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)}" +
-                    "${c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)}"
+                val path = "$network:w=${c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)}" +
+                    ",c=${c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)}" +
+                    ",v=${c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}"
                 val changed = networkPath != null && networkPath != path
                 networkPath = path
-                if (changed && !closed) hostManager.onNetworkChanged()
+                if (changed && !closed) {
+                    recordConnLog("*", "network changed -> $path")
+                    hostManager.onNetworkChanged()
+                }
             }
 
             override fun onLost(network: Network) {
                 if (networkPath != null) {
                     networkPath = ""
-                    if (!closed) hostManager.onNetworkChanged()
+                    if (!closed) {
+                        recordConnLog("*", "network lost ($network)")
+                        hostManager.onNetworkChanged()
+                    }
                 }
             }
         }
@@ -1399,6 +1432,9 @@ class Main : Activity() {
 
     companion object {
         const val ROOT = "https://heeler.invalid/"
+        private const val CONN_LOG_TAG = "HeelerConn"
+        private const val MAX_CONN_LOGS = 120
+        private val LOG_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
         private val KEY_OPS = setOf("input", "resize", "close", "open")
 
         @JvmStatic

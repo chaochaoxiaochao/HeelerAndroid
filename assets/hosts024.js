@@ -77,7 +77,7 @@ function setHostService(h, kind, enabled) {
   if (enabled && h.online) return inventory(h).then(refresh);
 }
 async function scanHostServices(h, redial = false) {
-  if (h.demo || h.scanning || h.connecting || h.removing || !hosts.includes(h)) return;
+  if (h.demo || h.removing || !hosts.includes(h) || (!redial && (h.scanning || h.connecting))) return;
   h.scanning = true;
   h.scanWarning = "";
   refresh();
@@ -211,19 +211,34 @@ function hostServicePage(h, kind) {
     card((h.online && !h.demo ? cell("blocks",kind === "Herdr TUI" ? "电脑端插件" : "Host Helper",() => pluginSheet(h)) : "") +
       cell("book-open","电脑端设置",setupGuide)));
 }
+function showConnectionLog(h) {
+  const raw = window.Android?.connectionLog ? String(Android.connectionLog(h.id) || "") : "";
+  const body = raw.trim() || "暂无连接日志";
+  sheet("连接日志",
+    '<p class="muted">' + esc(h.name) + ' · ' + esc(hostAddress(h)) + '</p>' +
+    '<pre class="connLogPre selectable">' + esc(body) + '</pre>' +
+    (raw.trim() ? btn("复制日志", () => call("copy", { text: raw }).then(() => toast("连接日志已复制")), "primary") : "") +
+    btn("刷新", () => showConnectionLog(h), "plain"));
+  const pre = $(".connLogPre");
+  if (pre) pre.scrollTop = pre.scrollHeight;
+}
 function hostWarning(page,h) {
   const message = h.online ? h.scanWarning || h.warning : h.warning || h.scanWarning;
   if (!message) return "";
   const title = h.online && !h.scanWarning ? "服务器不可用" : "SSH 不可用";
   const line = title === "SSH 不可用" ? "无法通过 SSH 连接到主机。" : "无法读取部分服务器的信息。";
   const expanded = page.showWarning;
+  const toggleBtn = btn((expanded ? "隐藏详情" : "详情") + icon(expanded ? "chevron-up" : "chevron-down"),() => {
+    page.showWarning = !expanded;
+    refreshHostDetails();
+  });
+  const actions = expanded && !h.demo && window.Android?.connectionLog
+    ? '<div class="hostWarningActions">' + toggleBtn + btn("查看连接日志", () => showConnectionLog(h), "blue") + '</div>'
+    : toggleBtn;
   return '<div class="hostWarning"><div class="flex"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 4Q12 .5 14 4L22 18Q24 22 19 22H5Q0 22 2 18Z"/><path stroke="#301704" stroke-width="2.2" stroke-linecap="round" d="M12 9v5m0 3v.2"/></svg><span>' +
     title + '<small>' + line + '</small></span></div>' +
     (expanded ? '<p class="selectable">' + esc(message) + '</p>' : "") +
-    btn((expanded ? "隐藏详情" : "详情") + icon(expanded ? "chevron-up" : "chevron-down"),() => {
-      page.showWarning = !expanded;
-      refreshHostDetails();
-    }) + '</div>';
+    actions + '</div>';
 }
 function hostServiceRow(h,kind) {
   const on = hostServices(h).on.has(kind);
@@ -275,6 +290,7 @@ function refreshHostDetails() {
         h.scanWarning = "";
         refresh();
       },"") : cell("power","连接",() => scanHostServices(h,true))) +
+    (!h.demo && window.Android?.connectionLog ? cell("file-code","连接日志",() => showConnectionLog(h)) : "") +
     btn(icon("trash-2") + "删除主机",() => confirmHostDelete(h),"cell red");
   const focused = page.contains(document.activeElement) ? document.activeElement : null;
   const key = focused?.getAttribute("aria-label");
@@ -288,7 +304,7 @@ function refreshHostDetails() {
       btn("按名称添加…",() => hostNamedService(h),"cell blue")) +
     '<p class="hostNote">Heeler 会显示所有已开启服务器的 Agent、终端和通知。关闭某个服务器不会改动 ' + esc(h.name) +
       ' 上的任何内容。之后新发现的服务器默认处于关闭状态。</p>' +
-    header("线路",h.demo || busy ? "" : btn("重新连接",() => scanHostServices(h,true),"blue")) +
+    header("线路",h.demo || h.removing ? "" : btn("重新连接",() => scanHostServices(h,true),"blue")) +
     card('<div class="hostRoute"><span class="hostNetwork">' + icon(h.jump ? "link" : "wifi") +
       '</span><span class="grow selectable">' + esc(hostAddress(h)) + '<small>' +
       esc(h.jump ? "经由 " + (jump?.name || "跳板机") : "直连") +

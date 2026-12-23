@@ -96,4 +96,12 @@ main.hostDetail024 { padding:0 16px 125px; }
   .hostDetail024 .hostRoute { gap:7px; }
 }
 .hostDetail024 .hostRoute .hostTag.muted { color:var(--host-muted); background:#76768033; }
+.hostWarningActions { display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
+.connLogPre {
+  margin:8px 0 12px; padding:10px 12px; border-radius:14px;
+  background:#111113; color:var(--ink); border:1px solid var(--line);
+  font:400 12px/1.45 monospace; max-height:46vh; overflow:auto;
+  white-space:pre-wrap; overflow-wrap:anywhere;
+}
+.sLight .connLogPre { background:#f2f2f7; }
 

@@ -43,7 +43,8 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
     private val runtime: HostSessionRuntime<S>,
     private val policy: ReconnectPolicy = ReconnectPolicy.DEFAULT,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
-    private val randomUnit: () -> Double = { Random.nextDouble() }
+    private val randomUnit: () -> Double = { Random.nextDouble() },
+    private val log: (hostId: String, message: String) -> Unit = { _, _ -> }
 ) {
     private class HostEntry<S : Any>(policy: ReconnectPolicy) {
         val sm = HostSessionStateMachine(policy)
@@ -107,7 +108,7 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
      */
     fun connect(hostId: String, force: Boolean = false): CompletableFuture<Snapshot> {
         val future = CompletableFuture<Snapshot>()
-        val plan = synchronized(lock) {
+        val (plan, phase) = synchronized(lock) {
             if (shutdownFlag) {
                 future.complete(Snapshot("idle", 0L, 0, false, "", "", "Closed"))
                 return future
@@ -119,8 +120,9 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
                 return future
             }
             entry.waiters += future
-            buildPlanLocked(hostId, entry, effects)
+            buildPlanLocked(hostId, entry, effects) to entry.sm.snapshot().phase
         }
+        emitLog(hostId, "connect(force=$force) -> $phase")
         execute(hostId, plan)
         return future
     }
@@ -137,6 +139,7 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
             val plan = buildPlanLocked(hostId, entry, effects, newLiveSession = session)
             entry.sm.snapshot() to plan
         }
+        emitLog(hostId, "adoptConnected -> connGen=${snap.connGen}")
         execute(hostId, plan)
         return snap
     }
@@ -147,6 +150,7 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
             val effects = entry.sm.pause()
             buildPlanLocked(hostId, entry, effects)
         }
+        emitLog(hostId, "pause")
         execute(hostId, plan)
     }
 
@@ -156,6 +160,7 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
             val effects = entry.sm.delete()
             buildPlanLocked(hostId, entry, effects)
         }
+        emitLog(hostId, "delete")
         execute(hostId, plan)
     }
 
@@ -167,45 +172,55 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
     }
 
     fun reportTransportLost(hostId: String, session: S, reason: String) {
-        val plan = synchronized(lock) {
+        val (plan, lostGen) = synchronized(lock) {
             if (shutdownFlag) return
             val entry = entries[hostId] ?: return
             if (entry.liveSession !== session) return
-            val effects = entry.sm.onTransportLost(entry.liveConnGen, reason)
-            buildPlanLocked(hostId, entry, effects)
+            val gen = entry.liveConnGen
+            val effects = entry.sm.onTransportLost(gen, reason)
+            buildPlanLocked(hostId, entry, effects) to gen
         }
+        emitLog(hostId, "transportLost(connGen=$lostGen): $reason")
         execute(hostId, plan)
     }
 
     fun onBackground() {
+        var entered = false
         synchronized(lock) {
             if (shutdownFlag || inBackground) return
             inBackground = true
             backgroundedAtMs = clockMs()
             entries.values.forEach { it.sm.onBackgroundEntered() }
+            entered = true
         }
+        if (entered) emitLog("*", "onBackground")
     }
 
     fun onForeground() {
+        val awayMs: Long
         val plans = synchronized(lock) {
             if (shutdownFlag) return
-            val awayMs = if (backgroundedAtMs > 0L) (clockMs() - backgroundedAtMs).coerceAtLeast(0L) else 0L
+            awayMs = if (backgroundedAtMs > 0L) (clockMs() - backgroundedAtMs).coerceAtLeast(0L) else 0L
             inBackground = false
             backgroundedAtMs = 0L
             entries.map { (id, entry) ->
                 id to buildPlanLocked(id, entry, entry.sm.onForegroundReturned(awayMs))
             }
         }
+        emitLog("*", "onForeground(away=${awayMs}ms)")
         plans.forEach { (id, plan) -> execute(id, plan) }
     }
 
     fun onNetworkChanged() {
+        val bg: Boolean
         val plans = synchronized(lock) {
             if (shutdownFlag) return
+            bg = inBackground
             entries.map { (id, entry) ->
                 id to buildPlanLocked(id, entry, entry.sm.onNetworkChanged(inBackground))
             }
         }
+        emitLog("*", "onNetworkChanged(inBackground=$bg)")
         plans.forEach { (id, plan) -> execute(id, plan) }
     }
 
@@ -317,6 +332,7 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
     private fun execute(hostId: String, plan: DispatchPlan<S>) {
         plan.cancelBackoff?.cancel(false)
         plan.cancelAction?.let { cancel ->
+            emitLog(hostId, "cancel in-flight dial")
             runCatching { dialPool.execute { runCatching { cancel() } } }
                 .onFailure { runCatching { cancel() } }
         }
@@ -332,16 +348,19 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
         }
         plan.startDial?.let { dial ->
             if (!shutdownFlag) {
+                emitLog(hostId, "dial start gen=${dial.generation} attempt=${dial.attempt}")
                 runCatching { dialPool.execute { runDial(hostId, dial.generation) } }
             }
         }
         plan.startProbe?.let { (probe, session) ->
             if (!shutdownFlag) {
+                emitLog(hostId, "probe start connGen=${probe.connGen}")
                 runCatching { dialPool.execute { runProbe(hostId, probe, session) } }
             }
         }
         plan.scheduleBackoff?.let { backoff ->
             if (!shutdownFlag) {
+                emitLog(hostId, "backoff scheduled token=${backoff.timerToken} delay=${backoff.delayMs}ms")
                 scheduleBackoffTimer(hostId, backoff.timerToken, backoff.delayMs)
             }
         }
@@ -365,12 +384,14 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
             if (cancelNow) runCatching { cancel() }
         }
 
+        val startedAt = clockMs()
         val outcome: DialOutcome<S>
         try {
             outcome = runtime.dial(hostId, register)
         } catch (e: Exception) {
+            val elapsed = (clockMs() - startedAt).coerceAtLeast(0L)
             val msg = e.message?.takeIf { it.isNotEmpty() } ?: e.toString()
-            val plan = synchronized(lock) {
+            val (plan, nextPhase) = synchronized(lock) {
                 val entry = entries[hostId] ?: return
                 if (entry.inFlightGen == generation) {
                     entry.inFlightGen = 0L
@@ -381,12 +402,15 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
                     error = msg,
                     jitter = randomUnit()
                 )
-                buildPlanLocked(hostId, entry, effects)
+                buildPlanLocked(hostId, entry, effects) to entry.sm.snapshot().phase
             }
+            emitLog(hostId, "dial fail gen=$generation (${elapsed}ms) ${e.javaClass.simpleName}: $msg -> $nextPhase")
             execute(hostId, plan)
             return
         }
 
+        val elapsed = (clockMs() - startedAt).coerceAtLeast(0L)
+        var adoptedConnGen = 0L
         val plan = synchronized(lock) {
             val entry = entries[hostId]
             if (shutdownFlag || entry == null) {
@@ -400,13 +424,22 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
             if (effects.isEmpty()) {
                 return@synchronized DispatchPlan<S>(disconnectSession = outcome.session)
             }
+            adoptedConnGen = entry.sm.snapshot().connGen
             buildPlanLocked(hostId, entry, effects, newLiveSession = outcome.session)
         }
+        emitLog(
+            hostId,
+            if (adoptedConnGen > 0L) "dial ok gen=$generation (${elapsed}ms) -> connGen=$adoptedConnGen"
+            else "dial ok gen=$generation (${elapsed}ms) -> discarded(stale)"
+        )
         execute(hostId, plan)
     }
 
     private fun runProbe(hostId: String, probe: Effect.StartProbe, session: S) {
+        val startedAt = clockMs()
         val alive = runCatching { runtime.probe(session) }.getOrDefault(false)
+        val elapsed = (clockMs() - startedAt).coerceAtLeast(0L)
+        emitLog(hostId, "probe done connGen=${probe.connGen} alive=$alive (${elapsed}ms)")
         val plan = synchronized(lock) {
             if (shutdownFlag) return
             val entry = entries[hostId] ?: return
@@ -419,6 +452,7 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
     private fun scheduleBackoffTimer(hostId: String, token: Long, delayMs: Long) {
         val task = runCatching {
             timerPool.schedule({
+                emitLog(hostId, "backoff fired token=$token")
                 val plan = synchronized(lock) {
                     if (shutdownFlag) return@schedule
                     val entry = entries[hostId] ?: return@schedule
@@ -445,6 +479,10 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
             }
         }
         if (cancelImmediately) task.cancel(false)
+    }
+
+    private fun emitLog(hostId: String, message: String) {
+        runCatching { log(hostId, message) }
     }
 
     private fun wakeJumpDependents(jumpHostId: String) {

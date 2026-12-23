@@ -326,9 +326,16 @@ class Remote @JvmOverloads @Throws(Exception::class) constructor(
             ch = session.openChannel("exec") as ChannelExec
             ch.setCommand("true")
             ch.connect(3000)
-        } catch (_: Exception) {
-            // A quick refusal, such as a session limit, still came from the server.
-            if (System.nanoTime() - start >= 2_500_000_000L) session.disconnect()
+        } catch (e: Exception) {
+            // A quick channel-open refusal (e.g. MaxSessions) still came from the server.
+            // Any transport I/O error or timeout means the SSH session is broken.
+            val elapsed = System.nanoTime() - start
+            val isTransportError = e is IOException || e.cause is IOException
+            val msg = e.message.orEmpty()
+            val isServerRefusal = !isTransportError && elapsed < 2_500_000_000L &&
+                (msg.contains("open failed", ignoreCase = true) ||
+                    msg.contains("administratively prohibited", ignoreCase = true))
+            if (!isServerRefusal) cancel()
         } finally {
             ch?.disconnect()
         }

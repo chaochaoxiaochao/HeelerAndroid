@@ -356,6 +356,43 @@ const path = require("node:path");
     await page.evaluate(async()=>{ fail = "down"; alive = false; await inventory(hosts[0]); });
     assert.equal(await page.evaluate(()=>hosts[0].online), false);
     console.log("PASS a dead session still goes offline and retries");
+
+    // Host Detail keeps "重新连接" available while connecting (to force-cancel stuck dials)
+    // and exposes native connection diagnostics log sheet + copy.
+    const diagResult = await page.evaluate(async()=>{
+      const h = hosts[0];
+      log.length = 0;
+      const prevLog = Android.connectionLog;
+      Android.connectionLog = (id) => `23:10:01.000 dial start gen=1 (${id})\n23:10:13.000 dial fail gen=1 (12000ms) SocketTimeoutException: Read timed out -> backingOff`;
+      hostState({ id: h.id, phase: "connecting", connGen: 4, wasOnline: true, error: "Read timed out" });
+      hostInfo(h);
+      const redialVisibleWhileConnecting = [...document.querySelectorAll(".hostDetail024 .hostHeader button")]
+        .some(b => b.textContent.trim() === "重新连接");
+      const redialBtn = [...document.querySelectorAll(".hostDetail024 .hostHeader button")]
+        .find(b => b.textContent.trim() === "重新连接");
+      redialBtn.click();
+      await new Promise(r => setTimeout(r, 30));
+      const forcedConnectCalled = log.some(x => x[0] === "connect" && x[1].id === h.id && x[1].force === true);
+      const logCell = [...document.querySelectorAll(".hostDetail024 .hostActions button")]
+        .find(b => b.textContent.includes("连接日志"));
+      logCell.click();
+      await new Promise(r => setTimeout(r, 20));
+      const logText = $(".connLogPre")?.textContent || "";
+      const copyBtn = [...overlay.querySelectorAll("button")].find(b => b.textContent.trim() === "复制日志");
+      copyBtn.click();
+      await new Promise(r => setTimeout(r, 20));
+      const copied = log.some(x => x[0] === "copy" && x[1].text.includes("SocketTimeoutException"));
+      dismiss();
+      if (prevLog === undefined) delete Android.connectionLog; else Android.connectionLog = prevLog;
+      return { redialVisibleWhileConnecting, forcedConnectCalled, hasLogText: logText.includes("Read timed out"), copied };
+    });
+    assert.deepEqual(diagResult, {
+      redialVisibleWhileConnecting: true,
+      forcedConnectCalled: true,
+      hasLogText: true,
+      copied: true,
+    });
+    console.log("PASS connecting host keeps Reconnect button and opens/copies connection log sheet");
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(e=>{ console.error(e); process.exit(1); });
