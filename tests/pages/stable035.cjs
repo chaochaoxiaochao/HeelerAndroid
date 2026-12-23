@@ -247,6 +247,74 @@ const path = require("node:path");
     });
     assert.deepEqual(closed, [0, 1]);
     console.log("PASS closing responds at once and a refusal restores the row");
+    // Warm terminal pool retains live Herdr panes across leave/reopen at 0ms,
+    // keeps receiving background stream frames, and bidirectional WebMessagePort
+    // sends scrollInput directly without Android.call("input").
+    const warmCheck = await page.evaluate(async()=>{
+      const p = hosts[0].items[0];
+      p.agent = true;
+      savePanePreview(p.host.id, p.id, "CACHED_PREVIEW_LINE", 1);
+      log.length = 0;
+      openPane(p, "terminal");
+      await new Promise(r=>setTimeout(r, 80));
+      const previewSeen = terminal.buffer.active.getLine(0)?.translateToString(true).includes("CACHED_PREVIEW_LINE");
+      const firstTid = tid, firstTerm = terminal;
+      // Control-only setup packet must NOT wipe the cached preview to blank.
+      stream(firstTid, btoa("\x1b[?25l\x1b[?1000h"), true);
+      await new Promise(r=>setTimeout(r, 20));
+      const previewKeptAcrossControl = terminal.buffer.active.getLine(0)?.translateToString(true).includes("CACHED_PREVIEW_LINE");
+      stream(firstTid, btoa("LIVE_OUTPUT_OK"), true);
+      await new Promise(r=>setTimeout(r, 30));
+      const clearedOnLive = previewKeptAcrossControl &&
+        !terminal.buffer.active.getLine(0)?.translateToString(true).includes("CACHED_PREVIEW_LINE") &&
+        terminal.buffer.active.getLine(0)?.translateToString(true).includes("LIVE_OUTPUT_OK");
+      // Leave parks the terminal in termPool without closing it.
+      log.length = 0;
+      leave();
+      const pooledSize = termPool.size;
+      const closeAfterLeave = log.filter(x=>x[0]==="close").length;
+      stream(firstTid, btoa("\r\nBG_LINE_LIVE"), true);
+      await new Promise(r=>setTimeout(r, 30));
+      openPane(p, "terminal");
+      await new Promise(r=>setTimeout(r, 50));
+      const sameInstance = terminal === firstTerm && tid === firstTid;
+      const openAfterReenter = log.filter(x=>x[0]==="open").length;
+      const bgLinePresent = [0,1,2,3].some(i=>terminal.buffer.active.getLine(i)?.translateToString(true).includes("BG_LINE_LIVE"));
+      // Verify bidirectional WebMessagePort scrollInput fast-path.
+      const ch = new MessageChannel();
+      const portMsgs = [];
+      const gotInput = new Promise(resolve => {
+        ch.port1.onmessage = e => {
+          portMsgs.push(e.data);
+          if (typeof e.data === "string" && e.data.startsWith("i:")) resolve();
+        };
+      });
+      window.postMessage("heeler-pty-port", "*", [ch.port2]);
+      await new Promise(r=>setTimeout(r, 20));
+      log.length = 0;
+      scrollInput("\x1b[<64;10;10M");
+      await gotInput;
+      const bridgeInputs = log.filter(x=>x[0]==="input").length;
+      ptyPort = null;
+      ch.port1.close();
+      stopDetail(false);
+      p.agent = false;
+      return { previewSeen, clearedOnLive, pooledSize, closeAfterLeave, sameInstance, openAfterReenter, bgLinePresent, portMsgs, bridgeInputs };
+    });
+    assert.deepEqual(warmCheck, {
+      previewSeen: true,
+      clearedOnLive: true,
+      pooledSize: 1,
+      closeAfterLeave: 0,
+      sameInstance: true,
+      openAfterReenter: 0,
+      bgLinePresent: true,
+      portMsgs: ["ready", warmCheck.portMsgs[1]],
+      bridgeInputs: 0,
+    });
+    assert.match(warmCheck.portMsgs[1], /^i:[0-9a-f]+:\x1b\[<64;10;10M$/);
+    console.log("PASS warm termPool 0ms re-entry, background stream, cold preview, and WebMessagePort scrollInput");
+
     await page.evaluate(async()=>{ fail = "down"; alive = false; await inventory(hosts[0]); });
     assert.equal(await page.evaluate(()=>hosts[0].online), false);
     console.log("PASS a dead session still goes offline and retries");

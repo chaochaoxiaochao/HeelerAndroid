@@ -826,6 +826,7 @@ function applyHostState(snap) {
     h.online = false;
     h.warning = snap.phase === "paused" || snap.phase === "idle" ? "" : snap.error || "";
     if (snap.phase === "paused" || snap.phase === "idle") {
+      if (typeof invalidateHostCaches === "function") invalidateHostCaches(h.id);
       h.items = [];
       h.detected = [];
     }

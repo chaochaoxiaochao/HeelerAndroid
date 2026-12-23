@@ -230,26 +230,41 @@ function reveal(g,dx) {
 // vertical drag scrolls local scrollback on the normal screen, and otherwise
 // becomes wheel reports when the program tracks the mouse, or arrow keys.
 // Remote TUIs (herdr, Pi) own their history: one wheel notch per row.
-function wheelRows(el,term,rows,x,y) {
-  const screen = el.querySelector(".xterm-screen");
-  if (!screen || !rows) return;
+function wheelRows(el,term,rows,x,y,cachedRect) {
+  if (!rows) return;
+  const r = cachedRect || el.querySelector(".xterm-screen")?.getBoundingClientRect();
+  if (!r || !r.width || !r.height) return;
   // xterm drops a report from outside the grid. Clamp a finger on the margins.
-  const r = screen.getBoundingClientRect();
   const inside = (v,start,size) => Math.max(start+2,Math.min(start+size-2,v));
   x = inside(x ?? r.left + r.width/2,r.left,r.width);
   y = inside(y ?? r.top + r.height/3,r.top,r.height);
   // The composer and key panel make xterm read-only, which also discards its
   // wheel reports. Reading history must work in every input mode.
   const locked = term.options.disableStdin;
-  term.options.disableStdin = false;
+  if (locked) term.options.disableStdin = false;
   term.scrolling = true;
   try {
+    const mouse = term._core?.coreMouseService;
+    if (mouse?.areMouseEventsActive && term.cols && term.rows) {
+      // Direct coreMouseService wheel dispatch avoids DOM WheelEvent creation,
+      // event bubbling, and repeated getBoundingClientRect() layout reflows.
+      const col = Math.max(0, Math.min(term.cols - 1, Math.floor((x - r.left) / (r.width / term.cols))));
+      const row = Math.max(0, Math.min(term.rows - 1, Math.floor((y - r.top) / (r.height / term.rows))));
+      const px = Math.round((col + 0.5) * (r.width / term.cols));
+      const py = Math.round((row + 0.5) * (r.height / term.rows));
+      const action = rows < 0 ? 0 : 1;
+      for (let i = Math.abs(rows); i > 0; i--)
+        mouse.triggerMouseEvent({ col, row, x: px, y: py, button: 4, action, ctrl: false, alt: false, shift: false });
+      return;
+    }
+    const screen = el.querySelector(".xterm-screen");
+    if (!screen) return;
     for (let i = Math.abs(rows); i > 0; i--)
       screen.dispatchEvent(new WheelEvent("wheel",{deltaY:Math.sign(rows),deltaMode:WheelEvent.DOM_DELTA_LINE,
         clientX:x,clientY:y,bubbles:true,cancelable:true}));
   } finally {
     term.scrolling = false;
-    term.options.disableStdin = locked;
+    if (locked) term.options.disableStdin = true;
   }
 }
 function findJumpBanner(term, row) {
@@ -308,12 +323,23 @@ function tapMouse(el, term, x, y) {
   return hitJumpBanner;
 }
 function bindTerminalScroll(el,term) {
-  let drag = null, rest = 0, glide = 0;
-  const stop = () => { cancelAnimationFrame(glide); glide = 0; };
+  let drag = null, rest = 0, glide = 0, dragRaf = 0, pendingDy = 0;
+  let cachedRect = null, cachedLine = 0;
+  const stop = () => {
+    if (glide) { cancelAnimationFrame(glide); glide = 0; }
+    if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
+    pendingDy = 0;
+  };
   term.gliding = () => !!glide;
-  const line = () => (el.querySelector(".xterm-screen")?.clientHeight || 0) / term.rows;
-  function scroll(dy,x,y) {
-    const size = line();
+  function refreshGeometry() {
+    const screen = el.querySelector(".xterm-screen");
+    if (!screen || !term.rows) { cachedRect = null; cachedLine = 0; return 0; }
+    cachedRect = screen.getBoundingClientRect();
+    cachedLine = cachedRect.height / term.rows;
+    return cachedLine;
+  }
+  function scroll(dy,x,y,maxRemoteRows = 5) {
+    const size = cachedLine || refreshGeometry();
     if (!size) return;
     rest += dy;
     const rows = -Math.trunc(rest/size);
@@ -321,14 +347,25 @@ function bindTerminalScroll(el,term) {
     if (!rows) return;
     if (term.buffer.active.type === "normal" && term.modes.mouseTrackingMode === "none")
       return term.scrollLines(rows);
-    wheelRows(el,term,Math.sign(rows)*Math.min(Math.abs(rows),3),x,y);
+    wheelRows(el,term,Math.sign(rows)*Math.min(Math.abs(rows),maxRemoteRows),x,y,cachedRect);
     if (typeof noteRemoteScroll === "function") noteRemoteScroll(term,rows < 0);
+  }
+  function flushDrag() {
+    dragRaf = 0;
+    if (!pendingDy || !drag?.at) { pendingDy = 0; return; }
+    const dy = pendingDy;
+    pendingDy = 0;
+    scroll(dy, drag.at[0], drag.at[1], 5);
   }
   el.addEventListener("touchstart",e => {
     stop();
     rest = 0;
+    refreshGeometry();
     const t = e.touches[0];
-    drag = e.touches.length === 1 ? {x:t.clientX,y:t.clientY,last:t.clientY,time:performance.now(),v:0,axis:""} : null;
+    const now = performance.now();
+    drag = e.touches.length === 1
+      ? {x:t.clientX,y:t.clientY,last:t.clientY,time:now,axis:"",samples:[{y:t.clientY,t:now}]}
+      : null;
   },{passive:true,capture:true});
   el.addEventListener("touchmove",e => {
     if (term.selecting) return void (drag = null);
@@ -342,26 +379,49 @@ function bindTerminalScroll(el,term) {
     if (drag.axis !== "y") return;
     if (e.cancelable) e.preventDefault();
     const now = performance.now(), dy = t.clientY-drag.last;
-    drag.v = .8*dy/Math.max(1,now-drag.time) + .2*drag.v;
     drag.last = t.clientY;
     drag.time = now;
     drag.at = [t.clientX,t.clientY];
-    scroll(dy,...drag.at);
+    drag.samples.push({y:t.clientY,t:now});
+    while (drag.samples.length > 2 && now - drag.samples[0].t > 70) drag.samples.shift();
+    pendingDy += dy;
+    if (!dragRaf) dragRaf = requestAnimationFrame(flushDrag);
   },{passive:false,capture:true});
   el.addEventListener("touchend",() => {
+    if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
+    if (pendingDy && drag?.at) {
+      const dy = pendingDy;
+      pendingDy = 0;
+      // Flush remaining accumulated pixels synchronously on lift (preserves
+      // full distance on fast or synthetic gestures before inertia begins).
+      const size = cachedLine || refreshGeometry();
+      const approxRows = size ? Math.ceil(Math.abs(dy) / size) : 5;
+      scroll(dy, drag.at[0], drag.at[1], Math.min(Math.max(5, approxRows), 16));
+    }
     const g = drag;
     drag = null;
-    if (g?.axis !== "y" || Math.abs(g.v) < .3 || matchMedia("(prefers-reduced-motion:reduce)").matches) return;
-    let v = g.v, time = performance.now();
-    const frame = now => {
-      scroll(v*(now-time),...g.at);
-      time = now;
-      v *= .95;
-      glide = Math.abs(v) > .02 && el.isConnected ? requestAnimationFrame(frame) : 0;
+    if (g?.axis !== "y" || !g.at || matchMedia("(prefers-reduced-motion:reduce)").matches) return;
+    const now = performance.now();
+    // Ignore stale lifts where the finger paused before releasing.
+    if (now - g.time > 90) return;
+    const first = g.samples[0], last = g.samples[g.samples.length - 1];
+    const span = Math.max(1, last.t - first.t);
+    let v = (last.y - first.y) / span;
+    if (Math.abs(v) < 0.25) return;
+    let time = now;
+    const frame = ts => {
+      if (!el.isConnected) { glide = 0; return; }
+      const dt = Math.min(34, Math.max(1, ts - time));
+      time = ts;
+      scroll(v * dt, g.at[0], g.at[1], 5);
+      // Time-based exponential decay (tau = 320ms, matches ~0.95/frame at 60Hz
+      // and stays identical on 90Hz/120Hz displays).
+      v *= Math.exp(-dt / 320);
+      glide = Math.abs(v) > 0.025 ? requestAnimationFrame(frame) : 0;
     };
     glide = requestAnimationFrame(frame);
   });
-  el.addEventListener("touchcancel",() => { drag = null; });
+  el.addEventListener("touchcancel",() => { stop(); drag = null; });
 }
 // As iOS (Ghostty) does: a long press selects the word under the finger, a
 // drag before lifting extends it, and lifting offers Copy and Select All.

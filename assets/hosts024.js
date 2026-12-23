@@ -71,6 +71,7 @@ function setHostService(h, kind, enabled) {
     call("pushPause", {id:h.id}).catch(showError);
   persistHostServices(h);
   invalidateUsage(h);
+  if (typeof invalidateHostCaches === "function") invalidateHostCaches(h.id);
   h.items = filterHostServices(h, h.detected || h.backends || [], h.items || []);
   refresh();
   if (enabled && h.online) return inventory(h).then(refresh);

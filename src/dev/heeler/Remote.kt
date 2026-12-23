@@ -465,18 +465,21 @@ class Remote @JvmOverloads @Throws(Exception::class) constructor(
                         if (more <= 0) break
                         len += more
                     }
-                    // Keep small interactive reads at 0ms latency; coalesce
-                    // multi-packet bursts up to 8ms / 64 KiB into one frame.
-                    if (len >= 1024 && len < buf.size) {
+                    // Keep interactive reads and TUI scroll redraws (< 4 KiB)
+                    // at 0ms latency; coalesce sustained multi-packet bursts
+                    // up to 8ms / 64 KiB, exiting early once the pipe goes idle.
+                    if (len >= 4096 && len < buf.size) {
                         val deadline = System.nanoTime() + 8_000_000L
+                        var idleTicks = 0
                         while (len < buf.size && !ch.isClosed && !ch.isEOF) {
                             val avail = `in`.available()
                             if (avail > 0) {
+                                idleTicks = 0
                                 val more = `in`.read(buf, len, minOf(avail, buf.size - len))
                                 if (more <= 0) break
                                 len += more
                             } else {
-                                if (System.nanoTime() >= deadline) break
+                                if (++idleTicks >= 2 || System.nanoTime() >= deadline) break
                                 Thread.sleep(1L)
                             }
                         }

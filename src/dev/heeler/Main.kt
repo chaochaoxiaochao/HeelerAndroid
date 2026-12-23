@@ -347,6 +347,29 @@ class Main : Activity() {
                         if (pendingStreamPort === port) streamPort = port
                         return
                     }
+                    // Fire-and-forget scroll/wheel input ("i:<tid>:<payload>")
+                    // avoids JSONObject allocation and window.reply() UI round trips.
+                    if (data.startsWith("i:")) {
+                        val sep = data.indexOf(':', 2)
+                        if (sep > 2) {
+                            val targetTid = data.substring(2, sep)
+                            val payload = data.substring(sep + 1)
+                            if (payload.isNotEmpty()) {
+                                try {
+                                    keys.execute {
+                                        if (!closed) {
+                                            try {
+                                                terminals[targetTid]?.send(payload)
+                                            } catch (_: Exception) {
+                                            }
+                                        }
+                                    }
+                                } catch (_: RejectedExecutionException) {
+                                }
+                            }
+                        }
+                        return
+                    }
                     terminalSlots[data]?.release()
                 }
             })
@@ -717,8 +740,20 @@ class Main : Activity() {
                 true
             }
             "close" -> {
-                terminals.remove(t)?.ch?.disconnect()
+                val removed = terminals.remove(t)
                 terminalSlots.remove(t)?.release(8)
+                if (removed != null) {
+                    try {
+                        pool.execute {
+                            try {
+                                removed.ch.disconnect()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    } catch (_: RejectedExecutionException) {
+                        removed.ch.disconnect()
+                    }
+                }
                 true
             }
             "input", "resize" -> {
@@ -1344,7 +1379,7 @@ class Main : Activity() {
 
     companion object {
         const val ROOT = "https://heeler.invalid/"
-        private val KEY_OPS = setOf("input", "resize", "close", "open", "agentStatus")
+        private val KEY_OPS = setOf("input", "resize", "close", "open")
 
         @JvmStatic
         @Throws(Exception::class)

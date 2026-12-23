@@ -131,6 +131,7 @@ function fromSnapshot(host, s) {
       name: v.name || v.label || v.title || v.terminal_title || v.agent || "shell",
       kind: v.agent || "",
       turn: v.turn ?? v.agent_turn,
+      previewSeq: v.state_change_seq ?? v.revision ?? null,
       cwd: v.foreground_cwd || v.cwd || host.home,
       status: v.agent_status || "idle",
     };
@@ -262,6 +263,13 @@ async function inventory(h, force = false) {
     const detected = [];
     h.warning = "";
     let items = [];
+    const corePromise =
+      typeof coreInventory === "function"
+        ? coreInventory(h).then(
+            (core) => ({ ok: true, core }),
+            (error) => ({ ok: false, error }),
+          )
+        : null;
     if (tmux.includes("__HERDR__")) {
       tmux = tmux.replace("__HERDR__\n", "");
       try {
@@ -284,15 +292,15 @@ async function inventory(h, force = false) {
       items.push(...fromTmux(h, tmux.slice(5)));
       detected.push("Tmux");
     }
-    if (typeof coreInventory === "function") {
-      try {
-        const core = await coreInventory(h);
-        if (core) {
-          items.push(...core);
+    if (corePromise) {
+      const res = await corePromise;
+      if (res.ok) {
+        if (res.core) {
+          items.push(...res.core);
           detected.push("Herdr Core");
         }
-      } catch (e) {
-        h.warning = [h.warning, "Core · " + e.message].filter(Boolean).join(" · ");
+      } else {
+        h.warning = [h.warning, "Core · " + res.error.message].filter(Boolean).join(" · ");
       }
     }
     if (!h.online || h.invGen !== gen) return;
@@ -322,19 +330,33 @@ async function inventory(h, force = false) {
     }
     if (typeof closingPanes === "object") items = items.filter((p) => !closingPanes.has(targetID(p)));
     h.items = items;
+    if (typeof reconcileTermPool === "function") reconcileTermPool(h);
+    if (typeof prefetchHerdrPreviews === "function") prefetchHerdrPreviews(h);
     if (Date.now() - (h.lastGit || 0) > 30000) {
       h.lastGit = Date.now();
-      for (let cwd of new Set(items.filter((p) => p.agent).map((p) => p.cwd))) {
-        if (!h.online || h.invGen !== gen) break;
-        const summary = await git({ cwd, host: h },
-          "branch --show-current && LC_ALL=C git --no-pager diff --no-ext-diff --shortstat HEAD --").catch(() => "");
-        if (h.invGen !== gen) break;
-        const [branch, diff = ""] = summary.split("\n");
-        for (let p of items)
-          if (p.cwd === cwd) {
-            p.branch = branch;
-            p.diff = [+(diff.match(/(\d+) insertion/)?.[1] || 0), +(diff.match(/(\d+) deletion/)?.[1] || 0)];
+      const cwds = [...new Set(items.filter((p) => p.agent && p.cwd).map((p) => p.cwd))];
+      if (cwds.length) {
+        // Refresh git branch/diff in the background so inventory() and terminal
+        // attach never stall behind N sequential git exec round trips.
+        (async () => {
+          let changed = false;
+          for (const cwd of cwds) {
+            if (!h.online || h.invGen !== gen) return;
+            const summary = await git({ cwd, host: h },
+              "branch --show-current && LC_ALL=C git --no-pager diff --no-ext-diff --shortstat HEAD --").catch(() => "");
+            if (!h.online || h.invGen !== gen) return;
+            const [branch, diff = ""] = summary.split("\n");
+            const counts = [+(diff.match(/(\d+) insertion/)?.[1] || 0), +(diff.match(/(\d+) deletion/)?.[1] || 0)];
+            for (const p of h.items || []) {
+              if (p.cwd === cwd) {
+                p.branch = branch;
+                p.diff = counts;
+                changed = true;
+              }
+            }
           }
+          if (changed && typeof refresh === "function") refresh();
+        })();
       }
     }
   } catch (e) {
