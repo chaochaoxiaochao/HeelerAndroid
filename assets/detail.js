@@ -429,9 +429,68 @@ function consumeRecentSelfClose(identity) {
   recentSelfClose.delete(identity);
   return Date.now() - at < 6000;
 }
+function captureTerminalPreview(term) {
+  const b = term?.buffer?.active;
+  if (!b || !term.rows) return "";
+  const lines = [];
+  for (let i = 0; i < term.rows; i++) {
+    lines.push((b.getLine(b.viewportY + i)?.translateToString(true) ?? ""));
+  }
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  return lines.join("\r\n");
+}
+function visibleCellWidth(str) {
+  const plain = str.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+  let w = 0;
+  for (const ch of plain) {
+    w += /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/.test(ch) ? 2 : 1;
+  }
+  return w;
+}
+function formatPreviewForCols(text, cols, rows) {
+  if (!text || !cols) return "";
+  const rawLines = text.replace(/\r\n/g, "\n").split("\n");
+  const ruleRe = /([─━═-])\1{9,}/g;
+  const cleaned = rawLines.map((raw) => {
+    // Strip trailing space padding emitted by wide desktop panes (e.g. 160 cols).
+    let line = raw.replace(/[ \t]+((?:\x1b\[[0-9;]*m)*)$/, "$1");
+    // Clamp horizontal box-drawing dividers so input borders never wrap into 3+ broken lines.
+    line = line.replace(ruleRe, (m, ch) => (m.length > cols ? ch.repeat(cols) : m));
+    // Collapse wide desktop right-alignment space gaps between status columns.
+    if (visibleCellWidth(line) > cols) {
+      line = line.replace(/ {4,}/g, "  ");
+    }
+    // For lines with box-drawing vertical borders still wider than phone width,
+    // clip cleanly with DECAWM off instead of shattering ASCII tables across lines.
+    if (visibleCellWidth(line) > cols && /[│┃├┤┬┴┼┌┐└┘]/.test(line)) {
+      return "\x1b[?7l" + line + "\x1b[?7h";
+    }
+    return line;
+  });
+  while (cleaned.length && !cleaned[cleaned.length - 1].replace(/\x1b\[[0-9;]*m/g, "").trim()) cleaned.pop();
+  // Estimate wrapped row count from the bottom so the latest prompt/output stays in view.
+  const keep = [];
+  let usedRows = 0;
+  const maxRows = Math.max(1, rows || 40);
+  for (let i = cleaned.length - 1; i >= 0; i--) {
+    const line = cleaned[i];
+    const clipped = line.startsWith("\x1b[?7l");
+    const w = clipped ? cols : Math.max(1, visibleCellWidth(line));
+    const need = Math.max(1, Math.ceil(w / cols));
+    if (usedRows + need > maxRows && keep.length) break;
+    keep.push(line);
+    usedRows += need;
+  }
+  keep.reverse();
+  return keep.join("\r\n");
+}
 function dropPooledEntry(entry, closeRemote = true) {
   if (!entry) return;
   termPool.delete(entry.key);
+  if (entry.backend === "herdr" && entry.paneId && entry.term) {
+    const snap = captureTerminalPreview(entry.term);
+    if (snap) savePanePreview(entry.hostId, entry.paneId, snap, null);
+  }
   if (closeRemote && entry.tid && window.Android) {
     recordSelfClose(entry.identity, entry.backend);
     call("close", { tid: entry.tid }).catch(() => {});
@@ -479,6 +538,7 @@ function parkCurrentTerminal() {
   const entry = {
     key,
     hostId: current.host.id,
+    paneId: current.id,
     identity: targetID(current),
     backend: current.backend,
     term: terminal,
@@ -597,7 +657,8 @@ function showAgentSurface(p, view) {
   if (afterDirectCommit(() => showAgentSurface(p, view))) return;
   if (openPane(p, view)) agentPreference("surface", view);
 }
-// herdr keeps its own unseen completion; agent.focus is what clears Done.
+// herdr keeps its own unseen completion AND tracks focused tabs (e.g.
+// herdr-subagents keeps a finished subagent tab open while focused).
 function markSeen(p) {
   if (demo || p.backend !== "herdr" || !p.agent || p.status !== "done" || p.seenPending) return;
   p.seenPending = true;
@@ -619,6 +680,16 @@ function markSeen(p) {
     .catch(() => {})
     .finally(() => { p.seenPending = false; });
 }
+function focusHerdrAgent(p) {
+  // Always inform Herdr which non-blocked agent the user is viewing so active
+  // subagent tabs stay focused (preventing premature auto-close on completion).
+  if (demo || p.backend !== "herdr" || !p.agent || !p.id || p.status === "blocked") return;
+  if (p.status === "done") {
+    markSeen(p);
+    return;
+  }
+  rpc(p.host, "agent.focus", { target: p.id }).catch(() => {});
+}
 function openPane(p, view, takeover = false) {
   const row = p.backend === "ssh" ? p : liveRow(p, targetID(p));
   if (!row) {
@@ -632,7 +703,7 @@ function openPane(p, view, takeover = false) {
   dismiss();
   current = p;
   mode = view;
-  markSeen(p);
+  focusHerdrAgent(p);
   nav.hidden = true;
   main.className = "detail";
   applyTheme();
@@ -3406,7 +3477,8 @@ function flushHeldPreview(term, active) {
   if (!held?.length) return;
   let total = 0;
   for (const chunk of held) total += chunk.length;
-  const prefix = new Uint8Array([0x1b, 0x5b, 0x30, 0x6d, 0x1b, 0x5b, 0x32, 0x4a, 0x1b, 0x5b, 0x48]);
+  // Restore autowrap (\x1b[?7h), reset attributes, clear screen and home cursor.
+  const prefix = new Uint8Array([0x1b, 0x5b, 0x3f, 0x37, 0x68, 0x1b, 0x5b, 0x30, 0x6d, 0x1b, 0x5b, 0x32, 0x4a, 0x1b, 0x5b, 0x48]);
   const merged = new Uint8Array(prefix.length + total);
   merged.set(prefix, 0);
   let off = prefix.length;
@@ -3455,6 +3527,14 @@ function stream(id, b64, preFiltered) {
   const bytes = preFiltered ? decode64(b64) : slot.filter(decode64(b64));
   if (!bytes.length) return;
   const term = slot.term;
+  if (!term.hasLiveOutput && bytes.length < 512) {
+    let text = "";
+    for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+    if (text.includes('"agent_not_found"') || text.includes('"pane_not_found"')) {
+      term.paneGone = true;
+      return;
+    }
+  }
   if (term.pendingClear) {
     // Hold early control-only escape packets (e.g. mode setup / alt-screen
     // switch) until real visible screen bytes arrive so the cached preview
@@ -3520,6 +3600,10 @@ function ended(id, reason, sessionLost) {
   if (current?.backend === "tmux") forgetTmux(id);
   tid = "";
   const p = current, h = p?.host;
+  if (terminal?.paneGone) {
+    terminal.paneGone = false;
+    return terminal.writeln("\r\n[会话已结束，请返回列表]");
+  }
   if (demo || !h || p.backend === "ssh" || h.paused || !hosts.includes(h))
     return terminal.writeln("\r\n[" + reason + "]");
   // Back off when the host keeps refusing, and stop before it becomes a loop.
@@ -3830,14 +3914,17 @@ async function openTerminal(p, takeover) {
     terminal.write(lines.join("\r\n"));
     return;
   }
-  // Cold Herdr agent: paint cached visible ANSI snapshot immediately at 0 ms
-  // (or fetch one fast RPC preview in parallel with attach) so the user never
-  // stares at a blank screen during SSH PTY startup.
+  // Cold Herdr agent: paint cached visible ANSI snapshot refitted to phone
+  // width at 0 ms (or fetch one fast RPC preview in parallel with attach) so
+  // wide desktop lines never wrap into garbled multi-line borders.
   if (p.backend === "herdr" && p.agent && p.id) {
     const cached = panePreviewCache.get(previewCacheKey(p.host.id, p.id));
     if (cached?.text) {
-      term.pendingClear = true;
-      term.write(cached.text.replace(/\r?\n/g, "\r\n"));
+      const fitted = formatPreviewForCols(cached.text, term.cols, term.rows);
+      if (fitted) {
+        term.pendingClear = true;
+        term.write(fitted);
+      }
     } else if (p.host?.socket && window.Android) {
       rpc(p.host, "agent.read", { target: p.id, source: "visible", format: "ansi", strip_ansi: false })
         .then((res) => {
@@ -3845,8 +3932,11 @@ async function openTerminal(p, takeover) {
           if (typeof text !== "string" || !text) return;
           savePanePreview(p.host.id, p.id, text, p.previewSeq);
           if (terminal === term && !term.hasLiveOutput) {
-            term.pendingClear = true;
-            term.write("\x1b[0m\x1b[2J\x1b[H" + text.replace(/\r?\n/g, "\r\n"));
+            const fitted = formatPreviewForCols(text, term.cols, term.rows);
+            if (fitted) {
+              term.pendingClear = true;
+              term.write("\x1b[0m\x1b[2J\x1b[H" + fitted);
+            }
           }
         })
         .catch(() => {});

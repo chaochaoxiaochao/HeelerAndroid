@@ -315,6 +315,44 @@ const path = require("node:path");
     assert.match(warmCheck.portMsgs[1], /^i:[0-9a-f]+:\x1b\[<64;10;10M$/);
     console.log("PASS warm termPool 0ms re-entry, background stream, cold preview, and WebMessagePort scrollInput");
 
+    // 1) Opening a working Herdr agent calls agent.focus so subagent tabs stay focused.
+    // 2) Wide desktop previews refit horizontal dividers to phone width (no 3-line wrap).
+    // 3) agent_not_found stops reattach loop cleanly instead of printing raw JSON + retrying.
+    const focusAndRefit = await page.evaluate(async()=>{
+      const p = hosts[0].items[0];
+      p.agent = true;
+      p.status = "working";
+      const wideDivider = "─".repeat(160);
+      const widePreview = wideDivider + "\n  hi" + " ".repeat(120) + "\n" + wideDivider + "\n~/proj   " + " ".repeat(60) + "gpt-6\n";
+      savePanePreview(p.host.id, p.id, widePreview, 2);
+      log.length = 0;
+      openPane(p, "terminal");
+      await new Promise(r=>setTimeout(r, 80));
+      const focusedOnWorking = log.some(x=>x[0]==="rpc" && x[1].method==="agent.focus" && x[1].params?.target===p.id);
+      const line0 = terminal.buffer.active.getLine(0)?.translateToString(true) || "";
+      const line1 = terminal.buffer.active.getLine(1)?.translateToString(true) || "";
+      const dividerSingleLine = line0.startsWith("─".repeat(10)) && line0.length <= terminal.cols && !line1.startsWith("─");
+      const activeTid = tid;
+      log.length = 0;
+      stream(activeTid, btoa('{"error":{"code":"agent_not_found","message":"agent target not found"}}'), true);
+      ended(activeTid, "Disconnected", false);
+      await new Promise(r=>setTimeout(r, 80));
+      const retryOpens = log.filter(x=>x[0]==="open").length;
+      const lines = Array.from({length: terminal.rows}, (_, i) => terminal.buffer.active.getLine(i)?.translateToString(true) || "").join("\n");
+      const cleanGoneMsg = lines.includes("会话已结束") && !lines.includes("agent_not_found");
+      stopDetail(false);
+      p.agent = false;
+      p.status = "idle";
+      return { focusedOnWorking, dividerSingleLine, retryOpens, cleanGoneMsg };
+    });
+    assert.deepEqual(focusAndRefit, {
+      focusedOnWorking: true,
+      dividerSingleLine: true,
+      retryOpens: 0,
+      cleanGoneMsg: true,
+    });
+    console.log("PASS working Herdr agent focuses tab, wide preview refits cleanly, agent_not_found stops retries");
+
     await page.evaluate(async()=>{ fail = "down"; alive = false; await inventory(hosts[0]); });
     assert.equal(await page.evaluate(()=>hosts[0].online), false);
     console.log("PASS a dead session still goes offline and retries");

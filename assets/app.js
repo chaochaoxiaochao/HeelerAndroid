@@ -894,9 +894,10 @@ async function reconnect(h, force = false) {
 }
 document.addEventListener("visibilitychange", () => {
   if (demo || document.hidden) return;
-  if (current && typeof markSeen === "function") {
+  if (current) {
     const latest = currentAgentRecord(current) || current;
-    if (latest.status === "done") markSeen(latest);
+    if (typeof focusHerdrAgent === "function") focusHerdrAgent(latest);
+    else if (latest.status === "done" && typeof markSeen === "function") markSeen(latest);
   }
 });
 // ConsoleHostStatusPresentation and ConsoleHostIssueCornerBadge in iOS.
