@@ -353,6 +353,183 @@ const path = require("node:path");
     });
     console.log("PASS working Herdr agent focuses tab, wide preview refits cleanly, agent_not_found stops retries");
 
+    // Shell -> Agent promotion keeps direct input working on the same terminal_id,
+    // while replaced terminal_id or Agent -> Shell exit still fails closed.
+    const shellPromo = await page.evaluate(async () => {
+      const h = hosts[0];
+      const shell = {
+        host: h,
+        key: h.id + ":h:p-promo",
+        backend: "herdr",
+        agent: false,
+        id: "p-promo",
+        terminal: "t-promo",
+        workspace: "w1",
+        name: "shell",
+        kind: "",
+        cwd: "/tmp",
+        status: "idle",
+      };
+      h.items = [shell];
+      openPane(shell, "terminal");
+      await new Promise((r) => setTimeout(r, 80));
+      // Same terminal_id promotes to Pi agent on next inventory refresh.
+      h.items = [{ ...shell, agent: true, kind: "pi", name: "pi" }];
+      log.length = 0;
+      toast("");
+      input("hi\r");
+      const sentAfterPromo = log.some((x) => x[0] === "input" && x[1].text === "hi\r");
+      const toastAfterPromo = $("#toast").textContent;
+      // Replaced terminal_id must still fail closed.
+      h.items = [{ ...shell, agent: true, kind: "pi", terminal: "t-other" }];
+      log.length = 0;
+      input("nope\r");
+      const sentAfterReplace = log.some((x) => x[0] === "input" && x[1].text === "nope\r");
+      const toastAfterReplace = $("#toast").textContent;
+      stopDetail(false);
+      // Agent exiting back to a shell must still fail closed.
+      const ag = { ...shell, agent: true, kind: "pi", name: "pi" };
+      h.items = [ag];
+      openPane(ag, "terminal");
+      await new Promise((r) => setTimeout(r, 80));
+      h.items = [{ ...shell, agent: false, kind: "" }];
+      log.length = 0;
+      toast("");
+      input("no-shell\r");
+      const sentAfterExit = log.some((x) => x[0] === "input" && x[1].text === "no-shell\r");
+      const toastAfterExit = $("#toast").textContent;
+      stopDetail(false);
+      return {
+        sentAfterPromo,
+        toastAfterPromo,
+        sentAfterReplace,
+        staleReplace: toastAfterReplace.includes("会话已结束"),
+        sentAfterExit,
+        staleExit: toastAfterExit.includes("会话已结束"),
+      };
+    });
+    assert.deepEqual(shellPromo, {
+      sentAfterPromo: true,
+      toastAfterPromo: "",
+      sentAfterReplace: false,
+      staleReplace: true,
+      sentAfterExit: false,
+      staleExit: true,
+    });
+    console.log("PASS shell->agent promotion keeps typing live; replaced terminal and agent exit still fail closed");
+
+    // Fresh Herdr agent with launch_pending + screen_detection_skipped + idle
+    // falls back to pane.send_text + enter; explicit pre-delivery refusals never
+    // trigger retryWarning / uncertainDrafts, while lost transport still does.
+    const promptCases = await page.evaluate(async () => {
+      const h = hosts[0];
+      const origCall = Android.call;
+      const rpcCalls = [];
+      let modeCase = "hook-idle";
+      Android.call = (n, op, raw) => {
+        const a = JSON.parse(raw);
+        if (op === "rpc") {
+          rpcCalls.push([a.method, a.params]);
+          if (a.method === "agent.prompt") {
+            if (modeCase === "hook-idle") return reply(n, null, "[agent_not_ready] agent p-new is not an active named agent");
+            if (modeCase === "blocked") return reply(n, null, "[agent_not_ready] agent p-new is blocked");
+            if (modeCase === "not-found") return reply(n, null, "[agent_not_found] agent target p-new not found");
+            if (modeCase === "lost") return reply(n, null, "lost connection");
+          }
+          if (a.method === "session.snapshot") {
+            const st = modeCase === "blocked" ? "blocked" : "idle";
+            return reply(n, {
+              snapshot: {
+                workspaces: [{ workspace_id: "w1", label: "Main" }],
+                panes: [{ pane_id: "p-new", terminal_id: "t-new", workspace_id: "w1", cwd: "/tmp" }],
+                agents: [{
+                  pane_id: "p-new",
+                  terminal_id: "t-new",
+                  workspace_id: "w1",
+                  agent: "pi",
+                  agent_status: st,
+                  launch_pending: true,
+                  screen_detection_skipped: modeCase === "hook-idle",
+                  cwd: "/tmp",
+                }],
+              },
+            });
+          }
+          if (a.method === "pane.send_text" || a.method === "pane.send_keys") return reply(n, { type: "ok" });
+        }
+        return origCall(n, op, raw);
+      };
+      try {
+        const ag = {
+          host: h,
+          key: h.id + ":h:p-new",
+          backend: "herdr",
+          agent: true,
+          id: "p-new",
+          terminal: "t-new",
+          workspace: "w1",
+          name: "pi",
+          kind: "pi",
+          cwd: "/tmp",
+          status: "idle",
+        };
+        const key = targetID(ag);
+        uncertainDrafts.clear();
+
+        // Case A: hook-idle fallback succeeds cleanly without uncertainDrafts
+        modeCase = "hook-idle";
+        rpcCalls.length = 0;
+        await deliverDraft(ag, "hello\nworld", () => promptAgent(ag, "hello\nworld"));
+        const fallbackSent =
+          rpcCalls.some(([m, p]) => m === "pane.send_text" && p.pane_id === "p-new" && p.text === "hello\nworld") &&
+          rpcCalls.some(([m, p]) => m === "pane.send_keys" && p.pane_id === "p-new" && p.keys?.[0] === "enter");
+        const uncertainAfterFallback = uncertainDrafts.has(key);
+
+        // Case B: blocked during startup fails immediately with clear message and no uncertainDrafts
+        modeCase = "blocked";
+        let blockedErr = "";
+        try { await deliverDraft(ag, "msg", () => promptAgent(ag, "msg")); } catch (e) { blockedErr = e.message; }
+        const uncertainAfterBlocked = uncertainDrafts.has(key);
+
+        // Case C: explicit agent_not_found never triggers retryWarning
+        modeCase = "not-found";
+        let notFoundErr = "";
+        try { await deliverDraft(ag, "msg", () => promptAgent(ag, "msg")); } catch (e) { notFoundErr = e.message; }
+        const uncertainAfterNotFound = uncertainDrafts.has(key);
+
+        // Case D: lost transport still triggers retryWarning + uncertainDrafts
+        modeCase = "lost";
+        let lostErr = "";
+        try { await deliverDraft(ag, "msg", () => promptAgent(ag, "msg")); } catch (e) { lostErr = e.message; }
+        const uncertainAfterLost = uncertainDrafts.get(key) === "msg";
+        uncertainDrafts.clear();
+
+        return {
+          fallbackSent,
+          uncertainAfterFallback,
+          blockedClear: blockedErr.includes("等待确认") && !blockedErr.includes("结果不确定"),
+          uncertainAfterBlocked,
+          notFoundClear: notFoundErr.includes("agent_not_found") && !notFoundErr.includes("结果不确定"),
+          uncertainAfterNotFound,
+          lostWarns: lostErr.includes("结果不确定"),
+          uncertainAfterLost,
+        };
+      } finally {
+        Android.call = origCall;
+      }
+    });
+    assert.deepEqual(promptCases, {
+      fallbackSent: true,
+      uncertainAfterFallback: false,
+      blockedClear: true,
+      uncertainAfterBlocked: false,
+      notFoundClear: true,
+      uncertainAfterNotFound: false,
+      lostWarns: true,
+      uncertainAfterLost: true,
+    });
+    console.log("PASS fresh Herdr agent launch_pending+hook-idle fallback and pre-delivery refusal classification");
+
     await page.evaluate(async()=>{ fail = "down"; alive = false; await inventory(hosts[0]); });
     assert.equal(await page.evaluate(()=>hosts[0].online), false);
     console.log("PASS a dead session still goes offline and retries");

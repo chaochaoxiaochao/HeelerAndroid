@@ -726,8 +726,25 @@ async function createPane(h, backend, cwd, kind, name, workspace, withIdentity =
       focus: false,
     });
     if (kind) {
-      await new Promise((r) => setTimeout(r, 500));
-      await rpc(h, "agent.start", { kind, name, pane_id: result.root_pane.pane_id });
+      let agentName = /^[a-z][a-z0-9_-]{0,31}$/.test(name) ? name : kind;
+      let renamed = false;
+      const startStop = Date.now() + 10000;
+      await new Promise((r) => setTimeout(r, 300));
+      for (;;) {
+        try {
+          await rpc(h, "agent.start", { kind, name: agentName, pane_id: result.root_pane.pane_id });
+          break;
+        } catch (e) {
+          const msg = e?.message || "";
+          if (!renamed && msg.startsWith("[agent_name_taken] ")) {
+            renamed = true;
+            agentName = agentName.slice(0, 26) + "-" + uid().slice(0, 5).toLowerCase();
+            continue;
+          }
+          if (!msg.startsWith("[agent_pane_busy] ") || Date.now() + 500 >= startStop) throw e;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
     }
     const { pane_id: id, terminal_id: terminal, workspace_id: space } = result.root_pane;
     return withIdentity ? { id, terminal, workspace: space } : id;
@@ -837,20 +854,57 @@ async function promptAgent(p, text) {
         throw error;
       }
     }
-    const stop = Date.now() + 10000;
+    const preDeliveryError =
+      /^\[(agent_not_ready|agent_not_found|agent_target_ambiguous|empty_agent_prompt|agent_pane_not_found|agent_pane_unavailable|agent_pane_busy)\] /;
+    const stop = Date.now() + 15000;
     for (;;) {
       try {
         return await rpc(p.host, "agent.prompt", { target: p.id, text });
       } catch (e) {
-        if (!e.message.startsWith("[agent_not_ready] ") || Date.now() + 500 >= stop) throw e;
-        await new Promise((r) => setTimeout(r, 500));
-        let fresh = (await rpc(p.host, "session.snapshot")).snapshot.agents.find((a) => a.pane_id === p.id);
+        const msg = e?.message || "";
+        if (!msg.startsWith("[agent_not_ready] ")) {
+          if (preDeliveryError.test(msg)) e.deliveryUnknown = false;
+          throw e;
+        }
+        let fresh;
+        try {
+          fresh = (await rpc(p.host, "session.snapshot")).snapshot.agents.find((a) => a.pane_id === p.id);
+        } catch (_) {
+          throw Object.assign(Error("Agent 仍在启动中，请稍候再试"), { deliveryUnknown: false });
+        }
         if (
           !fresh ||
           fresh.agent !== p.kind ||
           (p.terminal && fresh.terminal_id !== p.terminal)
         )
-          throw Error("Agent 已改变，发送已取消");
+          throw Object.assign(Error("Agent 已改变，发送已取消"), { deliveryUnknown: false });
+        if (fresh.agent_status === "blocked")
+          throw Object.assign(Error("Agent 正在等待确认，请先查看终端"), { deliveryUnknown: false });
+        // Herdr 0.9.5 with full-lifecycle hook authority (e.g. herdr:pi) skips
+        // screen detection, leaving launch_pending true until the 30s start
+        // timeout even after the hook already reported idle. Deliver via pane
+        // paste + Enter once the authoritative hook confirms idle.
+        if (fresh.launch_pending && fresh.screen_detection_skipped && fresh.agent_status === "idle") {
+          try {
+            return await rpc(p.host, "agent.prompt", { target: p.id, text });
+          } catch (retryErr) {
+            if (!(retryErr?.message || "").startsWith("[agent_not_ready] ")) {
+              if (preDeliveryError.test(retryErr?.message || "")) retryErr.deliveryUnknown = false;
+              throw retryErr;
+            }
+          }
+          try {
+            await rpc(p.host, "pane.send_text", { pane_id: p.id, text });
+          } catch (sendErr) {
+            if (preDeliveryError.test(sendErr?.message || "")) sendErr.deliveryUnknown = false;
+            throw sendErr;
+          }
+          await new Promise((r) => setTimeout(r, 150));
+          return await rpc(p.host, "pane.send_keys", { pane_id: p.id, keys: ["enter"] });
+        }
+        if (Date.now() + 500 >= stop)
+          throw Object.assign(Error("Agent 仍在启动中，请稍候再试"), { deliveryUnknown: false });
+        await new Promise((r) => setTimeout(r, 500));
       }
     }
   } finally {

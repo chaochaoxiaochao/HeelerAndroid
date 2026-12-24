@@ -57,6 +57,12 @@ function liveRow(p,identity) {
   return hosts.includes(p.host) && p.host.online && targetID(p) === identity &&
     p.host.items?.find(other => targetID(other) === identity);
 }
+function liveTerminalRow(p,identity) {
+  if (p?.agent) return liveRow(p,identity);
+  if (!p || !hosts.includes(p.host) || !p.host.online || targetID(p) !== identity) return null;
+  const tid = terminalIdentity(p);
+  return p.host.items?.find(other => terminalIdentity(other) === tid);
+}
 function switcherItems(p) {
   const items = all().filter(x => x.agent === p.agent && (hostVisible(x.host) || targetID(x) === targetID(p)));
   if (p.agent && !items.some(x => targetID(x) === targetID(p))) items.unshift(p);

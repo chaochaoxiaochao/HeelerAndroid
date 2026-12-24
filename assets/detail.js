@@ -691,7 +691,7 @@ function focusHerdrAgent(p) {
   rpc(p.host, "agent.focus", { target: p.id }).catch(() => {});
 }
 function openPane(p, view, takeover = false) {
-  const row = p.backend === "ssh" ? p : liveRow(p, targetID(p));
+  const row = p.backend === "ssh" ? p : liveTerminalRow(p, targetID(p));
   if (!row) {
     toast(staleAgent);
     return false;
@@ -1360,6 +1360,29 @@ const targetID = (p) =>
     p.terminal,
     p.pid,
     p.command,
+    p.serverPid,
+    p.serverStart,
+    p.windowID,
+    p.core?.id,
+    p.core?.session,
+  ]);
+// Underlying live terminal identity, stable when a user-opened shell starts a
+// foreground program or promotes to an Agent (e.g. typing `pi` in a new shell).
+// Only used for shell panes (!p.agent); Agent targets always require targetID().
+const terminalIdentity = (p) =>
+  JSON.stringify([
+    p.key,
+    p.host?.id,
+    p.host?.addr,
+    p.host?.port,
+    p.host?.user,
+    p.host?.fp,
+    p.host?.jump,
+    p.host?.socket ?? p.host?.sock,
+    p.backend,
+    p.workspace,
+    p.terminal,
+    p.pid,
     p.serverPid,
     p.serverStart,
     p.windowID,
@@ -3266,7 +3289,7 @@ function composeTerminal(p, insert = "", paste = false) {
     if (unsafeTerminalText.test(text)) throw Error("请移除控制字符");
     if (current !== p || terminal !== instance || (!demo && (!tid || tid !== session)))
       throw Error("终端已断开，请检查连接");
-    if (!demo && p.backend !== "ssh" && !liveRow(p, attachedIdentity)) throw Error(staleAgent);
+    if (!demo && p.backend !== "ssh" && !liveTerminalRow(p, attachedIdentity)) throw Error(staleAgent);
     const enter = $("#append-return").checked;
     const caution = warning(text);
     if (caution && (!$("#merge-draft").checked || $("#merge-label").textContent !== caution)) return update();
@@ -3410,7 +3433,7 @@ function modifiedSequence(s) {
 let attachedIdentity = "";
 function input(s) {
   if (!terminal || overlay.childElementCount) return;
-  if (!demo && current?.backend !== "ssh" && !liveRow(current, attachedIdentity))
+  if (!demo && current?.backend !== "ssh" && !liveTerminalRow(current, attachedIdentity))
     return toast(staleAgent);
   s = modifiedSequence(s);
   if (ctrl || shift || alt) {
@@ -3629,7 +3652,7 @@ function ended(id, reason, sessionLost) {
       if (resumeTarget !== p) return;
       // On a live SSH session, reattach directly instead of blocking on a full
       // reconnect + inventory() poll (saves 1-2s on cellular/VPN links).
-      if (sessionLost === false && !hostDropped && h.online && quickDrops === 1 && liveRow(p, targetID(p))) {
+      if (sessionLost === false && !hostDropped && h.online && quickDrops === 1 && liveTerminalRow(p, targetID(p))) {
         resumeTerminal(h);
         return;
       }
@@ -3658,7 +3681,7 @@ function resumeTerminal(h) {
   dropBannerTimer = 0;
   const takeover = resumeTakeover;
   resumeTakeover = false;
-  const row = liveRow(p, targetID(p));
+  const row = liveTerminalRow(p, targetID(p));
   if (!row) return terminal.writeln("[会话已结束，请返回列表重新打开]");
   terminal.pendingClear = true;
   reach = {live: true, oldest: false};
