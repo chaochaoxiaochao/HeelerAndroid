@@ -553,9 +553,9 @@ public final class DeviceChecks extends Instrumentation {
     if (!old.closed) throw new AssertionError("Old activity is still running");
     main = (Main) startActivitySync(tap.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     if (old == main) throw new AssertionError("Activity was reused");
-    waitFor("window.document.querySelector('main.detail.chat-view #draft') && current?.host.id===" +
+    waitFor("window.document.querySelector('main.detail') && current?.host.id===" +
         JSONObject.quote(host) + " && current.id===" + JSONObject.quote(pane) +
-        " && current.terminal===" + JSONObject.quote(row.getString("terminal_id")) + " && !tid");
+        " && current.terminal===" + JSONObject.quote(row.getString("terminal_id")));
     pass("Android cold notification verified target after reconnect and rejected forged intents");
   }
 

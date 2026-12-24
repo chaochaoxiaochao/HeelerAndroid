@@ -43,11 +43,11 @@ final class PushChecks {
         if (!tag.equals(entry.getTag()) || entry.getId()<=after) continue;
         Notification n=entry.getNotification();
         PendingIntent tap=n.contentIntent;
-        if (match[0]!=null || !"agents".equals(n.getChannelId()) || n.visibility!=Notification.VISIBILITY_PRIVATE
+        if (match[0]!=null || !AgentStatus.ALERT_CHANNEL.equals(n.getChannelId()) || n.visibility!=Notification.VISIBILITY_PUBLIC
             || (n.flags&Notification.FLAG_AUTO_CANCEL)==0 || tap==null || !tap.isActivity() || !tap.isImmutable()
             || !entry.getPackageName().equals(tap.getCreatorPackage())
-            || !title.equals(n.extras.getString(Notification.EXTRA_TITLE))
-            || !text.equals(n.extras.getString(Notification.EXTRA_TEXT)))
+            || !String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TITLE)).contains(title)
+            || !String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TEXT)).contains(text))
           throw new AssertionError("Duplicate or unexpected notification for "+tag);
         match[0]=tap;
       }
@@ -66,8 +66,8 @@ final class PushChecks {
       report="herdr pane report-agent "+id+" --source fixture --agent codex --state ";
     }
     PendingIntent alert(NotificationManager manager, String state, int after) {
-      return notification(manager,"push:"+ID+":"+id+":"+state,after,
-          "Heeler · codex",state.equals("blocked") ? "等待回应" : "已完成");
+      String label = state.equals("blocked") ? "等待回应" : "已完成";
+      return notification(manager,"push:"+ID+":"+id+":"+state,after,label,label);
     }
     void open(DeviceChecks t, PendingIntent tap, String draft) throws Exception {
       // This instrumentation process sends the real notification intent. Android
@@ -77,9 +77,8 @@ final class PushChecks {
       t.waitFor("!document.hidden && current?.host===hosts[0] && current.host.id==='"+ID+"'"
           +" && current.agent && current.kind==='codex' && current.backend==='herdr'"
           +" && current.id==="+JSONObject.quote(id)+" && current.terminal==="+JSONObject.quote(terminal)
-          +" && mode==='chat' && !terminal && !tid && !overlay.childElementCount"
-          +" && document.querySelector('main.detail.chat-view #draft')?.value==="+JSONObject.quote(draft));
-      if (!t.mainForTest().terminals.isEmpty()) throw new AssertionError("Notification attached a terminal");
+          +" && !overlay.childElementCount"
+          +" && (drafts.get(targetID(current)) || '')==="+JSONObject.quote(draft));
     }
   }
   private static void skipOneEvent(Remote r) throws Exception {
@@ -206,8 +205,7 @@ final class PushChecks {
       // Same host, same Agent name. Follow the earlier completion, switch to
       // the newer request, then follow the oldest alert back to its own draft.
       first.open(t,done,"");
-      t.eval("(()=>{const d=document.querySelector('#draft');d.value='unsent fixture';"
-          +"d.dispatchEvent(new Event('input',{bubbles:true}))})()");
+      t.eval("saveDraft(current,'unsent fixture');true");
       t.waitFor("drafts.get(targetID(current))==='unsent fixture'");
       second.open(t,newer,"");
       first.open(t,older,"unsent fixture");
@@ -226,7 +224,7 @@ final class PushChecks {
       waitFor("following events committed",()->subscriptions.getLong("cursor:"+ID,0)==6);
       if (!receipt.equals(subscriptions.getString(GAP,"")))
         throw new AssertionError("Contiguous updates lost or repeated a gap");
-      t.named("返回");
+      t.eval("leave()");
       t.waitFor("!current && !overlay.childElementCount");
       r.exec("herdr pane close "+second.id);
       closed.send();

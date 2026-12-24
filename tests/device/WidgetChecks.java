@@ -21,6 +21,23 @@ final class WidgetChecks {
         || card.visibility != android.app.Notification.VISIBILITY_PRIVATE)
       throw new AssertionError("Status notification fields, expiry or visibility");
     runner.pass("Android private status summary and timeout");
+    android.app.PendingIntent openIntent = android.app.PendingIntent.getActivity(
+        context, 99, new android.content.Intent(context, Main.class), android.app.PendingIntent.FLAG_IMMUTABLE);
+    java.util.List<AgentStatus.LiveAgent> liveList = java.util.Arrays.asList(
+        new AgentStatus.LiveAgent("project_code · anytrace", "pi", "working"),
+        new AgentStatus.LiveAgent("HeelerAndroid", "pi", "done"),
+        new AgentStatus.LiveAgent("idle-one", "pi", "idle")
+    );
+    android.app.Notification liveCard = AgentStatus.buildLiveNotification(
+        context, AgentStatus.LIVE_CHANNEL, liveList, 1, 1, true, openIntent, null, 0L, null);
+    String bigText = String.valueOf(liveCard.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT));
+    if (liveCard.visibility != android.app.Notification.VISIBILITY_PUBLIC
+        || !bigText.contains("project_code · anytrace")
+        || !bigText.contains("HeelerAndroid")
+        || bigText.contains("idle-one")
+        || !liveCard.extras.getBoolean("android.requestPromotedOngoing", false))
+      throw new AssertionError("Live multi-line lockscreen card fields");
+    runner.pass("Android public multi-line live Agent card and Live Update promotion");
     JSONObject snapshot = UsageWidget.numericSummary(new JSONObject(
       "{\"date\":\"2026-01-24\",\"cost\":25.24,\"tokens\":83800000," +
       "\"daily\":[4.5,19.2,13.4,7,10.2,3,25.24],\"claude\":27,\"codex\":7,\"ignore\":\"private\"}"));

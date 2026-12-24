@@ -1410,13 +1410,19 @@ async function freshPane(host, backend, id) {
   return matches[0];
 }
 
-function matchesAgentNotification(p, {kind, terminal = "", session = "", identity}) {
-  if (!p.agent || p.kind !== kind || String(p.terminal ?? "") !== terminal ||
-      (p.session?.value ?? "") !== session) return false;
+function matchesAgentNotification(p, {kind, terminal = "", session = "", identity, pathSession = false}) {
+  if (!p.agent || p.kind !== kind || String(p.terminal ?? "") !== terminal) return false;
   // A tmux shell can outlive its foreground job. Core can recycle an address.
   if (p.backend === "tmux" && !p.foreground) return false;
   if (p.backend === "core" && (!p.pid || p.created == null)) return false;
-  if (identity) return identity === targetID(p);
+  if (identity) {
+    if ((p.session?.value ?? "") !== session) return false;
+    return identity === targetID(p);
+  }
+  if (p.backend === "herdr" && pathSession === true && !session && p.session?.kind === "path") {
+    return !!terminal.trim();
+  }
+  if ((p.session?.value ?? "") !== session) return false;
   // The background hook provides a Herdr terminal and, when present, an
   // ID-valued session. Never downgrade a path or a changed session to a pane.
   return p.backend === "herdr" && (!p.session || (p.session.kind === "id" && !!session));
@@ -1469,9 +1475,7 @@ async function openAgentNotification(target) {
     }
   }
   toast("");
-  // A notification is a request to view the conversation. Attaching to the
-  // PTY, taking control or sending any input requires a separate user action.
-  openPane(p, "chat");
+  openPane(p);
 }
 
 async function verifyPane(p, listTarget = null) {

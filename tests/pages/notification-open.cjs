@@ -53,6 +53,7 @@ function installBridge() {
       }
       if (op === "rpc" && method === "agent.read") return ok({read:{text:"output "+id}});
       if (op === "rpc" && method === "agent.focus") return ok(true);
+      if (op === "open" || op === "resize" || op === "close") return ok(true);
       if (op === "exec" && cmd.includes("list-panes")) {
         const tmux = ["%3","session","Same","codex","/fixture","state="+f.tmuxState+":app=codex",
           "$1","42","0","41","@2","100","0","","hint","$A"].join("\t")+"\n42 "+f.foreground+"\n";
@@ -115,6 +116,11 @@ withFixturePage(async page => {
     go(5);
     hosts[1].busy = true;
     hosts[1].items = hosts[1].items.filter(p => p.backend !== "herdr");
+    // Default terminal preference opens directly into live terminal.
+    await openAgentNotification(f.targets.via);
+    const termMode = mode;
+    // Chat preference opens into chat and preserves draft & selection.
+    agentPreference("surface","chat");
     for (const target of [f.targets.via, f.targets.direct, ...f.posted]) {
       await openAgentNotification(target);
       const d = $("#draft");
@@ -125,11 +131,21 @@ withFixturePage(async page => {
         d.setSelectionRange(1,4);
       }
     }
+    // Path-valued Herdr session (e.g. pi) opens with pathSession: true and empty session.
+    const savedVia = structuredClone(f.snapshots.via);
+    f.snapshots.via.agents[0].agent = "pi";
+    f.snapshots.via.agents[0].agent_session = { agent: "pi", kind: "path", value: "/private/pi.jsonl" };
+    agentPreference("surface","terminal");
+    await openAgentNotification({
+      host: "via", backend: "herdr", pane: "t1", kind: "pi", terminal: "term7", session: "", pathSession: true,
+    });
+    const piOpened = current?.kind === "pi" && mode === "terminal";
+    f.snapshots.via = savedVia;
     hosts[1].busy = false;
     back();
-    return {seen,preference:agentPreference("surface"),tab,current};
+    return {termMode,piOpened,seen,preference:agentPreference("surface"),tab,current};
   });
-  assert.deepEqual(observed, {seen:[
+  assert.deepEqual(observed, {termMode:"terminal",piOpened:true,seen:[
     ["via","herdr","t1","chat","",0,0],
     ["direct","herdr","t1","chat","",0,0],
     ["via","herdr","t1","chat","unsent 草稿",1,4],
@@ -201,7 +217,7 @@ withFixturePage(async page => {
     await openAgentNotification(via);
     f.finish();
     await pending;
-    if (current?.host.id !== "via" || $("#draft").value !== "unsent 草稿") throw Error("older tap won");
+    if (current?.host.id !== "via" || (drafts.get(targetID(current)) || "") !== "unsent 草稿") throw Error("older tap won");
 
     f.hold = true;
     pending = openAgentNotification(direct);

@@ -8,6 +8,7 @@ import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentResolver
@@ -317,9 +318,7 @@ class Main : Activity() {
                 .show()
             return
         }
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel("agents", "Agents", NotificationManager.IMPORTANCE_DEFAULT)
-        )
+        AgentStatus.ensureChannels(this)
         PushService.resumeEnabled(this)
         if (bundle == null && AgentNotification.isTap(intent)) pendingAgentTap = intent
         view.addJavascriptInterface(Bridge(), "Android")
@@ -837,25 +836,84 @@ class Main : Activity() {
                 )
                 true
             }
+            "alertChannelSettings" -> {
+                AgentStatus.ensureChannels(this)
+                startActivity(
+                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, AgentStatus.ALERT_CHANNEL)
+                )
+                true
+            }
+            "liveChannelSettings" -> {
+                AgentStatus.ensureChannels(this)
+                startActivity(
+                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, AgentStatus.LIVE_CHANNEL)
+                )
+                true
+            }
             "agentStatus" -> {
                 synchronized(hostTickets) {
                     if (!closed) AgentStatus.update(this, p)
                 }
                 true
             }
+            "testNotify" -> {
+                AgentStatus.ensureChannels(this)
+                val delayMs = p.optLong("delayMs", 3000L).coerceIn(0L, 10000L)
+                val title = p.optString("title").ifEmpty { "project_code · 已完成" }
+                val text = p.optString("text").ifEmpty { "pi 已完成任务，点击进入（测试弹窗）" }
+                val ctx = applicationContext
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    val open = PendingIntent.getActivity(
+                        ctx, 9,
+                        Intent(ctx, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                        PendingIntent.FLAG_IMMUTABLE
+                    )
+                    ctx.getSystemService(NotificationManager::class.java).notify(
+                        "test_alert".hashCode(),
+                        Notification.Builder(ctx, AgentStatus.ALERT_CHANNEL)
+                            .setSmallIcon(android.R.drawable.stat_notify_chat)
+                            .setContentTitle(title)
+                            .setContentText(text)
+                            .setGroup("heeler_alerts")
+                            .setCategory(Notification.CATEGORY_MESSAGE)
+                            .setVisibility(Notification.VISIBILITY_PUBLIC)
+                            .setAutoCancel(true)
+                            .setContentIntent(open)
+                            .build()
+                    )
+                }, delayMs)
+                true
+            }
             "notify" -> {
-                if (p.optString("backend") == "herdr" && PushService.covers(this, p.optString("host"))) {
+                val isTest = p.optBoolean("test")
+                if (!isTest && p.optString("backend") == "herdr" && PushService.covers(this, p.optString("host"))) {
                     false
                 } else {
+                    AgentStatus.ensureChannels(this)
+                    val contentIntent = if (isTest) {
+                        PendingIntent.getActivity(
+                            this, 9,
+                            Intent(this, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                            PendingIntent.FLAG_IMMUTABLE
+                        )
+                    } else {
+                        AgentNotification.open(this, key, p, null)
+                    }
                     getSystemService(NotificationManager::class.java).notify(
                         id.hashCode(),
-                        Notification.Builder(this, "agents")
+                        Notification.Builder(this, AgentStatus.ALERT_CHANNEL)
                             .setSmallIcon(android.R.drawable.stat_notify_chat)
-                            .setContentTitle("Heeler")
+                            .setContentTitle(p.optString("title").ifEmpty { "Heeler" })
                             .setContentText(p.getString("text"))
-                            .setVisibility(Notification.VISIBILITY_PRIVATE)
+                            .setGroup("heeler_alerts")
+                            .setCategory(Notification.CATEGORY_MESSAGE)
+                            .setVisibility(Notification.VISIBILITY_PUBLIC)
                             .setAutoCancel(true)
-                            .setContentIntent(AgentNotification.open(this, key, p, null))
+                            .setContentIntent(contentIntent)
                             .build()
                     )
                     true
@@ -996,9 +1054,21 @@ class Main : Activity() {
         @JavascriptInterface
         fun notificationsAllowed(summary: Boolean): Boolean {
             val manager = getSystemService(NotificationManager::class.java)
-            val channel = manager.getNotificationChannel(if (summary) "activity" else "agents")
+            val channel = manager.getNotificationChannel(if (summary) "activity" else AgentStatus.ALERT_CHANNEL)
             return manager.areNotificationsEnabled() &&
                 (channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE)
+        }
+
+        @JavascriptInterface
+        fun setLiveAgents(raw: String?) {
+            if (!closed) AgentStatus.setForegroundItems(raw)
+        }
+
+        @JavascriptInterface
+        fun alertChannelHeadsUp(): Boolean {
+            val manager = getSystemService(NotificationManager::class.java)
+            val channel = manager.getNotificationChannel(AgentStatus.ALERT_CHANNEL)
+            return channel == null || channel.importance >= NotificationManager.IMPORTANCE_HIGH
         }
 
         @JavascriptInterface

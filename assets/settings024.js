@@ -699,6 +699,36 @@ function notificationSettings() {
       if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
     }, { on });
   };
+  const hasChannelTools = typeof window.Android?.alertChannelHeadsUp === "function";
+  const channelGroup = hasChannelTools
+    ? settingGroup(
+        settingRow("弹窗横幅设置", () => call("alertChannelSettings"), {
+          value: window.Android.alertChannelHeadsUp() ? "已高优" : "需开启",
+          indicator: "outside",
+        }) +
+          settingRow("锁屏与超级岛设置", () => call("liveChannelSettings"), { indicator: "outside" }) +
+          settingRow("3 秒后发送测试弹窗", async () => {
+            if (requestingNotifications) return;
+            requestingNotifications = true;
+            try {
+              if ((await call("permission")) !== true || !allowed("notify")) {
+                toast("通知权限或弹窗通道已关闭，请在系统设置中允许");
+                return;
+              }
+            } finally {
+              requestingNotifications = false;
+            }
+            toast("3 秒后发送测试弹窗，现在可切回桌面或锁屏");
+            call("testNotify", {
+              delayMs: 3000,
+              title: "project_code · 已完成",
+              text: "pi 已完成任务，点击进入（测试弹窗）",
+            }).catch(showError);
+          }),
+        "弹窗与锁屏",
+        "小米 HyperOS 需在「弹窗横幅设置」中开启悬浮通知与锁屏通知，并在系统省电策略中设为无限制。开启下方「后台推送」后，锁屏卡片（及 HyperOS 超级岛）会逐行实时显示运行中、待确认和已完成的 Agent。",
+      )
+    : "";
   settingsPage(
     "通知",
     settingGroup(
@@ -707,8 +737,10 @@ function notificationSettings() {
           ? settingRow("系统通知设置", () => call("notificationSettings"), { indicator: "outside" })
           : ""),
       "Agent 状态",
-      "运行时状态通知仅在前台检测。状态摘要停止更新 90 秒后消失。接收提醒需要系统通知权限。",
-    ) + subscriptions,
+      "运行时状态通知在前台检测并发送弹窗提醒。状态摘要在无后台推送时显示当前活跃 Agent。接收提醒需要系统通知权限。",
+    ) +
+      channelGroup +
+      subscriptions,
   );
   if (subscriptions) {
     const page = main.querySelector(".sTop");

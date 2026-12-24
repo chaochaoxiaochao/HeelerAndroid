@@ -132,6 +132,7 @@ function fromSnapshot(host, s) {
       kind: v.agent || "",
       turn: v.turn ?? v.agent_turn,
       previewSeq: v.state_change_seq ?? v.revision ?? null,
+      completionSeq: v.completion_seq ?? null,
       cwd: v.foreground_cwd || v.cwd || host.home,
       status: v.agent_status || "idle",
     };
@@ -175,6 +176,58 @@ function tmuxInventoryCommand() {
 function tmuxSessionOutput(p) {
   const raw = p.tmuxSession || "";
   return p.tmuxQuotesDollar ? raw.replace(/\$(?=[A-Za-z_{])/g, () => "\\$") : raw;
+}
+function agentAlertLabel(p) {
+  const clean = (s) =>
+    String(s || "")
+      .trim()
+      .replace(/^π(?:\s*-\s*|\s+)/, "")
+      .replace(/^[\u2800-\u28ff·✢✳✶✻✽◐◓◑◒]\s*/u, "")
+      .trim();
+  const ws = clean(p.sidebar?.workspace || p.group);
+  const title = clean(p.sidebar?.terminal_title_stripped || p.sidebar?.pane || p.name);
+  const tab = clean(p.tabLabel);
+  const detail =
+    title && title.toLowerCase() !== ws.toLowerCase()
+      ? title
+      : tab && !/^\d+$/.test(tab) && tab.toLowerCase() !== ws.toLowerCase()
+        ? tab
+        : "";
+  if (ws && detail) return ws + " · " + detail;
+  return ws || detail || p.kind || "Agent";
+}
+function notifyIfNeeded(h, p, old) {
+  if (!p.agent || !old || localStorage.notify !== "1") return;
+  const completedFocused =
+    p.backend === "herdr" &&
+    p.status === "idle" &&
+    ["working", "running"].includes(old.status) &&
+    Number.isSafeInteger(p.completionSeq) &&
+    p.completionSeq > 0 &&
+    p.completionSeq === p.previewSeq &&
+    p.completionSeq !== old.completionSeq;
+  const alertStatus = completedFocused
+    ? "done"
+    : old.status !== p.status && ["blocked", "done", "error"].includes(p.status)
+      ? p.status
+      : "";
+  if (!alertStatus) return;
+  const statusTitle = agentStatusTitle(alertStatus);
+  const label = agentAlertLabel(p);
+  const payload = {
+    id: p.key,
+    backend: p.backend,
+    host: h.id,
+    title: label + " · " + statusTitle,
+    text: p.name + " · " + statusTitle,
+    pane: String(p.id),
+    kind: p.kind,
+    terminal: String(p.terminal ?? ""),
+    session: p.session?.value ?? "",
+    identity: targetID(p),
+  };
+  if (p.session?.kind === "path") payload.pathSession = true;
+  call("notify", payload).catch(showError);
 }
 function fromTmux(host, raw) {
   const lines = raw.split("\n");
@@ -320,12 +373,7 @@ async function inventory(h, force = false) {
           p.diff = old.diff;
           p.branch = old.branch;
         }
-        if (p.agent && old.status !== p.status && ["blocked", "done", "error"].includes(p.status) && localStorage.notify === "1")
-          call("notify", {
-            id: p.key, backend: p.backend, host: h.id, text: p.name + " · " + agentStatusTitle(p.status),
-            pane: String(p.id), kind: p.kind, terminal: String(p.terminal ?? ""),
-            session: p.session?.value ?? "", identity: targetID(p),
-          }).catch(showError);
+        notifyIfNeeded(h, p, old);
       }
     }
     if (typeof closingPanes === "object") items = items.filter((p) => !closingPanes.has(targetID(p)));

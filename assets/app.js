@@ -1496,6 +1496,7 @@ let statusKey = "", statusTime = 0;
 function updateAgentStatus(force = false) {
   if (!window.Android || (!force && localStorage.agentStatus !== "1")) return;
   const state = {hosts: 0, blocked: 0, running: 0, done: 0};
+  const live = [];
   if (!demo && localStorage.agentStatus === "1") {
     state.hosts = hosts.filter(h => h.online).length;
     for (const pane of all()) {
@@ -1503,11 +1504,20 @@ function updateAgentStatus(force = false) {
       if (pane.status === "blocked") state.blocked++;
       if (pane.status === "done") state.done++;
       if (pane.status === "working" || pane.status === "running") state.running++;
+      if (["blocked", "working", "running", "done"].includes(pane.status)) {
+        live.push({
+          label: typeof agentAlertLabel === "function" ? agentAlertLabel(pane) : pane.name || pane.kind || "Agent",
+          kind: pane.kind || "",
+          status: pane.status,
+        });
+      }
     }
   }
-  const key = JSON.stringify(state);
+  const hasLiveBridge = typeof window.Android.setLiveAgents === "function";
+  const key = JSON.stringify(hasLiveBridge ? [state, live] : state);
   if (!force && key === statusKey && Date.now() - statusTime < 45000) return;
   statusTime = Date.now();
   statusKey = key;
+  if (hasLiveBridge) window.Android.setLiveAgents(JSON.stringify(live));
   call("agentStatus", state).catch(() => { statusKey = ""; });
 }

@@ -6,23 +6,35 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import java.io.IOException
 import java.security.KeyStore
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.SecretKey
 import org.json.JSONObject
 
 /** User-started, visible SSH subscription. The Activity and its WebView can be destroyed independently. */
 class PushService : Service() {
+    private data class PaneMeta(
+        val label: String,
+        val terminal: String,
+        val kind: String,
+        val status: String,
+        val pathSession: Boolean
+    )
+
     companion object {
-        private const val CHANNEL = "ssh_events"
+        private const val CHANNEL = AgentStatus.LIVE_CHANNEL
         private const val NOTICE = 0x534853
         private const val STOP = "dev.heeler.PAUSE_SUBSCRIPTIONS"
         private val states = ConcurrentHashMap<String, String>()
         private val operations = ConcurrentHashMap.newKeySet<String>()
+        private val liveByHost = ConcurrentHashMap<String, List<AgentStatus.LiveAgent>>()
+        private val paneMeta = ConcurrentHashMap<String, PaneMeta>()
         private val lock = Any()
         private val main = Handler(Looper.getMainLooper())
         private var instance: PushService? = null // main thread only
@@ -31,13 +43,16 @@ class PushService : Service() {
 
         private fun allowed(c: Context): Boolean {
             val m = c.getSystemService(NotificationManager::class.java)
-            return m.areNotificationsEnabled() && m.getNotificationChannel("agents")?.importance != NotificationManager.IMPORTANCE_NONE
+            return m.areNotificationsEnabled() &&
+                m.getNotificationChannel(AgentStatus.ALERT_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
         }
         private fun client(p: SharedPreferences, id: String) = p.getString("client:$id", null)
         private fun transport(c: Context, id: String, socket: String, profile: JSONObject): PushTransport {
             val code = c.assets.open("host/push.cjs").bufferedReader().use { it.readText() }
             return PushTransport(code, id, socket, profile.optString("herdr").ifEmpty { "herdr" })
         }
+
+        @JvmStatic fun hasActiveSubscriptions(c: Context): Boolean = enabled(prefs(c)).isNotEmpty()
 
         @JvmStatic fun state(c: Context, id: String): String {
             val p = prefs(c)
@@ -140,6 +155,8 @@ class PushService : Service() {
                 if (forget) edit.remove("client:$id").remove("cursor:$id").remove("gap:$id")
                 check(edit.commit())
                 states.remove(id)
+                liveByHost.remove(id)
+                paneMeta.keys.filter { it.startsWith("$id:") }.forEach { paneMeta.remove(it) }
                 val manager = c.getSystemService(NotificationManager::class.java)
                 manager.cancel("gap:$id", 0)
                 manager.cancel("replay:$id", 0)
@@ -154,6 +171,13 @@ class PushService : Service() {
             val p = prefs(c)
             enabled(p).filter { p.getString("via:$it", null) == id }.forEach { pause(c, it, false) }
         }
+
+        private fun cleanTitle(raw: String): String {
+            var s = raw.trim()
+            if (s.startsWith("π - ")) s = s.removePrefix("π - ").trim()
+            if (s.startsWith("π ")) s = s.removePrefix("π ").trim()
+            return s.replace(Regex("^[\\u2800-\\u28ff·✢✳✶✻✽◐◓◑◒]\\s*"), "").trim()
+        }
     }
 
     private val workers = Executors.newCachedThreadPool()
@@ -165,7 +189,8 @@ class PushService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "SSH 后台连接", NotificationManager.IMPORTANCE_LOW))
+        AgentStatus.ensureChannels(this)
+        AgentStatus.cancelSummary(this)
     }
 
     private fun open() = PendingIntent.getActivity(this, 3, Intent(this, Main::class.java)
@@ -174,14 +199,29 @@ class PushService : Service() {
     private fun ongoing(): Notification {
         val all = enabled(store)
         val online = all.count { states[it] == "online" }
-        val label = if (!allowed(this)) "通知权限已关闭" else "已连接 $online / ${all.size} 台主机"
+        val items = all.flatMap { liveByHost[it].orEmpty() }
         val stop = PendingIntent.getService(this, 4, Intent(this, PushService::class.java)
             .setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("Heeler 后台推送")
-            .setContentText(label).setContentIntent(open()).setOngoing(true).setOnlyAlertOnce(true)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .addAction(Notification.Action.Builder(null, "全部暂停", stop).build()).build()
+        val action = Notification.Action.Builder(null, "全部暂停", stop).build()
+        return AgentStatus.buildLiveNotification(
+            c = this,
+            channel = CHANNEL,
+            items = items,
+            connectedHosts = online,
+            totalHosts = all.size,
+            ongoing = true,
+            contentIntent = open(),
+            stopAction = action,
+            disabledNote = if (!allowed(this)) "通知权限已关闭" else null
+        )
+    }
+
+    private fun postOngoing() {
+        main.post {
+            if (instance === this@PushService && jobs.isNotEmpty()) {
+                manager.notify(NOTICE, ongoing())
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -214,6 +254,8 @@ class PushService : Service() {
         workers.shutdownNow()
         jobs.clear()
         states.clear()
+        liveByHost.clear()
+        paneMeta.clear()
         super.onDestroy()
     }
 
@@ -225,14 +267,87 @@ class PushService : Service() {
         private fun active() = !cancelled && store.getString("active:$id", null) == token
         private fun update(s: String) {
             if (!active() || states.put(id, s) == s) return
-            main.post { if (active() && instance === this@PushService) manager.notify(NOTICE, ongoing()) }
+            postOngoing()
         }
+
+        private fun refreshSnapshot(remote: Remote) {
+            if (!active() || !remote.session.isConnected) return
+            try {
+                val res = remote.rpc("session.snapshot", JSONObject())
+                val snap = res.optJSONObject("snapshot") ?: return
+                val wsLabels = mutableMapOf<String, String>()
+                val wsArr = snap.optJSONArray("workspaces")
+                if (wsArr != null) {
+                    for (i in 0 until wsArr.length()) {
+                        val w = wsArr.optJSONObject(i) ?: continue
+                        val wid = w.optString("workspace_id")
+                        val lbl = w.optString("label").trim()
+                        if (wid.isNotEmpty() && lbl.isNotEmpty()) wsLabels[wid] = lbl
+                    }
+                }
+                val tabLabels = mutableMapOf<String, String>()
+                val tabArr = snap.optJSONArray("tabs")
+                if (tabArr != null) {
+                    for (i in 0 until tabArr.length()) {
+                        val t = tabArr.optJSONObject(i) ?: continue
+                        val tid = t.optString("tab_id")
+                        val lbl = t.optString("label").trim()
+                        if (tid.isNotEmpty() && lbl.isNotEmpty()) tabLabels[tid] = lbl
+                    }
+                }
+                val agents = snap.optJSONArray("agents") ?: return
+                val seenKeys = mutableSetOf<String>()
+                val live = mutableListOf<AgentStatus.LiveAgent>()
+                for (i in 0 until agents.length()) {
+                    val a = agents.optJSONObject(i) ?: continue
+                    val paneId = a.optString("pane_id")
+                    if (paneId.isEmpty()) continue
+                    val kind = a.optString("agent").ifEmpty { "agent" }
+                    val status = a.optString("agent_status").lowercase()
+                    val terminal = a.optString("terminal_id")
+                    val wsLabel = wsLabels[a.optString("workspace_id")].orEmpty()
+                    val tabLabel = tabLabels[a.optString("tab_id")].orEmpty()
+                    val title = cleanTitle(
+                        a.optString("terminal_title_stripped")
+                            .ifEmpty { a.optString("terminal_title") }
+                            .ifEmpty { a.optString("name") }
+                            .ifEmpty { a.optString("title") }
+                    )
+                    val detail = when {
+                        title.isNotEmpty() && !title.equals(wsLabel, ignoreCase = true) -> title
+                        tabLabel.isNotEmpty() && !tabLabel.matches(Regex("^\\d+$")) &&
+                            !tabLabel.equals(wsLabel, ignoreCase = true) -> tabLabel
+                        else -> ""
+                    }
+                    val label = when {
+                        wsLabel.isNotEmpty() && detail.isNotEmpty() -> "$wsLabel · $detail"
+                        wsLabel.isNotEmpty() -> wsLabel
+                        detail.isNotEmpty() -> detail
+                        else -> kind
+                    }
+                    val sess = a.optJSONObject("agent_session")
+                    val pathSession = sess?.optString("kind") == "path"
+                    val key = "$id:$paneId"
+                    seenKeys.add(key)
+                    paneMeta[key] = PaneMeta(label, terminal, kind, status, pathSession)
+                    if (status in setOf("blocked", "working", "running", "done")) {
+                        live.add(AgentStatus.LiveAgent(label, kind, status))
+                    }
+                }
+                paneMeta.keys.filter { it.startsWith("$id:") && it !in seenKeys }.forEach { paneMeta.remove(it) }
+                val prev = liveByHost.put(id, live)
+                if (prev != live) postOngoing()
+            } catch (_: Exception) {
+                // Snapshot enrichment is best-effort; never interrupt the push event stream.
+            }
+        }
+
         private fun summary(tag: String, title: String, text: String) {
-            val note = Notification.Builder(this@PushService, "agents")
+            val note = Notification.Builder(this@PushService, AgentStatus.ALERT_CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentTitle(title).setContentText(text)
                 .setContentIntent(open()).setAutoCancel(true).setOnlyAlertOnce(true)
-                .setVisibility(Notification.VISIBILITY_PRIVATE).build()
+                .setVisibility(Notification.VISIBILITY_PUBLIC).build()
             manager.notify("$tag:$id", 0, note)
         }
 
@@ -251,21 +366,40 @@ class PushService : Service() {
         }
 
         private fun event(e: PushTransport.Event, key: SecretKey) {
-            val title = when (e.status) {
+            direct?.let { refreshSnapshot(it) }
+            val meta = paneMeta["$id:${e.pane}"]
+            val statusText = when (e.status) {
                 "blocked" -> "等待回应"
                 "done" -> "已完成"
                 else -> "出错"
             }
+            val label = meta?.label.orEmpty()
+            val title = if (label.isNotEmpty() && !label.equals(e.kind, ignoreCase = true)) {
+                "$label · $statusText"
+            } else {
+                "Heeler · ${e.kind}"
+            }
+            val body = if (label.isNotEmpty() && !label.equals(e.kind, ignoreCase = true)) {
+                "${e.kind} $statusText，点击进入"
+            } else {
+                statusText
+            }
+            val terminal = e.terminal.ifEmpty { meta?.terminal.orEmpty() }
+            val pathSession = e.session.isEmpty() && meta?.pathSession == true
+            val payload = JSONObject()
+                .put("host", id).put("backend", "herdr").put("pane", e.pane)
+                .put("kind", e.kind).put("terminal", terminal).put("session", e.session)
+            if (pathSession) payload.put("pathSession", true)
             // Preserve a short-lived approval even if completion follows immediately.
             // A replay after interruption replaces the same notification id.
-            val note = Notification.Builder(this@PushService, "agents")
+            val note = Notification.Builder(this@PushService, AgentStatus.ALERT_CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setContentTitle("Heeler · " + e.kind).setContentText(title)
-                .setContentIntent(AgentNotification.open(this@PushService, key, JSONObject()
-                    .put("host", id).put("backend", "herdr").put("pane", e.pane)
-                    .put("kind", e.kind).put("terminal", e.terminal).put("session", e.session), token))
-                .setAutoCancel(true).setOnlyAlertOnce(true)
-                .setVisibility(Notification.VISIBILITY_PRIVATE).build()
+                .setContentTitle(title).setContentText(body)
+                .setContentIntent(AgentNotification.open(this@PushService, key, payload, token))
+                .setGroup("heeler_alerts")
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setAutoCancel(true)
+                .setVisibility(Notification.VISIBILITY_PUBLIC).build()
             manager.notify("push:$id:${e.pane}:${e.status}", e.cursor.toInt(), note)
         }
 
@@ -293,31 +427,52 @@ class PushService : Service() {
             var lost = 0L
             var through = 0L
             var batched = 0
-            reader.watch(remote, store.getLong("cursor:$id", 0), { cursor, head ->
-                synchronized(lock) {
-                    save(cursor, lost)
-                    lost = 0
-                    // Avoid exhausting Android's per-app notification slots.
-                    // Small replays and all subsequent live events stay individual.
-                    if (head - cursor > 8) through = head
-                }
-                update("online")
-            }, { e ->
-                synchronized(lock) {
-                    check(active() && allowed(this@PushService))
-                    if (e.cursor <= through) batched++
-                    if (e.cursor >= through) {
-                        if (batched > 0) {
-                            summary("replay", "Heeler · 离线通知", "已补收 $batched 条通知，请查看 Agent 当前状态")
-                            batched = 0
-                        }
-                        if (e.cursor > through) event(e, key)
-                        // No intermediate advancement if the replay was interrupted.
-                        save(e.cursor, lost)
+            val pollAlive = AtomicBoolean(true)
+            var snapshotPoller: Future<*>? = null
+            try {
+                reader.watch(remote, store.getLong("cursor:$id", 0), { cursor, head ->
+                    synchronized(lock) {
+                        save(cursor, lost)
                         lost = 0
+                        // Avoid exhausting Android's per-app notification slots.
+                        // Small replays and all subsequent live events stay individual.
+                        if (head - cursor > 8) through = head
                     }
-                }
-            }, { count -> lost = Math.addExact(lost, count) })
+                    update("online")
+                    if (snapshotPoller == null) {
+                        snapshotPoller = workers.submit {
+                            val pm = getSystemService(PowerManager::class.java)
+                            while (pollAlive.get() && active() && remote.session.isConnected) {
+                                refreshSnapshot(remote)
+                                val sleepMs = if (pm?.isInteractive == true) 8000L else 30000L
+                                try {
+                                    Thread.sleep(sleepMs)
+                                } catch (_: InterruptedException) {
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }, { e ->
+                    synchronized(lock) {
+                        check(active() && allowed(this@PushService))
+                        if (e.cursor <= through) batched++
+                        if (e.cursor >= through) {
+                            if (batched > 0) {
+                                summary("replay", "Heeler · 离线通知", "已补收 $batched 条通知，请查看 Agent 当前状态")
+                                batched = 0
+                            }
+                            if (e.cursor > through) event(e, key)
+                            // No intermediate advancement if the replay was interrupted.
+                            save(e.cursor, lost)
+                            lost = 0
+                        }
+                    }
+                }, { count -> lost = Math.addExact(lost, count) })
+            } finally {
+                pollAlive.set(false)
+                snapshotPoller?.cancel(true)
+            }
         }
         private fun close() {
             direct?.session?.disconnect()
