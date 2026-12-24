@@ -360,8 +360,88 @@ const termPool = new Map();
 const panePreviewCache = new Map();
 const chatCache = new Map();
 const recentSelfClose = new Map();
+const OWN_ATTACH_KEY = "heeler.ownAttaches";
+const OWN_ATTACH_TTL = 25 * 60 * 1000;
 let termPoolHost = null;
 let termPoolTimer = 0;
+
+function readOwnAttaches() {
+  try {
+    const raw = localStorage.getItem(OWN_ATTACH_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== "object") return {};
+    const now = Date.now(), out = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v.at === "number" && now - v.at < OWN_ATTACH_TTL) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+function writeOwnAttaches(map) {
+  try {
+    if (Object.keys(map).length) localStorage.setItem(OWN_ATTACH_KEY, JSON.stringify(map));
+    else localStorage.removeItem(OWN_ATTACH_KEY);
+  } catch {}
+}
+// Any attach record still present on cold startup belonged to a WebView killed
+// before stopDetail() could send a clean close; herdr may keep its dead TCP
+// client lingering for ~15-20 minutes.
+(function markUncleanPreviousAttaches() {
+  const map = readOwnAttaches();
+  let changed = false;
+  for (const v of Object.values(map)) {
+    if (!v.dropped) {
+      v.dropped = true;
+      changed = true;
+    }
+  }
+  if (changed) writeOwnAttaches(map);
+})();
+function ownAttachKey(hostId, identity) {
+  return hostId && identity ? hostId + "\0" + identity : "";
+}
+function recordOwnAttach(p) {
+  if (demo || p?.backend !== "herdr" || !p.host?.id) return;
+  const k = ownAttachKey(p.host.id, targetID(p));
+  if (!k) return;
+  const map = readOwnAttaches();
+  map[k] = { at: Date.now(), dropped: false };
+  writeOwnAttaches(map);
+}
+function clearOwnAttach(hostId, identity) {
+  const k = ownAttachKey(hostId, identity);
+  if (!k) return;
+  const map = readOwnAttaches();
+  if (!(k in map)) return;
+  delete map[k];
+  writeOwnAttaches(map);
+}
+function markHostAttachesDropped(hostId) {
+  if (!hostId) return;
+  const prefix = hostId + "\0";
+  const map = readOwnAttaches();
+  let changed = false;
+  for (const [k, v] of Object.entries(map)) {
+    if (k.startsWith(prefix) && !v.dropped) {
+      v.dropped = true;
+      changed = true;
+    }
+  }
+  if (changed) writeOwnAttaches(map);
+}
+function consumeOwnDroppedAttach(p) {
+  if (demo || p?.backend !== "herdr" || !p.host?.id) return false;
+  const k = ownAttachKey(p.host.id, targetID(p));
+  if (!k) return false;
+  const map = readOwnAttaches();
+  const entry = map[k];
+  if (!entry?.dropped) return false;
+  delete map[k];
+  writeOwnAttaches(map);
+  return true;
+}
 
 function termPoolKey(p) {
   return p && p.host ? p.host.id + "\0" + targetID(p) + "\0" + (p.backend || "") : "";
@@ -484,7 +564,7 @@ function formatPreviewForCols(text, cols, rows) {
   keep.reverse();
   return keep.join("\r\n");
 }
-function dropPooledEntry(entry, closeRemote = true) {
+function dropPooledEntry(entry, closeRemote = true, hostLost = false) {
   if (!entry) return;
   termPool.delete(entry.key);
   if (entry.backend === "herdr" && entry.paneId && entry.term) {
@@ -493,6 +573,7 @@ function dropPooledEntry(entry, closeRemote = true) {
   }
   if (closeRemote && entry.tid && window.Android) {
     recordSelfClose(entry.identity, entry.backend);
+    if (!hostLost) clearOwnAttach(entry.hostId, entry.identity);
     call("close", { tid: entry.tid }).catch(() => {});
   }
   if (entry.tid && entry.backend === "tmux") forgetTmux(entry.tid);
@@ -500,9 +581,9 @@ function dropPooledEntry(entry, closeRemote = true) {
   try { entry.term.dispose(); } catch (_) {}
   entry.wrapper?.remove();
 }
-function clearTermPool(predicate = null) {
+function clearTermPool(predicate = null, hostLost = false) {
   for (const entry of [...termPool.values()]) {
-    if (!predicate || predicate(entry)) dropPooledEntry(entry, true);
+    if (!predicate || predicate(entry)) dropPooledEntry(entry, true, hostLost);
   }
   if (!termPool.size && termPoolTimer) {
     clearInterval(termPoolTimer);
@@ -514,8 +595,8 @@ function reconcileTermPool(h) {
   const liveIds = new Set((h.items || []).map((p) => targetID(p)));
   clearTermPool((entry) => entry.hostId === h.id && !liveIds.has(entry.identity));
 }
-function invalidateHostCaches(hostId) {
-  clearTermPool((entry) => entry.hostId === hostId);
+function invalidateHostCaches(hostId, hostLost = false) {
+  clearTermPool((entry) => entry.hostId === hostId, hostLost);
   const prefix = hostId + "\0";
   for (const k of [...panePreviewCache.keys()]) if (k.startsWith(prefix)) panePreviewCache.delete(k);
   for (const k of [...chatCache.keys()]) if (k.startsWith(prefix)) chatCache.delete(k);
@@ -616,7 +697,9 @@ function stopDetail(keepWarm = false) {
   const parked = keepWarm && parkCurrentTerminal();
   if (!parked) {
     if (tid && window.Android) {
-      recordSelfClose(current ? targetID(current) : "", current?.backend);
+      const identity = current ? targetID(current) : "";
+      recordSelfClose(identity, current?.backend);
+      if (current?.host?.online && !current.host.backingOff) clearOwnAttach(current.host.id, identity);
       call("close", { tid }).catch(showError);
     }
     if (tid && current?.backend === "tmux") forgetTmux(tid);
@@ -630,6 +713,7 @@ function stopDetail(keepWarm = false) {
   clearTimeout(resumeTimer);
   clearTimeout(dropBannerTimer);
   dropBannerTimer = 0;
+  hideTermStatus();
   terminal = null;
   fit = null;
   current = null;
@@ -743,6 +827,7 @@ function openPane(p, view, takeover = false) {
       '<div id="screen" class="' +
       (chat ? "chat" : "") +
       '"></div>' +
+      (!chat ? '<div id="termStatus" hidden></div>' : "") +
       (chat ? '<div class="chatJump"><div hidden>' +
         '<button hidden aria-label="上一条消息" title="长按回到开头">' + icon("chevron-up") + '</button>' +
         '<button hidden aria-label="下一条消息" title="长按跳到最新">' + icon("chevron-down") + '</button></div></div>' : "") +
@@ -3494,18 +3579,55 @@ function hasVisibleOutput(bytes) {
     .replace(/[\x00-\x20\x7f]/g, "");
   return stripped.length > 0;
 }
+function needsTakeoverText(text) {
+  return /already has an attached client|retry with --takeover|terminal attach taken over/i.test(text);
+}
+function paneGoneText(text) {
+  return text.includes('"agent_not_found"') || text.includes('"pane_not_found"');
+}
+function hideTermStatus() {
+  const el = $("#termStatus");
+  if (!el) return;
+  el.hidden = true;
+  el.textContent = "";
+}
+function showTakeoverCard(p) {
+  const el = $("#termStatus");
+  if (!el || current !== p) return;
+  el.hidden = false;
+  mount(
+    el,
+    '<div class="termStatusCard" role="alertdialog" aria-label="终端已被占用">' +
+      '<div class="termStatusIcon">' + icon("rotate-ccw") + "</div>" +
+      "<h3>终端已在其他位置打开</h3>" +
+      "<p>另一台设备或窗口正在连接此终端，点击下方按钮可在此接管。</p>" +
+      '<div class="termStatusActions">' +
+      btn("接管终端", () => {
+        hideTermStatus();
+        openPane(p, "terminal", true);
+      }, "primary") +
+      btn("重试", () => {
+        hideTermStatus();
+        openPane(p, "terminal", false);
+      }, "secondary") +
+      "</div></div>",
+  );
+}
 function flushHeldPreview(term, active) {
   if (!term) return;
   clearTimeout(term.previewHoldTimer);
   term.previewHoldTimer = 0;
   const held = term.previewHold;
   term.previewHold = null;
+  const shouldClear = !!term.pendingClear;
   term.pendingClear = false;
-  if (!held?.length) return;
+  if (!held?.length || term.needsTakeover || term.paneGone) return;
   let total = 0;
   for (const chunk of held) total += chunk.length;
   // Restore autowrap (\x1b[?7h), reset attributes, clear screen and home cursor.
-  const prefix = new Uint8Array([0x1b, 0x5b, 0x3f, 0x37, 0x68, 0x1b, 0x5b, 0x30, 0x6d, 0x1b, 0x5b, 0x32, 0x4a, 0x1b, 0x5b, 0x48]);
+  const prefix = shouldClear
+    ? new Uint8Array([0x1b, 0x5b, 0x3f, 0x37, 0x68, 0x1b, 0x5b, 0x30, 0x6d, 0x1b, 0x5b, 0x32, 0x4a, 0x1b, 0x5b, 0x48])
+    : new Uint8Array(0);
   const merged = new Uint8Array(prefix.length + total);
   merged.set(prefix, 0);
   let off = prefix.length;
@@ -3513,7 +3635,9 @@ function flushHeldPreview(term, active) {
     merged.set(chunk, off);
     off += chunk.length;
   }
+  term.attachLive = true;
   term.hasLiveOutput = true;
+  term.preLiveText = "";
   term.write(merged);
   if (active && term.onFirstLive) {
     const cb = term.onFirstLive;
@@ -3554,12 +3678,47 @@ function stream(id, b64, preFiltered) {
   const bytes = preFiltered ? decode64(b64) : slot.filter(decode64(b64));
   if (!bytes.length) return;
   const term = slot.term;
-  if (!term.hasLiveOutput && bytes.length < 512) {
-    let text = "";
-    for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
-    if (text.includes('"agent_not_found"') || text.includes('"pane_not_found"')) {
-      term.paneGone = true;
+  if (term.attachLive && bytes.length < 512) {
+    let tail = "";
+    for (let i = 0; i < bytes.length; i++) tail += String.fromCharCode(bytes[i]);
+    if (/herdr:[^\r\n]*terminal attach taken over/i.test(tail)) {
+      term.needsTakeover = true;
       return;
+    }
+  }
+  if (!term.attachLive) {
+    if (term.needsTakeover || term.paneGone) return;
+    if ((term.preLiveText?.length || 0) < 1024) {
+      let chunkText = "";
+      const limit = Math.min(bytes.length, 1024 - (term.preLiveText?.length || 0));
+      for (let i = 0; i < limit; i++) chunkText += String.fromCharCode(bytes[i]);
+      term.preLiveText = (term.preLiveText || "") + chunkText;
+      if (paneGoneText(term.preLiveText)) {
+        term.paneGone = true;
+        clearTimeout(term.previewHoldTimer);
+        term.previewHoldTimer = 0;
+        term.previewHold = null;
+        return;
+      }
+      if (needsTakeoverText(term.preLiveText)) {
+        term.needsTakeover = true;
+        clearTimeout(term.previewHoldTimer);
+        term.previewHoldTimer = 0;
+        term.previewHold = null;
+        return;
+      }
+      // Hold short `herdr:` CLI error prefixes briefly so a split
+      // `already has an attached client; retry with --takeover` message never
+      // wipes the cached preview or flashes raw error text before chunk 2 arrives.
+      const prePlain = term.preLiveText.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").trimStart();
+      if (/^herdr:/i.test(prePlain) && term.preLiveText.length < 512) {
+        if (!term.previewHold) term.previewHold = [];
+        term.previewHold.push(bytes);
+        if (!term.previewHoldTimer) {
+          term.previewHoldTimer = setTimeout(() => flushHeldPreview(term, slot.active), 250);
+        }
+        return;
+      }
     }
   }
   if (term.pendingClear) {
@@ -3577,7 +3736,14 @@ function stream(id, b64, preFiltered) {
     }
     return;
   }
+  if (term.previewHold?.length) {
+    term.previewHold.push(bytes);
+    flushHeldPreview(term, slot.active);
+    return;
+  }
+  term.attachLive = true;
   term.hasLiveOutput = true;
+  term.preLiveText = "";
   enqueueTermWrite(term, bytes, slot.active);
   if (slot.active && term.onFirstLive) {
     const cb = term.onFirstLive;
@@ -3610,7 +3776,10 @@ window.addEventListener("message", (event) => {
 let resumeTarget = null, resumeTakeover = false, droppedTid = "", attachedAt = 0, quickDrops = 0, resumeTimer = 0, dropBannerTimer = 0;
 function noteHostDrop(h) {
   if (current?.host === h && tid) droppedTid = tid;
-  if (h?.id) invalidateHostCaches(h.id);
+  if (h?.id) {
+    markHostAttachesDropped(h.id);
+    invalidateHostCaches(h.id, true);
+  }
 }
 function ended(id, reason, sessionLost) {
   if (id !== tid) {
@@ -3627,10 +3796,30 @@ function ended(id, reason, sessionLost) {
   if (current?.backend === "tmux") forgetTmux(id);
   tid = "";
   const p = current, h = p?.host;
+  if (terminal?.previewHoldTimer) {
+    clearTimeout(terminal.previewHoldTimer);
+    terminal.previewHoldTimer = 0;
+  }
+  if (terminal?.needsTakeover) {
+    terminal.needsTakeover = false;
+    terminal.previewHold = null;
+    terminal.pendingClear = false;
+    resumeTarget = null;
+    resumeTakeover = false;
+    clearTimeout(resumeTimer);
+    clearTimeout(dropBannerTimer);
+    dropBannerTimer = 0;
+    clearOwnAttach(h?.id, p ? targetID(p) : "");
+    showTakeoverCard(p);
+    return;
+  }
   if (terminal?.paneGone) {
     terminal.paneGone = false;
+    terminal.previewHold = null;
+    clearOwnAttach(h?.id, p ? targetID(p) : "");
     return terminal.writeln("\r\n[会话已结束，请返回列表]");
   }
+  if (terminal?.previewHold?.length) flushHeldPreview(terminal, true);
   if (demo || !h || p.backend === "ssh" || h.paused || !hosts.includes(h))
     return terminal.writeln("\r\n[" + reason + "]");
   // Back off when the host keeps refusing, and stop before it becomes a loop.
@@ -3985,12 +4174,25 @@ async function openTerminal(p, takeover) {
   quickDrops = 0;
   resumeTakeover = false;
   droppedTid = "";
+  // Upstream iOS AgentAttachStore always opens Agent panes with --takeover so
+  // an orphaned mobile TCP socket never locks out the user; existing Shell
+  // panes only take over when explicitly requested, freshly created here, or
+  // replacing our own recently closed / dropped attach.
   const selfClosed = p.backend === "herdr" && !takeover && consumeRecentSelfClose(targetID(p));
-  await attachTerminal(p, term, takeover || selfClosed);
+  const ownDropped = p.backend === "herdr" && !takeover && consumeOwnDroppedAttach(p);
+  const attachTakeover = p.backend === "herdr"
+    ? Boolean(takeover || p.agent || p.fresh || selfClosed || ownDropped)
+    : Boolean(takeover);
+  await attachTerminal(p, term, attachTakeover);
 }
 async function attachTerminal(p, term, takeover) {
   const id = (tid = uid());
   attachedAt = Date.now();
+  term.attachLive = false;
+  term.preLiveText = "";
+  term.paneGone = false;
+  term.needsTakeover = false;
+  hideTermStatus();
   term.sentSize = term.cols + "x" + term.rows;
   filterOutput = p.backend === "herdr" ? probeFilter() : p.backend === "tmux" ? tmuxOutput(id) : (bytes) => bytes;
   // Taken once: herdr starts a shell at desktop width, so narrowing it to the
@@ -3998,6 +4200,7 @@ async function attachTerminal(p, term, takeover) {
   const fresh = p.fresh;
   delete p.fresh;
   typedLine = "";
+  recordOwnAttach(p);
   try {
     await call("open", {
       tid: id,

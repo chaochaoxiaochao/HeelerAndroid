@@ -530,6 +530,155 @@ const path = require("node:path");
     });
     console.log("PASS fresh Herdr agent launch_pending+hook-idle fallback and pre-delivery refusal classification");
 
+    // Herdr takeover parity & recovery:
+    // 1. Opening a Herdr Agent passes --takeover (matching iOS AgentAttachStore), so an orphaned
+    //    mobile TCP client never locks out the user.
+    // 2. When another device displaces a live pane (sessionLost=false -> non-takeover reattach ->
+    //    `already has an attached client; retry with --takeover`), raw error text is suppressed,
+    //    cached/live screen stays intact, retries stop immediately, and the Take Over card lets
+    //    the user take over in one tap.
+    // 3. An existing Herdr Shell opens without --takeover, shows Take Over if occupied, and
+    //    auto-takes over if THIS device's own parked attach was dropped by noteHostDrop().
+    const takeoverCases = await page.evaluate(async()=>{
+      const h = hosts[0];
+      const origCall = Android.call;
+      const toB64 = (s) => btoa(s);
+      try {
+        h.online = true;
+        h.items = [
+          {
+            host: h,
+            backend: "herdr",
+            agent: true,
+            id: "pane_pi2",
+            terminal: "term_pi2",
+            name: "pi · 2",
+            kind: "pi",
+            status: "idle",
+            cwd: "/w",
+            group: "w",
+          },
+          {
+            host: h,
+            backend: "herdr",
+            agent: false,
+            id: "pane_sh2",
+            terminal: "term_sh2",
+            name: "shell",
+            status: "idle",
+            cwd: "/w",
+            group: "w",
+          },
+        ];
+        Android.call = (n, op, raw) => {
+          const a = JSON.parse(raw);
+          log.push([op, a]);
+          if (op === "connected") return reply(n, true);
+          if (op === "rpc" && a.method === "agent.read") return reply(n, { read: { text: "PI_HISTORY_LINE" } });
+          if (op === "rpc" && a.method === "agent.focus") return reply(n, true);
+          if (op === "connect") return reply(n, { home: "/h", socket: "/s" });
+          reply(n, true);
+        };
+        // 1) Agent cold open passes --takeover.
+        log.length = 0;
+        openPane(h.items[0], "terminal");
+        await new Promise(r => setTimeout(r, 80));
+        const agentOpenCmd = log.filter(x => x[0] === "open").at(-1)?.[1]?.cmd || "";
+        // Emit live content, then simulate displacement by another device:
+        // (a) herdr emits "herdr: server shut down: terminal attach taken over" on the live stream
+        //     -> immediately suppresses raw error, skips reattach retry, shows Take Over card.
+        stream(tid, toB64("PI_LIVE_OUTPUT\r\n"), true);
+        await new Promise(r => setTimeout(r, 30));
+        log.length = 0;
+        stream(tid, toB64("herdr: server shut down: terminal attach taken over\r\n"), true);
+        ended(tid, "Disconnected", false);
+        await new Promise(r => setTimeout(r, 120));
+        const liveTakenOverCard = !$("#termStatus")?.hidden;
+        const liveTakenOverOpens = log.filter(x => x[0] === "open").length;
+        // Re-take over cleanly, then verify (b) silent disconnect (sessionLost=false) ->
+        // non-takeover retry -> split "already has an attached client; retry with --takeover".
+        [...document.querySelectorAll("#termStatus button")].find(b => b.textContent.trim() === "接管终端").click();
+        await new Promise(r => setTimeout(r, 80));
+        stream(tid, toB64("PI_LIVE_OUTPUT\r\n"), true);
+        await new Promise(r => setTimeout(r, 30));
+        log.length = 0;
+        ended(tid, "Disconnected", false);
+        await new Promise(r => setTimeout(r, 60));
+        const displaceRetryCmd = log.filter(x => x[0] === "open").at(-1)?.[1]?.cmd || "";
+        // Server rejects the non-takeover retry with split chunks.
+        stream(tid, toB64("herdr: server shut down: terminal attach\r\n"), true);
+        stream(tid, toB64("terminal term_pi2 already has an attached client; retry with --takeover\r\n"), true);
+        ended(tid, "Disconnected", false);
+        await new Promise(r => setTimeout(r, 350));
+        const opensAfterConflict = log.filter(x => x[0] === "open").length;
+        const cardVisible = !$("#termStatus")?.hidden;
+        const screenText = Array.from({ length: terminal.rows }, (_, i) =>
+          terminal.buffer.active.getLine(terminal.buffer.active.viewportY + i)?.translateToString(true) || ""
+        ).join("\n");
+        const suppressedRawError = !screenText.includes("already has an attached client") &&
+          !screenText.includes("terminal attach taken over") &&
+          !screenText.includes("正在重新连接") &&
+          screenText.includes("PI_LIVE_OUTPUT");
+        // Tap "接管终端" on the card.
+        log.length = 0;
+        const takeBtn = [...document.querySelectorAll("#termStatus button")].find(b => b.textContent.trim() === "接管终端");
+        takeBtn.click();
+        await new Promise(r => setTimeout(r, 80));
+        const cardHiddenAfterTap = !!$("#termStatus")?.hidden;
+        const manualTakeoverCmd = log.filter(x => x[0] === "open").at(-1)?.[1]?.cmd || "";
+
+        // 2) Existing Herdr Shell cold open does NOT pass --takeover by default.
+        leave();
+        clearTermPool();
+        localStorage.removeItem("heeler.ownAttaches");
+        log.length = 0;
+        openPane(h.items[1], "terminal");
+        await new Promise(r => setTimeout(r, 80));
+        const shellColdCmd = log.filter(x => x[0] === "open").at(-1)?.[1]?.cmd || "";
+        // Park the shell in termPool, then simulate SSH drop while parked (noteHostDrop),
+        // then expire recentSelfClose (simulating >6s elapsed) and reopen.
+        leave();
+        noteHostDrop(h);
+        recentSelfClose.clear();
+        h.online = true;
+        log.length = 0;
+        openPane(h.items[1], "terminal");
+        await new Promise(r => setTimeout(r, 80));
+        const shellReopenAfterDropCmd = log.filter(x => x[0] === "open").at(-1)?.[1]?.cmd || "";
+        leave();
+        clearTermPool();
+        return {
+          agentHasTakeover: /--takeover/.test(agentOpenCmd),
+          liveTakenOverCard,
+          liveTakenOverOpens,
+          displaceRetryNoTakeover: !/--takeover/.test(displaceRetryCmd),
+          opensAfterConflict,
+          cardVisible,
+          suppressedRawError,
+          cardHiddenAfterTap,
+          manualTakeoverHasFlag: /--takeover/.test(manualTakeoverCmd),
+          shellColdNoTakeover: !/--takeover/.test(shellColdCmd),
+          shellReopenAfterDropHasTakeover: /--takeover/.test(shellReopenAfterDropCmd),
+        };
+      } finally {
+        Android.call = origCall;
+      }
+    });
+    assert.deepEqual(takeoverCases, {
+      agentHasTakeover: true,
+      liveTakenOverCard: true,
+      liveTakenOverOpens: 0,
+      displaceRetryNoTakeover: true,
+      opensAfterConflict: 1,
+      cardVisible: true,
+      suppressedRawError: true,
+      cardHiddenAfterTap: true,
+      manualTakeoverHasFlag: true,
+      shellColdNoTakeover: true,
+      shellReopenAfterDropHasTakeover: true,
+    });
+    console.log("PASS Herdr takeover parity, conflict Take Over card, and parked-drop recovery");
+
     await page.evaluate(async()=>{ fail = "down"; alive = false; await inventory(hosts[0]); });
     assert.equal(await page.evaluate(()=>hosts[0].online), false);
     console.log("PASS a dead session still goes offline and retries");

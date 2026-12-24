@@ -464,3 +464,76 @@ main.detail #keyDock {
 .sLight .detail #screen .termSelectMenu { background: #fff }
 .sLight .detail #screen .termSelectMenu button { color: #101012 }
 .sLight .detail #screen .termSelectMenu button + button { border-left-color: #0000001f }
+
+.detail #termStatus {
+  position: absolute;
+  inset: 58px 16px 124px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.detail #termStatus[hidden] { display: none }
+.detail .termStatusCard {
+  pointer-events: auto;
+  width: min(320px, 100%);
+  padding: 20px 18px 16px;
+  border-radius: 22px;
+  background: rgba(24, 24, 27, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(20px) saturate(1.4);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  color: #f5f5f7;
+  text-align: center;
+}
+.detail .termStatusIcon {
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 10px;
+  border-radius: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 132, 255, 0.18);
+  color: #4da3ff;
+}
+.detail .termStatusIcon svg { width: 20px; height: 20px }
+.detail .termStatusCard h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.detail .termStatusCard p {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(235, 235, 245, 0.72);
+}
+.detail .termStatusActions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.detail .termStatusActions button {
+  margin: 0;
+  padding: 11px 16px;
+  border-radius: 14px;
+  font-size: 15px;
+}
+.detail .termStatusActions .secondary {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f5f5f7;
+}
+.sLight .detail .termStatusCard {
+  background: rgba(255, 255, 255, 0.95);
+  border-color: rgba(0, 0, 0, 0.1);
+  color: #111114;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+.sLight .detail .termStatusCard p { color: rgba(28, 28, 30, 0.68) }
+.sLight .detail .termStatusActions .secondary {
+  background: rgba(0, 0, 0, 0.06);
+  color: #111114;
+}
