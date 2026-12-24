@@ -153,6 +153,7 @@ async function test() {
               }
             } else if (method === "session.snapshot") result = { snapshot: window.snap };
             else if (method === "agent.read") result = { read: { text: window.screenText } };
+            else if (method === "agent.focus") result = true;
             else if (op === "input" || (method && method !== "plugin.list")) {
               window.mutations.push({ op, method, params, text });
               result = true;
