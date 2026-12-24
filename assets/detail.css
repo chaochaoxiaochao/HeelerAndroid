@@ -142,6 +142,10 @@
 }
 .detail #screen {
   margin: 0 3px;
+  contain: layout style paint;
+}
+.detail #screen:not(.chat) .xterm-screen {
+  contain: layout style paint;
 }
 .detail #screen.chat {
   font-size: 15px;
@@ -151,6 +155,7 @@
   align-self: center;
   width: 100%;
   margin: 0;
+  contain: layout style;
 }
 .detail #screen.chat pre {
   font:

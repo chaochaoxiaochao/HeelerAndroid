@@ -73,6 +73,28 @@ const path = require("node:path");
     assert.equal(await count("input"), 0);
     await page.evaluate(()=>{ terminal.options.disableStdin = false; });
     console.log("PASS history scrolls while the composer locks typing");
+
+    // Tapping Pi's "↓ Jump to latest message · Ctrl+End" in the upper/middle
+    // viewport reports an SGR left click in both direct and composer modes
+    // without popping up the keyboard, and snaps ±1 row onto the 1-row banner.
+    const bannerTarget = await page.evaluate(async()=>{
+      await new Promise(r=>terminal.write("\x1b[2J\x1b[11;6H\u2193 Jump to latest message \u00b7 Ctrl+End", r));
+      const rect = $(".xterm-screen").getBoundingClientRect();
+      const rowH = rect.height / terminal.rows, colW = rect.width / terminal.cols;
+      return { x: rect.left + 12 * colW, yExact: rect.top + 10.5 * rowH, yAbove: rect.top + 9.5 * rowH };
+    });
+    await page.evaluate(()=>{ log.length = 0; });
+    await page.touchscreen.tap(bannerTarget.x, bannerTarget.yExact);
+    await page.waitForTimeout(80);
+    assert.match(await page.evaluate(()=>log.filter(x=>x[0]==="input").map(x=>x[1].text).join("")), /^\x1b\[<0;\d+;11M\x1b\[<0;\d+;11m$/);
+    assert.equal(await page.evaluate(()=>softOpen), false);
+    await page.evaluate(()=>{ log.length = 0; terminal.options.disableStdin = true; reach.live = false; });
+    await page.touchscreen.tap(bannerTarget.x, bannerTarget.yAbove);
+    await page.waitForTimeout(80);
+    assert.match(await page.evaluate(()=>log.filter(x=>x[0]==="input").map(x=>x[1].text).join("")), /^\x1b\[<0;\d+;11M\x1b\[<0;\d+;11m$/);
+    assert.deepEqual(await page.evaluate(()=>[softOpen, terminal.options.disableStdin, reach.live]), [false, true, true]);
+    await page.evaluate(()=>{ terminal.options.disableStdin = false; });
+    console.log("PASS tapping Jump to latest message works in direct & composer modes with ±1 row snap and no IME");
     // The agent identity changes after /new, or the host is briefly offline.
     await page.evaluate(()=>{ hosts[0].online = false; });
     assert.match((await drag(box.x+150, box.y+100, 3))[0], /64;/);
@@ -106,9 +128,113 @@ const path = require("node:path");
     await page.evaluate(()=>{ log.length = 0; alive = false; ended(tid, "Disconnected"); setTimeout(()=>{ alive = true; }, 50); });
     await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
     assert.match(await lastOpen(), /--takeover/);
+    // Async connected(false) must resolve before reconnect(h) attaches (no 0ms race).
+    await page.evaluate(()=>{
+      log.length = 0; alive = false; quickDrops = 0;
+      window._realCall = Android.call;
+      Android.call = (n, op, raw)=>{
+        if (op === "connected") return setTimeout(()=>window._realCall(n, op, raw), 40);
+        return window._realCall(n, op, raw);
+      };
+      ended(tid, "Disconnected");
+    });
+    await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
+    await page.evaluate(()=>{ Android.call = window._realCall; alive = true; });
+    assert.match(await lastOpen(), /--takeover/);
+    // Wi-Fi switch: native HostConnectionManager drops old session and connects a new one
+    // BEFORE old tid's ended() fires; noteHostDrop() still triggers --takeover.
+    await page.evaluate(async()=>{
+      log.length = 0; quickDrops = 0; alive = true;
+      const oldTid = tid;
+      hostState({ id: "h", phase: "connecting", connGen: 1, wasOnline: true, error: "" });
+      hostState({ id: "h", phase: "connected", connGen: 2, wasOnline: true, home: "/h", socket: "/s", error: "" });
+      await new Promise(r=>setTimeout(r, 30));
+      ended(oldTid, "Disconnected");
+    });
+    await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
+    assert.match(await lastOpen(), /--takeover/);
+    // Native Main.java passing sessionLost=true takes over even when connected() is already true,
+    // and preserves takeover if the first open() throws before reaching herdr.
+    await page.evaluate(()=>{
+      log.length = 0; quickDrops = 0; alive = true;
+      let failOnce = true;
+      window._realCall = Android.call;
+      Android.call = (n, op, raw)=>{
+        if (op === "open" && failOnce) { failOnce = false; log.push([op, JSON.parse(raw)]); return reply(n, null, "SSH disconnected"); }
+        return window._realCall(n, op, raw);
+      };
+      ended(tid, "Disconnected", true);
+    });
+    await page.waitForFunction(()=>tid && log.filter(x=>x[0]==="open").length >= 2);
+    await page.evaluate(()=>{ Android.call = window._realCall; });
+    assert.match(await lastOpen(), /--takeover/);
+    // Subsequent drop on a healthy live session (sessionLost=false) must NOT take over.
+    await page.evaluate(()=>{ log.length = 0; quickDrops = 0; alive = true; ended(tid, "Disconnected", false); });
+    await page.waitForFunction(()=>tid && log.some(x=>x[0]==="open"));
+    assert.doesNotMatch(await lastOpen(), /--takeover/);
     console.log("PASS a lost connection replaces its own stale client; a live one never takes over");
-    await page.evaluate(async()=>{ log.length = 0; networkChanged(); });
-    assert.deepEqual(await page.evaluate(()=>log.filter(x=>x[0]==="connected").map(x=>x[1].probe)), [true]);
+
+    // Native hostState(connected) forces a fresh inventory() even when a stale poll still holds
+    // h.busy, and late failures from the superseded exec never clobber the fresh online state.
+    await page.evaluate(async()=>{
+      const h = hosts[0];
+      log.length = 0;
+      const real = Android.call;
+      let staleExec;
+      Android.call = (n, op, raw)=>{
+        if (op === "exec" && !staleExec) { staleExec = () => reply(n, null, "SSH timeout"); log.push([op, JSON.parse(raw)]); return; }
+        return real(n, op, raw);
+      };
+      inventory(h);
+      await new Promise(r=>setTimeout(r, 20));
+      hostState({ id: "h", phase: "backingOff", connGen: 2, wasOnline: true, error: "Read timed out" });
+      if (hostIssue(h)?.condition !== "reconnecting") throw Error("expected reconnecting");
+      hostState({ id: "h", phase: "connected", connGen: 3, wasOnline: true, home: "/h", socket: "/s", error: "" });
+      await new Promise(r=>setTimeout(r, 50));
+      staleExec();
+      await new Promise(r=>setTimeout(r, 30));
+      Android.call = real;
+    });
+    assert.deepEqual(await page.evaluate(()=>[hosts[0].online, hosts[0].connecting, hosts[0].backingOff, hosts[0].warning, hosts[0].items.length]), [true, false, false, "", 1]);
+    console.log("PASS native hostState forces fresh inventory and ignores stale hanging exec");
+
+    // Cold-start / reconnect gap: once SSH connects (hostState "connected")
+    // but before the initial inventory() completes, Agents list must stay
+    // pending instead of flashing the empty "暂无 Agent" screen.
+    const coldEmptyState = await page.evaluate(async()=>{
+      leave();
+      go(0);
+      const h = hosts[0];
+      h.online = false;
+      h.items = undefined;
+      let releaseInv;
+      const real = Android.call;
+      Android.call = (n, op, raw)=>{
+        if (op === "exec" && !releaseInv) {
+          releaseInv = () => real(n, op, raw);
+          return;
+        }
+        return real(n, op, raw);
+      };
+      hostState({ id: "h", phase: "connected", connGen: 4, wasOnline: true, home: "/h", socket: "/s", error: "" });
+      await new Promise(r=>setTimeout(r, 30));
+      const duringSync = {
+        pending: hostsPending(),
+        issue: hostIssue(h)?.condition || "",
+        emptyShown: $("#rows").innerText.includes("暂无 Agent"),
+      };
+      releaseInv();
+      await h.syncPromise;
+      await new Promise(r=>setTimeout(r, 30));
+      Android.call = real;
+      return { duringSync, afterCount: h.items?.length || 0, afterPending: hostsPending() };
+    });
+    assert.deepEqual(coldEmptyState, {
+      duringSync: { pending: true, issue: "connecting", emptyShown: false },
+      afterCount: 1,
+      afterPending: false,
+    });
+    console.log("PASS cold-start connected state stays pending until initial inventory returns");
 
     // Closing hides the row at once and restores it when the host refuses.
     const closed = await page.evaluate(async()=>{
@@ -121,9 +247,152 @@ const path = require("node:path");
     });
     assert.deepEqual(closed, [0, 1]);
     console.log("PASS closing responds at once and a refusal restores the row");
+    // Warm terminal pool retains live Herdr panes across leave/reopen at 0ms,
+    // keeps receiving background stream frames, and bidirectional WebMessagePort
+    // sends scrollInput directly without Android.call("input").
+    const warmCheck = await page.evaluate(async()=>{
+      const p = hosts[0].items[0];
+      p.agent = true;
+      savePanePreview(p.host.id, p.id, "CACHED_PREVIEW_LINE", 1);
+      log.length = 0;
+      openPane(p, "terminal");
+      await new Promise(r=>setTimeout(r, 80));
+      const previewSeen = terminal.buffer.active.getLine(0)?.translateToString(true).includes("CACHED_PREVIEW_LINE");
+      const firstTid = tid, firstTerm = terminal;
+      // Control-only setup packet must NOT wipe the cached preview to blank.
+      stream(firstTid, btoa("\x1b[?25l\x1b[?1000h"), true);
+      await new Promise(r=>setTimeout(r, 20));
+      const previewKeptAcrossControl = terminal.buffer.active.getLine(0)?.translateToString(true).includes("CACHED_PREVIEW_LINE");
+      stream(firstTid, btoa("LIVE_OUTPUT_OK"), true);
+      await new Promise(r=>setTimeout(r, 30));
+      const clearedOnLive = previewKeptAcrossControl &&
+        !terminal.buffer.active.getLine(0)?.translateToString(true).includes("CACHED_PREVIEW_LINE") &&
+        terminal.buffer.active.getLine(0)?.translateToString(true).includes("LIVE_OUTPUT_OK");
+      // Leave parks the terminal in termPool without closing it.
+      log.length = 0;
+      leave();
+      const pooledSize = termPool.size;
+      const closeAfterLeave = log.filter(x=>x[0]==="close").length;
+      stream(firstTid, btoa("\r\nBG_LINE_LIVE"), true);
+      await new Promise(r=>setTimeout(r, 30));
+      openPane(p, "terminal");
+      await new Promise(r=>setTimeout(r, 50));
+      const sameInstance = terminal === firstTerm && tid === firstTid;
+      const openAfterReenter = log.filter(x=>x[0]==="open").length;
+      const bgLinePresent = [0,1,2,3].some(i=>terminal.buffer.active.getLine(i)?.translateToString(true).includes("BG_LINE_LIVE"));
+      // Verify bidirectional WebMessagePort scrollInput fast-path.
+      const ch = new MessageChannel();
+      const portMsgs = [];
+      const gotInput = new Promise(resolve => {
+        ch.port1.onmessage = e => {
+          portMsgs.push(e.data);
+          if (typeof e.data === "string" && e.data.startsWith("i:")) resolve();
+        };
+      });
+      window.postMessage("heeler-pty-port", "*", [ch.port2]);
+      await new Promise(r=>setTimeout(r, 20));
+      log.length = 0;
+      scrollInput("\x1b[<64;10;10M");
+      await gotInput;
+      const bridgeInputs = log.filter(x=>x[0]==="input").length;
+      ptyPort = null;
+      ch.port1.close();
+      stopDetail(false);
+      p.agent = false;
+      return { previewSeen, clearedOnLive, pooledSize, closeAfterLeave, sameInstance, openAfterReenter, bgLinePresent, portMsgs, bridgeInputs };
+    });
+    assert.deepEqual(warmCheck, {
+      previewSeen: true,
+      clearedOnLive: true,
+      pooledSize: 1,
+      closeAfterLeave: 0,
+      sameInstance: true,
+      openAfterReenter: 0,
+      bgLinePresent: true,
+      portMsgs: ["ready", warmCheck.portMsgs[1]],
+      bridgeInputs: 0,
+    });
+    assert.match(warmCheck.portMsgs[1], /^i:[0-9a-f]+:\x1b\[<64;10;10M$/);
+    console.log("PASS warm termPool 0ms re-entry, background stream, cold preview, and WebMessagePort scrollInput");
+
+    // 1) Opening a working Herdr agent calls agent.focus so subagent tabs stay focused.
+    // 2) Wide desktop previews refit horizontal dividers to phone width (no 3-line wrap).
+    // 3) agent_not_found stops reattach loop cleanly instead of printing raw JSON + retrying.
+    const focusAndRefit = await page.evaluate(async()=>{
+      const p = hosts[0].items[0];
+      p.agent = true;
+      p.status = "working";
+      const wideDivider = "─".repeat(160);
+      const widePreview = wideDivider + "\n  hi" + " ".repeat(120) + "\n" + wideDivider + "\n~/proj   " + " ".repeat(60) + "gpt-6\n";
+      savePanePreview(p.host.id, p.id, widePreview, 2);
+      log.length = 0;
+      openPane(p, "terminal");
+      await new Promise(r=>setTimeout(r, 80));
+      const focusedOnWorking = log.some(x=>x[0]==="rpc" && x[1].method==="agent.focus" && x[1].params?.target===p.id);
+      const line0 = terminal.buffer.active.getLine(0)?.translateToString(true) || "";
+      const line1 = terminal.buffer.active.getLine(1)?.translateToString(true) || "";
+      const dividerSingleLine = line0.startsWith("─".repeat(10)) && line0.length <= terminal.cols && !line1.startsWith("─");
+      const activeTid = tid;
+      log.length = 0;
+      stream(activeTid, btoa('{"error":{"code":"agent_not_found","message":"agent target not found"}}'), true);
+      ended(activeTid, "Disconnected", false);
+      await new Promise(r=>setTimeout(r, 80));
+      const retryOpens = log.filter(x=>x[0]==="open").length;
+      const lines = Array.from({length: terminal.rows}, (_, i) => terminal.buffer.active.getLine(i)?.translateToString(true) || "").join("\n");
+      const cleanGoneMsg = lines.includes("会话已结束") && !lines.includes("agent_not_found");
+      stopDetail(false);
+      p.agent = false;
+      p.status = "idle";
+      return { focusedOnWorking, dividerSingleLine, retryOpens, cleanGoneMsg };
+    });
+    assert.deepEqual(focusAndRefit, {
+      focusedOnWorking: true,
+      dividerSingleLine: true,
+      retryOpens: 0,
+      cleanGoneMsg: true,
+    });
+    console.log("PASS working Herdr agent focuses tab, wide preview refits cleanly, agent_not_found stops retries");
+
     await page.evaluate(async()=>{ fail = "down"; alive = false; await inventory(hosts[0]); });
     assert.equal(await page.evaluate(()=>hosts[0].online), false);
     console.log("PASS a dead session still goes offline and retries");
+
+    // Host Detail keeps "重新连接" available while connecting (to force-cancel stuck dials)
+    // and exposes native connection diagnostics log sheet + copy.
+    const diagResult = await page.evaluate(async()=>{
+      const h = hosts[0];
+      log.length = 0;
+      const prevLog = Android.connectionLog;
+      Android.connectionLog = (id) => `23:10:01.000 dial start gen=1 (${id})\n23:10:13.000 dial fail gen=1 (12000ms) SocketTimeoutException: Read timed out -> backingOff`;
+      hostState({ id: h.id, phase: "connecting", connGen: 4, wasOnline: true, error: "Read timed out" });
+      hostInfo(h);
+      const redialVisibleWhileConnecting = [...document.querySelectorAll(".hostDetail024 .hostHeader button")]
+        .some(b => b.textContent.trim() === "重新连接");
+      const redialBtn = [...document.querySelectorAll(".hostDetail024 .hostHeader button")]
+        .find(b => b.textContent.trim() === "重新连接");
+      redialBtn.click();
+      await new Promise(r => setTimeout(r, 30));
+      const forcedConnectCalled = log.some(x => x[0] === "connect" && x[1].id === h.id && x[1].force === true);
+      const logCell = [...document.querySelectorAll(".hostDetail024 .hostActions button")]
+        .find(b => b.textContent.includes("连接日志"));
+      logCell.click();
+      await new Promise(r => setTimeout(r, 20));
+      const logText = $(".connLogPre")?.textContent || "";
+      const copyBtn = [...overlay.querySelectorAll("button")].find(b => b.textContent.trim() === "复制日志");
+      copyBtn.click();
+      await new Promise(r => setTimeout(r, 20));
+      const copied = log.some(x => x[0] === "copy" && x[1].text.includes("SocketTimeoutException"));
+      dismiss();
+      if (prevLog === undefined) delete Android.connectionLog; else Android.connectionLog = prevLog;
+      return { redialVisibleWhileConnecting, forcedConnectCalled, hasLogText: logText.includes("Read timed out"), copied };
+    });
+    assert.deepEqual(diagResult, {
+      redialVisibleWhileConnecting: true,
+      forcedConnectCalled: true,
+      hasLogText: true,
+      copied: true,
+    });
+    console.log("PASS connecting host keeps Reconnect button and opens/copies connection log sheet");
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(e=>{ console.error(e); process.exit(1); });

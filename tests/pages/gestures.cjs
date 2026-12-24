@@ -91,6 +91,44 @@ try{
  const alt=await box(".xterm-screen");
  await p.touchscreen.tap(96,alt.y+alt.height*.84);await wait();
  ok(await p.evaluate(()=>softOpen && document.activeElement.classList.contains("xterm-helper-textarea")),"Alternate-screen bottom quarter activates direct input");
+ // Right-edge jumpTab must activate even when a thumb drifts 14px during a tap.
+ await tap("收起键盘");
+ await p.evaluate(()=>{
+   terminal.write("\x1b[?1000h\x1b[?1006h");
+   reach.live = false; reach.oldest = false; syncFloat?.();
+   window._jumpClicks = 0;
+   $("#termFloat .jumpTab button").addEventListener("click", () => { window._jumpClicks++; });
+ });
+ await wait(80);
+ const jb = await box("#termFloat .jumpTab button");
+ await input("touchStart", jb.x + jb.width/2, jb.y + jb.height/2);
+ await wait(30);
+ await input("touchMove", jb.x + jb.width/2 - 10, jb.y + jb.height/2 + 10);
+ await wait(30);
+ await input("touchEnd");
+ await wait(100);
+ ok(await p.evaluate(()=>window._jumpClicks === 1), "Right-edge jumpTab fires once even with 14px thumb drift");
+ // Fixed chrome buttons (e.g. top bubble "对话") also commit cleanly with 14px thumb drift.
+ const chatBtn = await box('button[aria-label="对话"]');
+ await input("touchStart", chatBtn.x + chatBtn.width/2, chatBtn.y + chatBtn.height/2);
+ await wait(30);
+ await input("touchMove", chatBtn.x + chatBtn.width/2 - 10, chatBtn.y + chatBtn.height/2 + 10);
+ await wait(30);
+ await input("touchEnd");
+ await wait(120);
+ ok(await p.evaluate(()=>mode === "chat"), "Fixed chrome button activates even with 14px thumb drift");
+ // Fast flick without pointermove on a bindHoldTap button (>= 24px on pointerup) must not activate.
+ const flickIgnored = await p.evaluate(()=>{
+   const btn = document.createElement("button");
+   let taps = 0;
+   document.body.append(btn);
+   bindHoldTap(btn, { holdMs: 350, onHold: () => { taps += 10; }, onTap: () => { taps += 1; } });
+   btn.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 9, isPrimary: true, button: 0, pointerType: "touch", clientX: 50, clientY: 50, bubbles: true }));
+   btn.dispatchEvent(new PointerEvent("pointerup", { pointerId: 9, isPrimary: true, button: 0, pointerType: "touch", clientX: 50, clientY: 90, bubbles: true }));
+   btn.remove();
+   return taps === 0;
+ });
+ ok(flickIgnored, "bindHoldTap ignores fast flick release >= 24px without pointermove");
  await p.evaluate(()=>{
   leave();demo=false;
   hosts=[{name:"Test host",id:"isolated",addr:"example.invalid",user:"fixture",port:22,online:true,items:[]}];

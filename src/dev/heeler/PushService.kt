@@ -86,12 +86,15 @@ class PushService : Service() {
                 }
                 val head = try {
                     transport(a, key, r.socket, profile).register(r, true)
-                } catch (_: Exception) {
-                    throw IOException("订阅失败。请检查主机上的 Herdr TUI 和 Node.js 20 或更高版本。")
+                } catch (e: Exception) {
+                    val detail = e.message?.trim()?.lineSequence()?.firstOrNull()?.take(120).orEmpty()
+                    val suffix = if (detail.isNotEmpty() && !detail.startsWith("Value ") && !detail.startsWith("End of input"))
+                        "（$detail）" else ""
+                    throw IOException("订阅失败$suffix。请检查主机上的 Herdr TUI 和 Node.js 20 或更高版本。")
                 }
                 synchronized(a.hostTickets) {
                     synchronized(lock) {
-                        check(!a.closed && a.connections[id] === r && p.getString("pending:$id", null) == token) {
+                        check(!a.closed && a.hostManager.activeSession(id) === r && p.getString("pending:$id", null) == token) {
                             "连接已变化，请重新检查主机订阅"
                         }
                         val edit = p.edit().remove("pending:$id")

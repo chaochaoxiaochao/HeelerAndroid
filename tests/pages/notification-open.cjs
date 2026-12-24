@@ -232,5 +232,44 @@ withFixturePage(async page => {
   });
   assert.deepEqual(final,[1,[]]);
   console.log("PASS later tap and manual navigation win, concurrent service and inventory changes, no writes");
+
+  // Native Herdr done: keep server status verbatim; clear via agent.focus on foreground return.
+  const nativeDoneChecks = await page.evaluate(async () => {
+    const f = fixture;
+    await setHostService(hosts[0], "Herdr TUI", true);
+    const h = hosts[0];
+    const focusCalls = () => f.calls.filter(([id, m]) => id === "direct" && m === "agent.focus").length;
+    const setAgent = (agent_status) => {
+      f.snapshots.direct = {
+        workspaces: [{ workspace_id: "w1", label: "Test" }],
+        panes: [{ pane_id: "t2", workspace_id: "w1", terminal_id: "term9" }],
+        agents: [{ pane_id: "t2", agent: "pi", name: "NativePi", agent_status, terminal_id: "term9" }],
+      };
+    };
+
+    setAgent("working");
+    await inventory(h);
+    openPane(h.items.find(p => p.id === "t2"), "chat");
+
+    // Pane finishes natively to "done" while in background; returning to foreground calls agent.focus.
+    setAgent("done");
+    await inventory(h);
+    const beforeResume = h.items.find(p => p.id === "t2")?.status;
+    const focusBefore = focusCalls();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise(r => setTimeout(r, 20));
+    const afterResumeRow = h.items.find(p => p.id === "t2")?.status;
+    const afterResumeCurrent = current?.status;
+    const focusDelta = focusCalls() - focusBefore;
+    leave();
+    return { beforeResume, afterResumeRow, afterResumeCurrent, focusDelta };
+  });
+  assert.deepEqual(nativeDoneChecks, {
+    beforeResume: "done",
+    afterResumeRow: "idle",
+    afterResumeCurrent: "idle",
+    focusDelta: 1,
+  });
+  console.log("PASS native Herdr done clears via agent.focus on foreground return");
   console.log("PASS Agent notification routing");
 }).catch(error => { console.error(error); process.exitCode = 1; });

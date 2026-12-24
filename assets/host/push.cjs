@@ -349,6 +349,13 @@ function main() {
     scope = digest(fs.existsSync(socket) ? fs.realpathSync(socket) : socket);
     const dir = hook ? env.HERDR_PLUGIN_CONFIG_DIR : cli("plugin", "config-dir", id);
     if (!dir || !isAbsolute(dir) || !dir.endsWith("/" + id)) throw Error("Herdr 插件目录无效");
+    // Linux distros with user-private groups (umask 0002) create plugin config
+    // dirs as 0775. Tighten an owned primary-group dir before enforcing 0o022.
+    const dirStat = fs.lstatSync(dir);
+    if (dirStat.isDirectory() && dirStat.uid === process.getuid() && dirStat.gid === process.getgid() &&
+        !(dirStat.mode & 0o002) && (dirStat.mode & 0o020)) {
+      fs.chmodSync(dir, dirStat.mode & ~0o022);
+    }
     privateDir(dir, 0o022);
     config = fs.realpathSync(dir);
     root = join(config, "listener");

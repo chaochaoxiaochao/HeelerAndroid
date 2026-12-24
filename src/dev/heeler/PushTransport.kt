@@ -32,11 +32,26 @@ internal class PushTransport(
     )
     private fun quote(s: String) = "'" + s.replace("'", "'\\''") + "'"
     private val args = listOf(client, socket, herdr).joinToString(" ", transform = ::quote)
+    private fun nodeCommand(exec: Boolean, tail: String): String {
+        val findNode =
+            "N=\"\"; for c in \"$(command -v node 2>/dev/null)\" " +
+            "\"\$HOME/.local/share/pi-node/current/bin/node\" " +
+            "\"\$HOME/.volta/bin/node\" \"\$HOME/.asdf/shims/node\" \"\$HOME/.nodenv/shims/node\" " +
+            "\"\$HOME/.local/share/fnm/aliases/default/bin/node\" \"\$HOME/.fnm/aliases/default/bin/node\" " +
+            "\"\$HOME/.local/share/mise/shims/node\" " +
+            "\"\$HOME/.nvm/versions/node\"/v*/bin/node " +
+            "\"\$HOME/.local/share/fnm/node-versions\"/v*/installation/bin/node " +
+            "\"\$HOME/.local/share/mise/installs/node\"/*/bin/node " +
+            "/opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do " +
+            "[ -n \"\$c\" ] && [ -x \"\$c\" ] && [ \"\$(\"\$c\" -p 'parseInt(process.versions.node,10)>=20' 2>/dev/null)\" = true ] && { N=\"\$c\"; break; }; " +
+            "done; [ -n \"\$N\" ] || { echo '需要 Node.js 20 或更高版本' >&2; exit 127; }; "
+        return Remote.PATH + findNode + (if (exec) "exec " else "") + "\"\$N\" " + tail
+    }
 
     fun register(remote: Remote, install: Boolean): Long {
         val operation = if (install) "install" else "uninstall"
         val ch = remote.session.openChannel("exec") as ChannelExec
-        ch.setCommand(Remote.PATH + "node --input-type=commonjs - $operation $args")
+        ch.setCommand(nodeCommand(false, "--input-type=commonjs - $operation $args"))
         val reply = JSONObject(remote.request(ch, source.toByteArray()))
         if (!install && reply.getString("type") == "removed") return 0
         if (!install || reply.getString("type") != "ready") throw IOException("主机未确认订阅")
@@ -71,8 +86,8 @@ internal class PushTransport(
         require(after in 0..MAX_CURSOR)
         val ch = remote.session.openChannel("exec") as ChannelExec
         try {
-            ch.setCommand(Remote.PATH + "exec node --input-type=commonjs -e " +
-                quote(source) + " -- watch $args $after")
+            ch.setCommand(nodeCommand(true, "--input-type=commonjs -e " +
+                quote(source) + " -- watch $args $after"))
             val input = BufferedInputStream(ch.inputStream)
             val out = ch.outputStream
             ch.connect(12000)
