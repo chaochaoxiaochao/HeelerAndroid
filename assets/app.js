@@ -72,11 +72,14 @@ function showError(e) {
   toast(e.message || String(e));
 }
 let modalRevision = 0;
+let overlayClosedAt = 0;
 function mount(el, content) {
+  const hadOverlay = el === overlay && el.childElementCount > 0;
   if (el === overlay) modalRevision++;
   el.querySelectorAll("[data-action]").forEach((b) => actions.delete(+b.dataset.action));
   el.innerHTML = content;
   if (el === overlay) {
+    if (hadOverlay && !el.childElementCount) overlayClosedAt = Date.now();
     // aria-modal alone does not stop WebView from activating a covered key.
     for (const background of [main, nav, $("#hostIssues")]) background.toggleAttribute("inert", !!el.childElementCount);
   }

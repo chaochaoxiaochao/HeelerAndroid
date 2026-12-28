@@ -2841,15 +2841,27 @@ function updateSoft(focused) {
   softOpen = focused;
   updateBar(current);
 }
+let nativeImeVisible = false;
+let nativeImeFromOverlay = false;
+function imeShown() {
+  nativeImeVisible = true;
+  nativeImeFromOverlay =
+    overlay.childElementCount > 0 || !document.activeElement?.matches("#draft,.xterm-helper-textarea");
+}
 // On Android the system Back gesture can hide the IME without a DOM blur.
 function imeDismissed() {
+  nativeImeVisible = false;
+  const fromOverlay = nativeImeFromOverlay;
+  nativeImeFromOverlay = false;
   if (!current || more || overlay.childElementCount) return;
+  if (fromOverlay && Date.now() - overlayClosedAt < 1500) return;
   if (afterDirectCommit(imeDismissed)) return;
   const active = document.activeElement;
   if (active?.matches("#draft,.xterm-helper-textarea")) active.blur();
   updateSoft(false);
 }
 document.addEventListener("focusin", (e) => {
+  if (nativeImeVisible && overlay.contains(e.target)) nativeImeFromOverlay = true;
   if (current && more && e.target.matches("#draft")) setTools(current, false);
   if (e.target.matches("#draft,.xterm-helper-textarea")) updateSoft(true);
 });
