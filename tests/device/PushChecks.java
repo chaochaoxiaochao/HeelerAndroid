@@ -144,9 +144,22 @@ final class PushChecks {
     }
     waitFor("fixture key ready", ()->m.getFileStreamPath("push.ready").exists());
     boolean prepareIdle="1".equals(args.getString("prepareIdle"));
+    int pushPort=Integer.parseInt(args.getString("pushPort"));
+    if (prepareIdle) {
+      // Cold-booted Android 15 AVDs can report sys.boot_completed before netd
+      // installs the virtual route to 10.0.2.2, causing immediate ENETUNREACH.
+      waitFor("emulator route to 10.0.2.2", ()->{
+        try (java.net.Socket s=new java.net.Socket()) {
+          s.connect(new java.net.InetSocketAddress("10.0.2.2",pushPort),2000);
+          return true;
+        } catch (Exception ignored) {
+          return false;
+        }
+      });
+    }
     JSONObject h=new JSONObject().put("id",ID).put("name","SSH fixture")
       .put("addr",prepareIdle ? "10.0.2.2" : "127.0.0.1").put("user",args.getString("pushUser"))
-      .put("port",Integer.parseInt(args.getString("pushPort"))).put("fp",args.getString("pushPin"));
+      .put("port",pushPort).put("fp",args.getString("pushPin"));
     t.eval("window.pushLoaded=false;call('connect',"+h+").then(async c=>{hosts=[Object.assign(c,{online:true,items:[]})];"
         +"await inventory(hosts[0]);pushLoaded=hosts[0].backends.includes('Herdr TUI')}).catch(e=>{window.pushError=String(e)});true");
     t.waitFor("pushLoaded || window.pushError");
