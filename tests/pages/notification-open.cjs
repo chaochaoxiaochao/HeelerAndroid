@@ -109,6 +109,44 @@ withFixturePage(async page => {
     ["via","core","t1","claude","t1","",true],
   ]);
 
+  // Verify iOS-aligned concise notification copy, Done toggle, and foreground suppression.
+  const alertChecks = await page.evaluate(async () => {
+    const first = fixture.posted[0];
+    const second = fixture.posted[1];
+    const copy = [first.title, first.text, second.title, second.text];
+    const beforeLen = fixture.posted.length;
+    localStorage.notify = "1";
+    localStorage.notifyDone = "0";
+    fixture.snapshots.direct.agents[0].agent_status = "done";
+    await inventory(hosts[0]);
+    const doneSuppressed = fixture.posted.length === beforeLen;
+    fixture.snapshots.direct.agents[0].agent_status = "blocked";
+    await inventory(hosts[0]);
+    const blockedSent = fixture.posted.length === beforeLen + 1;
+    // Foreground suppression when already viewing that exact Agent.
+    fixture.snapshots.direct.agents[0].agent_status = "working";
+    await inventory(hosts[0]);
+    openPane(hosts[0].items[0], "chat");
+    const lenWhileViewing = fixture.posted.length;
+    fixture.snapshots.direct.agents[0].agent_status = "blocked";
+    await inventory(hosts[0]);
+    const suppressedViewing = fixture.posted.length === lenWhileViewing;
+    leave();
+    fixture.snapshots.direct.agents[0].agent_status = "working";
+    await inventory(hosts[0]);
+    fixture.posted.length = beforeLen;
+    localStorage.notify = "0";
+    localStorage.removeItem("notifyDone");
+    return { copy, doneSuppressed, blockedSent, suppressedViewing };
+  });
+  assert.deepEqual(alertChecks, {
+    copy: ["Test · codex", "已完成", "session · codex", "等待回应 — 需要你确认"],
+    doneSuppressed: true,
+    blockedSent: true,
+    suppressedViewing: true,
+  });
+  console.log("PASS iOS-aligned alert copy, Done toggle, and active-Agent suppression");
+
   const observed = await page.evaluate(async () => {
     const f = fixture, seen = [];
     agentPreference("surface","terminal");

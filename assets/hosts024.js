@@ -80,8 +80,8 @@ async function scanHostServices(h, redial = false) {
   if (h.demo || h.removing || !hosts.includes(h) || (!redial && (h.scanning || h.connecting))) return;
   h.scanning = true;
   h.scanWarning = "";
-  refresh();
   try {
+    refresh();
     if (redial || !h.online) await reconnect(h, redial);
     else await inventory(h);
     if (!h.online || !hosts.includes(h)) return;
@@ -267,7 +267,7 @@ function refreshHostDetails() {
   const busy = h.scanning || h.connecting || h.removing;
   const account = (title,value) => '<div class="cell hostAccount"><span class="grow">' + title +
     '</span><span class="sub selectable">' + esc(value) + '</span></div>';
-  const status = h.connecting ? "连接中…" : h.online ? "使用中" : h.warning ? "失败" : "未连接";
+  const status = h.connecting ? "连接中…" : h.online ? (h.probing ? "检查中…" : "使用中") : h.offline ? "无网络" : h.warning ? "失败" : "未连接";
   const plugin = async (helper = false) => {
     if (guardDemo()) return;
     if (!h.online) return toast("请先连接主机");

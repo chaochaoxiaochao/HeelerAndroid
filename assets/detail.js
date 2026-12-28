@@ -364,6 +364,7 @@ const OWN_ATTACH_KEY = "heeler.ownAttaches";
 const OWN_ATTACH_TTL = 25 * 60 * 1000;
 let termPoolHost = null;
 let termPoolTimer = 0;
+let bgDetachedPane = null;
 
 function readOwnAttaches() {
   try {
@@ -410,11 +411,12 @@ function recordOwnAttach(p) {
   map[k] = { at: Date.now(), dropped: false };
   writeOwnAttaches(map);
 }
-function clearOwnAttach(hostId, identity) {
+function clearOwnAttach(hostId, identity, force = false) {
   const k = ownAttachKey(hostId, identity);
   if (!k) return;
   const map = readOwnAttaches();
   if (!(k in map)) return;
+  if (!force && map[k]?.dropped) return;
   delete map[k];
   writeOwnAttaches(map);
 }
@@ -509,16 +511,6 @@ function consumeRecentSelfClose(identity) {
   recentSelfClose.delete(identity);
   return Date.now() - at < 6000;
 }
-function captureTerminalPreview(term) {
-  const b = term?.buffer?.active;
-  if (!b || !term.rows) return "";
-  const lines = [];
-  for (let i = 0; i < term.rows; i++) {
-    lines.push((b.getLine(b.viewportY + i)?.translateToString(true) ?? ""));
-  }
-  while (lines.length && !lines[lines.length - 1]) lines.pop();
-  return lines.join("\r\n");
-}
 function visibleCellWidth(str) {
   const plain = str.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
   let w = 0;
@@ -567,10 +559,6 @@ function formatPreviewForCols(text, cols, rows) {
 function dropPooledEntry(entry, closeRemote = true, hostLost = false) {
   if (!entry) return;
   termPool.delete(entry.key);
-  if (entry.backend === "herdr" && entry.paneId && entry.term) {
-    const snap = captureTerminalPreview(entry.term);
-    if (snap) savePanePreview(entry.hostId, entry.paneId, snap, null);
-  }
   if (closeRemote && entry.tid && window.Android) {
     recordSelfClose(entry.identity, entry.backend);
     if (!hostLost) clearOwnAttach(entry.hostId, entry.identity);
@@ -603,7 +591,11 @@ function invalidateHostCaches(hostId, hostLost = false) {
 }
 function parkCurrentTerminal() {
   if (demo || !terminal || !tid || !current || resumeTarget) return false;
-  if (current.backend !== "herdr" && current.backend !== "core") return false;
+  // Upstream iOS ADR 0017 (HostCapabilities.retainsHiddenTerminals):
+  // Herdr TUI direct attach holds the server's resize lock until disconnect,
+  // shrinking desktop panes to phone width. Never park Herdr in termPool;
+  // only Herdr Core supports hidden warm retention without locking size.
+  if (current.backend !== "core") return false;
   if (!current.host?.online || !hosts.includes(current.host)) return false;
   if (!terminal.element) return false;
   const key = termPoolKey(current);
@@ -694,8 +686,12 @@ function stopDetail(keepWarm = false) {
   clearRepeat();
   clearInterval(poller);
   watch?.disconnect();
+  bgDetachedPane = null;
   const parked = keepWarm && parkCurrentTerminal();
   if (!parked) {
+    const refreshHost = current?.backend === "herdr" && current.agent && current.id && current.host?.online && current.host.socket ? current.host : null;
+    const refreshId = refreshHost ? current.id : "";
+    const refreshSeq = refreshHost ? current.previewSeq : null;
     if (tid && window.Android) {
       const identity = current ? targetID(current) : "";
       recordSelfClose(identity, current?.backend);
@@ -705,6 +701,16 @@ function stopDetail(keepWarm = false) {
     if (tid && current?.backend === "tmux") forgetTmux(tid);
     disposeScreenListeners(terminal);
     terminal?.dispose();
+    // Refresh true ANSI-colored preview in the background after detaching so
+    // the next entry paints real theme colors instead of stripped monochrome text.
+    if (refreshHost && refreshId && window.Android) {
+      rpc(refreshHost, "agent.read", { target: refreshId, source: "visible", format: "ansi", strip_ansi: false })
+        .then((res) => {
+          const text = res?.read?.text;
+          if (typeof text === "string" && text) savePanePreview(refreshHost.id, refreshId, text, refreshSeq);
+        })
+        .catch(() => {});
+    }
   }
   tid = "";
   resumeTarget = null;
@@ -712,6 +718,8 @@ function stopDetail(keepWarm = false) {
   droppedTid = "";
   clearTimeout(resumeTimer);
   clearTimeout(dropBannerTimer);
+  clearTimeout(shellPromoTimer);
+  shellPromoTimer = 0;
   dropBannerTimer = 0;
   hideTermStatus();
   terminal = null;
@@ -750,6 +758,7 @@ function markSeen(p) {
     .then(() => {
       if (p.status === "done") {
         p.status = "idle";
+        window.Android?.clearPaneNotice?.(p.host?.id || "", String(p.id || ""), p.key || "");
         const active =
           current && (current === p || (typeof currentAgentRecord === "function" && currentAgentRecord(current) === p));
         if (active) {
@@ -759,6 +768,8 @@ function markSeen(p) {
           const activeDot = $(".switcher .active .dot");
           if (activeDot) activeDot.style.color = color(p);
         } else if (!current) render();
+        if (typeof updateAgentStatus === "function" && localStorage.agentStatus === "1") updateAgentStatus(true);
+        else if (typeof window.Android?.setLiveAgents === "function" && typeof updateAgentStatus === "function") updateAgentStatus(false);
       }
     })
     .catch(() => {})
@@ -774,9 +785,13 @@ function focusHerdrAgent(p) {
   }
   rpc(p.host, "agent.focus", { target: p.id }).catch(() => {});
 }
-function openPane(p, view, takeover = false) {
+function openPane(p, view, takeover = false, inherited = null) {
   const row = p.backend === "ssh" ? p : liveTerminalRow(p, targetID(p));
   if (!row) {
+    if (inherited?.term) {
+      disposeScreenListeners(inherited.term);
+      try { inherited.term.dispose(); } catch (_) {}
+    }
     toast(staleAgent);
     return false;
   }
@@ -787,6 +802,7 @@ function openPane(p, view, takeover = false) {
   dismiss();
   current = p;
   mode = view;
+  if (p.agent) window.Android?.clearPaneNotice?.(p.host?.id || "", String(p.id || ""), p.key || "");
   focusHerdrAgent(p);
   nav.hidden = true;
   main.className = "detail";
@@ -798,7 +814,7 @@ function openPane(p, view, takeover = false) {
   const live = !chat && p.agent;
   main.classList.toggle("agent-term", !!live);
   main.classList.toggle("header-open", !!p.agent && localStorage.agentHeader === "open");
-  directMode = !chat && (!p.agent || agentPreference("inputMode") !== "composer");
+  directMode = !chat && (p.agent ? agentPreference("inputMode") !== "composer" : localStorage.shellInputMode !== "composer");
   const switcher = switcherItems(p);
   mount(
     main,
@@ -856,13 +872,58 @@ function openPane(p, view, takeover = false) {
   );
   bindChips(switcher);
   keyboard(p);
-  if (!chat) openTerminal(p, takeover).catch(showError);
+  if (!chat) openTerminal(p, takeover, inherited).catch(showError);
   if (chat) {
     applyChatType($("#screen"));
     loadChat(p);
   }
   $(".chip.active")?.scrollIntoView({ block: "nearest", inline: "center" });
   return true;
+}
+let shellPromoTimer = 0;
+function scheduleShellPromoCheck(p) {
+  if (demo || !p || p.agent || p.backend === "ssh" || !p.host?.online) return;
+  clearTimeout(shellPromoTimer);
+  const host = p.host;
+  shellPromoTimer = setTimeout(async () => {
+    shellPromoTimer = 0;
+    if (demo || document.hidden || !current || current.agent || current.host !== host || mode !== "terminal") return;
+    await inventory(host);
+    if (!current || current.agent || current.host !== host || mode !== "terminal") return;
+    const promoted = liveTerminalRow(current, attachedIdentity || targetID(current));
+    if (promoted?.agent) promoteShellToAgent(promoted);
+  }, 1800);
+}
+function promoteShellToAgent(promoted) {
+  if (demo || !promoted?.agent || !current || current.agent || mode !== "terminal") return false;
+  if (overlay.childElementCount) return false;
+  if (afterDirectCommit(() => promoteShellToAgent(promoted))) return false;
+  clearTimeout(shellPromoTimer);
+  shellPromoTimer = 0;
+  let inherited = null;
+  if (terminal && tid && terminal.element) {
+    disposeScreenListeners(terminal);
+    const holder = document.createElement("div");
+    holder.append(terminal.element);
+    inherited = {
+      term: terminal,
+      fit,
+      tid,
+      filterOutput,
+      reach: { ...reach },
+      sentMessages: sentMessages.slice(),
+      sentSeed,
+      attachedAt,
+      wrapper: holder,
+      promoted: true,
+    };
+    clearOwnAttach(current.host?.id, targetID(current));
+    recordOwnAttach(promoted);
+    terminal = null;
+    fit = null;
+    tid = "";
+  }
+  return openPane(promoted, "terminal", false, inherited);
 }
 function changeSummary(p) {
   const branch = p.branch || (demo ? "main" : "");
@@ -1058,7 +1119,9 @@ function menu(p) {
               dismiss();
               setTools(p, true);
             }) +
-            cell("copy", "复制所选", copySelection) +
+            cell("copy", "选择文本", () => openTerminalTextSelection(terminal)) +
+            cell("copy", "复制本屏", () => copyTerminalScreen(terminal)) +
+            (terminal?.hasSelection() ? cell("copy", "复制所选", copySelection) : "") +
             cell("arrow-down", "滚动到底部", () => {
               dismiss();
               terminal.scrollToBottom();
@@ -1234,14 +1297,19 @@ function composer(p) {
                 cell("paperclip", "上传文件", () => pickAttachment(p, "upload"), arrow, "SFTP · 最多 64 MiB") +
                 (mode === "terminal" ? cell("maximize-2", "先编辑再发送", () => composeTerminal(p)) : "") +
                 cell("book-open", "常用片段", () => snippets(true)) +
-                cell("sparkles", "Skills", () => skills(p)) +
-                cell("keyboard", "控制键", () => quickKeys(p)),
+                (p.agent ? cell("sparkles", "Skills", () => skills(p)) : "") +
+                (p.agent
+                  ? cell("keyboard", "控制键", () => quickKeys(p))
+                  : cell("keyboard", "终端键盘", () => {
+                      dismiss();
+                      setTools(p, true);
+                    })),
             ),
           ),
         "工具",
         "round",
       ) +
-      '<textarea id="draft" rows="1" placeholder="向 Agent 发消息" enterkeyhint="enter"></textarea>' +
+      '<textarea id="draft" rows="1" placeholder="' + (p.agent ? "向 Agent 发消息" : "向终端输入文本") + '" enterkeyhint="enter"></textarea>' +
       ib(
         "mic",
         async () => {
@@ -1780,7 +1848,6 @@ function closePane(p, listTarget = null) {
       if (isPinned(p)) setPin(p, false);
       saveDraft(p, "");
       uncertainDrafts.delete(targetID(p));
-      terminalDrafts.delete(targetID(p));
       returnDisabled.delete(targetID(p));
     },
   );
@@ -2621,6 +2688,23 @@ async function send(p, confirmed = false) {
         $("#screen").innerHTML = demoChat(p);
         $("#screen").scrollTop = $("#screen").scrollHeight;
       } else echoDraft(text, true);
+    } else if (!p.agent) {
+      if (unsafeTerminalText.test(text)) throw Error("请移除控制字符");
+      if (!tid || !terminal) throw Error("终端已断开，请检查连接");
+      if (p.backend !== "ssh" && !liveTerminalRow(p, attachedIdentity)) throw Error(staleAgent);
+      const session = tid, instance = terminal;
+      const data = text.replace(/\n/g, "\r");
+      await deliverDraft(p, text, async () => {
+        if (instance.modes.bracketedPasteMode) {
+          await call("input", { tid: session, text: "\x1b[200~" + data + "\x1b[201~" });
+          await new Promise((r) => setTimeout(r, 80));
+          if (current !== p || tid !== session || terminal !== instance) return;
+          await call("input", { tid: session, text: "\r" });
+        } else {
+          await call("input", { tid: session, text: data + "\r" });
+        }
+      }, true);
+      scheduleShellPromoCheck(p);
     } else {
       const latest = await verifyPane(p);
       if (current !== p || !d.isConnected || targetID(p) !== key) return;
@@ -2736,8 +2820,9 @@ function setDirect(p, enabled, focus = true) {
   if (current !== p || mode !== "terminal") return;
   if (afterDirectCommit(() => setDirect(p, enabled, focus))) return;
   if (enabled) rememberDraftSelection(p);
-  directMode = enabled || !p.agent;
+  directMode = !!enabled;
   if (p.agent) agentPreference("inputMode", directMode ? "direct" : "composer");
+  else localStorage.shellInputMode = directMode ? "direct" : "composer";
   more = false;
   resetModifiers();
   keyboard(p);
@@ -2776,8 +2861,9 @@ document.addEventListener("focusout", (e) => {
 });
 function updateBar(p) {
   if (!$("#inputButtons")) return;
-  if (!p.agent) {
+  if (!p.agent && directMode) {
     mount($("#tools"), shellBar(p));
+    $("#inputCard").classList.toggle("raised", more || softOpen);
     return;
   }
   const modeButton =
@@ -2817,7 +2903,9 @@ function moreActions(p) {
           setTools(p, true);
         }) +
         cell("clipboard-paste", "粘贴", () => reviewClipboard(p)) +
-        cell("copy", "复制所选", copySelection) +
+        cell("copy", "选择文本", () => openTerminalTextSelection(terminal)) +
+        cell("copy", "复制本屏", () => copyTerminalScreen(terminal)) +
+        (terminal?.hasSelection() ? cell("copy", "复制所选", copySelection) : "") +
         cell("arrow-down", "滚动到底部", () => {
           dismiss();
           terminal.scrollToBottom();
@@ -2892,6 +2980,7 @@ function shellBar(p) {
     btn("按键", () => setTools(p, true), more ? "on" : "", "终端键盘") +
     "</div>" +
     (more ? "<span></span>" : ib("panel-bottom", toggle, show ? "隐藏快捷键" : "显示快捷键")) +
+    ib("square-pen", () => setDirect(p, false), "显示输入框") +
     (more || softOpen
       ? btn(icon("keyboard") + icon("chevron-down"), hideInput, "kbd-hide", "收起键盘")
       : ib("keyboard", focusInput, "显示键盘")) +
@@ -3120,7 +3209,7 @@ function setActiveKeys(pages) {
 }
 function controlContent(p) {
   if (mode === "chat") return '<div class="padInfo">控制键会直接发送给 Agent</div>' + quickPad(p);
-  if (directMode) return fullKeyboard(p);
+  if (directMode || !p.agent) return fullKeyboard(p);
   const on = controlPage === "agent";
   return (
     '<div class="padInfo">' +
@@ -3201,8 +3290,7 @@ async function fillToolList(p, el, tab) {
   }
   const insert = (text) => {
     if (p !== current || !el.isConnected) return;
-    if (mode === "terminal" && !p.agent) return composeTerminal(p, text);
-    if (!p.agent) return;
+    if (!p.agent && directMode) return composeTerminal(p, text);
     if (directMode) {
       // Only insert literal single-line text. Line breaks can submit commands
       // on a PTY without bracketed paste, so keep the review step for those.
@@ -3323,9 +3411,38 @@ window.addEventListener("pointerup", moveKey);
 for (const type of ["pointerup", "pointercancel", "blur", "pagehide"])
   window.addEventListener(type, clearRepeat);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) clearRepeat();
+  if (document.hidden) {
+    clearRepeat();
+    // Release Herdr TUI's remote resize lock as soon as the app goes to the
+    // background or screen locks (matching iOS sceneDidEnterBackground), while
+    // keeping the last rendered frame visible for seamless foreground resume.
+    if (!demo && current?.backend === "herdr" && mode === "terminal" && tid && terminal && window.Android) {
+      const closingTid = tid;
+      const p = current;
+      bgDetachedPane = p;
+      tid = "";
+      droppedTid = closingTid;
+      const identity = targetID(p);
+      recordSelfClose(identity, p.backend);
+      if (p.host?.online && !p.host.backingOff) clearOwnAttach(p.host.id, identity);
+      call("close", { tid: closingTid }).catch(() => {});
+    }
+    return;
+  }
+  if (bgDetachedPane && current === bgDetachedPane && mode === "terminal" && terminal && !tid) {
+    const p = bgDetachedPane;
+    if (p.host?.online && !p.host.probing && hosts.includes(p.host) && liveTerminalRow(p, targetID(p))) {
+      bgDetachedPane = null;
+      terminal.pendingClear = true;
+      reach = { live: true, oldest: false };
+      attachTerminal(p, terminal, true).catch(showError);
+    } else if (p.host && hosts.includes(p.host)) {
+      // Wait for native onForeground() probe/reconnect instead of racing a dead socket.
+      resumeTarget = p;
+      resumeTakeover = true;
+    }
+  }
 });
-const terminalDrafts = new Map();
 const returnDisabled = new Set();
 const characterSegments =
   typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
@@ -3360,7 +3477,7 @@ function composeTerminal(p, insert = "", paste = false) {
   const key = targetID(p),
     session = tid,
     instance = terminal;
-  const cache = p.agent ? drafts : terminalDrafts;
+  const cache = drafts;
   if (dispatchingDraft.has(key)) return toast("消息正在发送，请稍候");
   // Clipboard review is a separate operation. Do not replace a pending message.
   const prior = cache.get(key) || "";
@@ -3370,7 +3487,7 @@ function composeTerminal(p, insert = "", paste = false) {
   }
   function close() {
     dismiss();
-    if (p.agent) syncInline(p);
+    syncInline(p);
   }
   const submit = async () => {
     if (!editor.isConnected || composing || dispatchingDraft.has(key) || !editor.value.trim()) return;
@@ -3396,6 +3513,7 @@ function composeTerminal(p, insert = "", paste = false) {
           const data = text.replace(/\n/g, "\r");
           const framed = instance.modes.bracketedPasteMode ? "\x1b[200~" + data + "\x1b[201~" : data;
           await deliverDraft(p, text, () => call("input", { tid: session, text: framed + (enter ? "\r" : "") }), true);
+          if (!p.agent && enter) scheduleShellPromoCheck(p);
         }
       }
       if (!paste && cache.get(key) === text) {
@@ -3409,7 +3527,7 @@ function composeTerminal(p, insert = "", paste = false) {
         editor.readOnly = false;
         update();
       }
-      if (p.agent) syncInline(p);
+      syncInline(p);
     }
   };
   mount(
@@ -3456,7 +3574,7 @@ function composeTerminal(p, insert = "", paste = false) {
       else cache.delete(key);
       if (value && !enter.checked) returnDisabled.add(key);
       else returnDisabled.delete(key);
-      if (p.agent && $("#draft")) {
+      if ($("#draft")) {
         $("#draft").value = value;
         $("#draft").oninput();
       }
@@ -3538,6 +3656,7 @@ function input(s) {
   if (tid) {
     noteTyped(s);
     call("input", { tid, text: s }).catch(showError);
+    if (current && !current.agent && /[\r\n]/.test(s)) scheduleShellPromoCheck(current);
   }
   else toast(resumeTarget ? "正在重新连接…" : "终端未连接，请重新加载");
 }
@@ -3828,6 +3947,22 @@ function ended(id, reason, sessionLost) {
     return terminal.writeln("\r\n[连接多次中断：" + reason + "。请在菜单中重新加载]");
   resumeTarget = p;
   clearTimeout(dropBannerTimer);
+  // With native HostConnectionManager, SSH-level drops are owned exclusively by
+  // Kotlin; wait for hostState(connected) -> syncHostSession -> resumeTerminal
+  // instead of running a competing JS reconnect timer.
+  const nativeManagedDrop = !!window.Android?.hasNativeHostManager?.() &&
+    (sessionLost === true || hostDropped || !h.online);
+  if (nativeManagedDrop) {
+    resumeTakeover = true;
+    if (h.online && !h.syncing && !h.probing) {
+      resumeTerminal(h);
+      return;
+    }
+    dropBannerTimer = setTimeout(() => {
+      if (resumeTarget === p && !tid && terminal) terminal.writeln("\r\n[连接中断，正在重新连接…]");
+    }, 1200);
+    return;
+  }
   if (quickDrops > 1) {
     terminal.writeln("\r\n[连接中断，正在重新连接…]");
   } else {
@@ -3866,9 +4001,26 @@ function ended(id, reason, sessionLost) {
       .finally(schedule);
   }
 }
+function onHostProbeAlive(h) {
+  if (!h?.online) return;
+  if (bgDetachedPane && current === bgDetachedPane && bgDetachedPane.host === h && mode === "terminal" && terminal && !tid) {
+    const p = bgDetachedPane;
+    bgDetachedPane = null;
+    resumeTarget = null;
+    resumeTakeover = false;
+    if (hosts.includes(h) && liveTerminalRow(p, targetID(p))) {
+      terminal.pendingClear = true;
+      reach = { live: true, oldest: false };
+      attachTerminal(p, terminal, true).catch(showError);
+    }
+    return;
+  }
+  resumeTerminal(h);
+}
 function resumeTerminal(h) {
   const p = resumeTarget;
   if (!p || p !== current || p.host !== h || tid || !terminal) return;
+  if (bgDetachedPane === p) bgDetachedPane = null;
   resumeTarget = null;
   clearTimeout(dropBannerTimer);
   dropBannerTimer = 0;
@@ -3912,14 +4064,14 @@ function bindDirectInput(el, term, p) {
   return helper;
 }
 let ensureSentSeed = null;
-async function openTerminal(p, takeover) {
+async function openTerminal(p, takeover, inherited = null) {
   attachedIdentity = targetID(p);
   let el = $("#screen");
-  const poolKey = !demo && !takeover ? termPoolKey(p) : "";
-  const pooled = poolKey ? termPool.get(poolKey) : null;
+  const poolKey = !demo && !takeover && !inherited ? termPoolKey(p) : "";
+  const pooled = inherited || (poolKey ? termPool.get(poolKey) : null);
   let term, fontReady;
   if (pooled && pooled.tid && pooled.term?.element) {
-    termPool.delete(poolKey);
+    if (!inherited && poolKey) termPool.delete(poolKey);
     terminal = term = pooled.term;
     fit = pooled.fit;
     tid = pooled.tid;
@@ -4078,16 +4230,19 @@ async function openTerminal(p, takeover) {
   disposables.push(term.onCursorMove(slide));
   disposables.push(term.onResize(slide));
   if (pooled && tid) {
-    // Reattached warm pooled terminal at 0 ms: refresh canvas on next animation
-    // frame after #screen layout settles and sync size only if changed.
+    // Reattached warm pooled or promoted terminal at 0 ms: wait one frame for
+    // the new chrome layout (e.g. shell -> agent footer) to settle, refit if
+    // needed, and sync PTY size only when cols/rows changed.
     requestAnimationFrame(() => {
-      if (terminal === term && el.isConnected) term.refresh(0, term.rows - 1);
+      if (terminal !== term || !el.isConnected) return;
+      if (pooled.promoted) fit.fit();
+      term.refresh(0, term.rows - 1);
+      const size = term.cols + "x" + term.rows;
+      if (size !== term.sentSize) {
+        term.sentSize = size;
+        call("resize", { tid, cols: term.cols, rows: term.rows }).catch(showError);
+      }
     });
-    const size = term.cols + "x" + term.rows;
-    if (size !== term.sentSize) {
-      term.sentSize = size;
-      call("resize", { tid, cols: term.cols, rows: term.rows }).catch(showError);
-    }
     if (!sentSeed) sentSeedTimer = setTimeout(() => ensureSentSeed?.(), 600);
     return;
   }
@@ -4130,9 +4285,19 @@ async function openTerminal(p, takeover) {
     terminal.write(lines.join("\r\n"));
     return;
   }
-  // Cold Herdr agent: paint cached visible ANSI snapshot refitted to phone
-  // width at 0 ms (or fetch one fast RPC preview in parallel with attach) so
-  // wide desktop lines never wrap into garbled multi-line borders.
+  // Defer transcript seed until after first live PTY output arrives so it never
+  // competes with SSH PTY attach on high-latency cellular/VPN links.
+  term.onFirstLive = () => {
+    sentSeedTimer = setTimeout(() => ensureSentSeed?.(), 400);
+  };
+  sentSeedTimer = setTimeout(() => ensureSentSeed?.(), 2000);
+  // Wait for the custom monospace font and settled toolbar layout before
+  // fitting, painting any cached ANSI preview, and opening the PTY. Painting
+  // preview only AFTER fit.fit() ensures exact phone cols/rows with zero reflow.
+  await Promise.race([fontReady, new Promise((r) => setTimeout(r, 250))]);
+  await new Promise((r) => requestAnimationFrame(r));
+  if (terminal !== term || !el.isConnected) return;
+  fit.fit();
   if (p.backend === "herdr" && p.agent && p.id) {
     const cached = panePreviewCache.get(previewCacheKey(p.host.id, p.id));
     if (cached?.text) {
@@ -4141,36 +4306,8 @@ async function openTerminal(p, takeover) {
         term.pendingClear = true;
         term.write(fitted);
       }
-    } else if (p.host?.socket && window.Android) {
-      rpc(p.host, "agent.read", { target: p.id, source: "visible", format: "ansi", strip_ansi: false })
-        .then((res) => {
-          const text = res?.read?.text;
-          if (typeof text !== "string" || !text) return;
-          savePanePreview(p.host.id, p.id, text, p.previewSeq);
-          if (terminal === term && !term.hasLiveOutput) {
-            const fitted = formatPreviewForCols(text, term.cols, term.rows);
-            if (fitted) {
-              term.pendingClear = true;
-              term.write("\x1b[0m\x1b[2J\x1b[H" + fitted);
-            }
-          }
-        })
-        .catch(() => {});
     }
   }
-  // Defer transcript seed until after first live PTY output arrives so it never
-  // competes with SSH PTY attach on high-latency cellular/VPN links.
-  term.onFirstLive = () => {
-    sentSeedTimer = setTimeout(() => ensureSentSeed?.(), 400);
-  };
-  sentSeedTimer = setTimeout(() => ensureSentSeed?.(), 2000);
-  // Wait for the custom monospace font and settled toolbar layout before
-  // opening the PTY, so the initial attach does not trigger extra SIGWINCH
-  // resizes that make shells redraw wrapped prompts.
-  await Promise.race([fontReady, new Promise((r) => setTimeout(r, 250))]);
-  await new Promise((r) => requestAnimationFrame(r));
-  if (terminal !== term || !el.isConnected) return;
-  fit.fit();
   quickDrops = 0;
   resumeTakeover = false;
   droppedTid = "";

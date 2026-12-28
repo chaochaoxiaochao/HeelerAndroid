@@ -35,14 +35,17 @@ object HostSessionTest {
         testTransportLostInForegroundVsBackground()
         testStaleCallbacksIgnored()
         testAdoptConnectedReplacesInFlightAndLiveSession()
-        println("PASS HostSessionStateMachine (10/10)")
+        testNetworkLostPausesRetriesUntilAvailable()
+        testSuspectTransportTriggersDeduplicatedProbe()
+        println("PASS HostSessionStateMachine (12/12)")
 
         testManagerCancelsStuckPreauthDialImmediatelyOnForeground()
         testManagerBackgroundNetworkSwitchProbesAndReconnects()
         testManagerWakesJumpDependentHost()
         testManagerPauseAndDeleteTeardown()
         testManagerEmitsDiagnosticLogs()
-        println("PASS HostConnectionManager (5/5)")
+        testManagerReportCallFailureDeadAndTimeout()
+        println("PASS HostConnectionManager (6/6)")
     }
 
     private fun testInitialConnectAndDedup() {
@@ -104,14 +107,18 @@ object HostSessionTest {
         val e = sm.onForegroundReturned(awayMs = 500L)
         val probe = e.filterIsInstance<Effect.StartProbe>().singleOrNull()
         checkTrue(probe != null && probe.connGen == 1L, "probe started on foreground return")
+        checkTrue(sm.snapshot().probing, "snapshot reflects probing=true")
         checkTrue(!sm.networkStale, "networkStale cleared")
 
         // Duplicate probe request while probe in flight is ignored.
         checkEq(sm.onNetworkChanged(), emptyList<Effect>(), "probe deduplicated")
 
-        // Alive probe keeps session intact.
-        checkEq(sm.onProbeFinished(probe!!.generation, probe.connGen, probe.probeToken, alive = true), emptyList<Effect>(), "alive probe")
+        // Alive probe keeps session intact and clears probing=false.
+        val aliveEffects = sm.onProbeFinished(probe!!.generation, probe.connGen, probe.probeToken, alive = true)
+        val emitted = aliveEffects.filterIsInstance<Effect.EmitState>().singleOrNull()
+        checkTrue(emitted != null && !emitted.snapshot.probing, "alive probe emits probing=false")
         checkEq(sm.snapshot().phase, "connected", "still connected")
+        checkTrue(!sm.snapshot().probing, "probing cleared")
     }
 
     private fun testForegroundNetworkChangeProbesAndReconnectsOnDeadSocket() {
@@ -243,6 +250,42 @@ object HostSessionTest {
         checkEq(sm.snapshot().connGen, 2L, "re-adopted connGen 2")
         checkEq(sm.snapshot().home, "/h2", "re-adopted home")
         checkTrue(sm.state is RunState.Connected, "state connected")
+    }
+
+    private fun testNetworkLostPausesRetriesUntilAvailable() {
+        val sm = HostSessionStateMachine()
+        sm.connect()
+        val fail1 = sm.onConnectFailed(1L, "Read timed out", jitter = 0.5)
+        val sched = fail1.filterIsInstance<Effect.ScheduleBackoff>().single()
+
+        // Network lost cancels timer and parks offline without scheduling new retries.
+        val lostEffects = sm.onNetworkLost(inBackgroundNow = false)
+        checkTrue(lostEffects.any { it is Effect.CancelBackoff && it.timerToken == sched.timerToken }, "cancel backoff on net lost")
+        checkTrue(lostEffects.none { it is Effect.ScheduleBackoff || it is Effect.StartDial }, "no retry while offline")
+        checkTrue(sm.snapshot().offline, "snapshot offline=true")
+
+        // Network recovery immediately dials with attempt=0 and clears offline.
+        val backEffects = sm.onNetworkChanged(inBackgroundNow = false)
+        val dial = backEffects.filterIsInstance<Effect.StartDial>().single()
+        checkEq(dial.attempt, 0, "attempt reset on network recovery")
+        checkTrue(!sm.snapshot().offline, "offline cleared on recovery")
+    }
+
+    private fun testSuspectTransportTriggersDeduplicatedProbe() {
+        val sm = HostSessionStateMachine()
+        sm.connect()
+        sm.onConnectSucceeded(1L, "/h", "/s")
+
+        val e1 = sm.onSuspectTransport(1L)
+        val probe = e1.filterIsInstance<Effect.StartProbe>().single()
+        checkTrue(sm.snapshot().probing, "suspect transport enters probing")
+        // Second concurrent timeout while probe is in flight is deduplicated.
+        checkEq(sm.onSuspectTransport(1L), emptyList<Effect>(), "suspect probe deduplicated")
+
+        // Dead probe disconnects and immediately redials.
+        val e2 = sm.onProbeFinished(probe.generation, probe.connGen, probe.probeToken, alive = false)
+        checkTrue(e2.any { it is Effect.DisconnectSession && it.connGen == 1L }, "dead suspect probe disconnects")
+        checkTrue(e2.any { it is Effect.StartDial && it.generation == 2L }, "dead suspect probe redials")
     }
 
     private class FakeSession(val id: Int) {
@@ -477,6 +520,62 @@ object HostSessionTest {
             checkTrue(joined.contains("backoff scheduled"), "logs backoff scheduled")
             checkTrue(joined.contains("backoff fired"), "logs backoff fired")
             checkTrue(joined.contains("dial ok gen=2 (25ms) -> connGen=1"), "logs dial ok")
+        } finally {
+            mgr.shutdown()
+        }
+    }
+
+    private fun testManagerReportCallFailureDeadAndTimeout() {
+        val dialCount = AtomicInteger(0)
+        val probeCount = AtomicInteger(0)
+        val reconnected = CountDownLatch(1)
+        val runtime = object : HostSessionRuntime<FakeSession> {
+            override fun dial(hostId: String, registerCancel: CancelSink): DialOutcome<FakeSession> {
+                val n = dialCount.incrementAndGet()
+                return DialOutcome(FakeSession(n), "/h$n", "/s$n")
+            }
+            override fun probe(session: FakeSession): Boolean {
+                probeCount.incrementAndGet()
+                return session.alive.get()
+            }
+            override fun isAlive(session: FakeSession) = session.alive.get()
+            override fun disconnect(session: FakeSession) {
+                session.alive.set(false)
+                session.disconnected.set(true)
+            }
+            override fun jumpHostId(hostId: String) = ""
+            override fun onStateChanged(hostId: String, snapshot: Snapshot) {
+                if (snapshot.phase == "connected" && snapshot.connGen == 2L) reconnected.countDown()
+            }
+        }
+        val mgr = HostConnectionManager(runtime = runtime, randomUnit = { 0.5 })
+        try {
+            val s1 = mgr.connect("h1").get(2, TimeUnit.SECONDS)
+            checkEq(s1.connGen, 1L, "initial connected")
+            val firstSession = mgr.activeSession("h1")!!
+
+            // Remote command non-zero exit must NOT trigger a probe or reconnect.
+            mgr.reportCallFailure("h1", firstSession, IOException("SSH exit 1"))
+            mgr.reportCallFailure("h1", firstSession, IOException("[not_found] pane missing"))
+            Thread.sleep(40)
+            checkEq(probeCount.get(), 0, "application error does not probe")
+            checkEq(dialCount.get(), 1, "application error does not redial")
+
+            // Half-open timeout triggers a single probe; if alive, stays connected.
+            mgr.reportCallFailure("h1", firstSession, IOException("SSH timeout"))
+            val probeDeadline = System.currentTimeMillis() + 1_500L
+            while ((probeCount.get() < 1 || mgr.snapshot("h1").probing) && System.currentTimeMillis() < probeDeadline) {
+                Thread.sleep(10)
+            }
+            checkEq(probeCount.get(), 1, "timeout triggered probe")
+            checkEq(mgr.snapshot("h1").phase, "connected", "alive probe preserves session")
+            checkEq(dialCount.get(), 1, "alive probe does not redial")
+
+            // Dead transport on call failure immediately triggers reconnect to connGen 2.
+            firstSession.alive.set(false)
+            mgr.reportCallFailure("h1", firstSession, IOException("Broken pipe"))
+            checkTrue(reconnected.await(2, TimeUnit.SECONDS), "dead transport call failure redials immediately")
+            checkEq(mgr.activeSession("h1")?.id, 2, "reconnected to session 2")
         } finally {
             mgr.shutdown()
         }

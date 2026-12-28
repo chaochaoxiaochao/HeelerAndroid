@@ -66,8 +66,8 @@ final class PushChecks {
       report="herdr pane report-agent "+id+" --source fixture --agent codex --state ";
     }
     PendingIntent alert(NotificationManager manager, String state, int after) {
-      String label = state.equals("blocked") ? "等待回应" : "已完成";
-      return notification(manager,"push:"+ID+":"+id+":"+state,after,label,label);
+      String body = state.equals("blocked") ? "等待回应" : "已完成";
+      return notification(manager,"push:"+ID+":"+id+":"+state,after,"codex",body);
     }
     void open(DeviceChecks t, PendingIntent tap, String draft) throws Exception {
       // This instrumentation process sends the real notification intent. Android

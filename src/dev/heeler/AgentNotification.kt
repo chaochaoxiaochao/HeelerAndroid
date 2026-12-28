@@ -40,6 +40,7 @@ internal object AgentNotification {
         if (profile == null) return intent
         val target = JSONObject()
         for (field in fields) target.put(field, row.optString(field))
+        if (row.optBoolean("pathSession")) target.put("pathSession", true)
         val bytes = target.put("profile", profile).put("subscription", subscription).toString().toByteArray()
         if (bytes.size > 8192) return intent
         // Extras alone do not distinguish PendingIntents. A distinct action

@@ -628,8 +628,8 @@ function pushRows(snapshot) {
         if (!ok) toast("通知记录已更新，请重新查看");
         if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
       }), {symbol: "circle-help"});
-  }).join(""), "后台推送",
-    "按主机订阅 Herdr TUI。退到后台后，通过 SSH 接收等待回应、完成和错误通知。保持连接会增加耗电，断网时可延迟送达。");
+  }).join(""), "后台推送（锁屏与超级岛）",
+    "按主机订阅 Herdr TUI，退到后台或锁屏后通过 SSH 接收推送并驱动超级岛。息屏时仅按事件驱动，零空轮询更省电。");
 }
 async function changePush(h, operation) {
   if (pushBusy.has(h.id) || !hosts.includes(h) || demo || h.removing) return;
@@ -661,7 +661,7 @@ function managePush(h) {
   if (pushBusy.has(h.id) || demo || !hosts.includes(h)) return;
   const state = pushState(h);
   const enable = () => question("开启后台推送？",
-    "将在“" + (h.name || h.addr) + "”安装独立的 Herdr 事件插件。主机需有 Node.js 20 或更高版本。插件保留最近 128 条状态事件，不记录命令和对话。手机会显示常驻 SSH 通知。强行停止应用或系统限制后台运行时，提醒可能延迟。",
+    "将在“" + (h.name || h.addr) + "”安装独立的 Herdr 事件插件（需 Node.js 20+）。插件仅保留最近 128 条状态事件，不记录命令和对话。锁屏与超级岛会实时显示活跃 Agent，息屏无空轮询以节省电量。",
     "开启并订阅", () => changePush(h, "pushSubscribe"));
   if (state === "off") return enable();
   const pause = state !== "paused" ? cell("unplug","暂停接收", () => changePush(h,"pushPause")) : "";
@@ -699,13 +699,32 @@ function notificationSettings() {
       if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
     }, { on });
   };
+  const notifyDoneOn = localStorage.notifyDone !== "0" && (window.Android?.notifyDone?.() ?? true);
+  const triggerGroup = settingGroup(
+    settingRow("等待回应或出错", null, { value: "始终" }) +
+      settingRow("已完成", () => {
+        const next = !notifyDoneOn;
+        localStorage.notifyDone = next ? "1" : "0";
+        window.Android?.setNotifyDone?.(next);
+        if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
+      }, { on: notifyDoneOn }),
+    "提醒时机",
+    "关闭「已完成」后，仅在 Agent 等待回应或出错时弹出提醒，超级岛仍实时显示状态。",
+  );
   const hasChannelTools = typeof window.Android?.alertChannelHeadsUp === "function";
+  const superIslandOn = localStorage.superIsland !== "0" && (window.Android?.superIsland?.() ?? true);
   const channelGroup = hasChannelTools
     ? settingGroup(
-        settingRow("弹窗横幅设置", () => call("alertChannelSettings"), {
-          value: window.Android.alertChannelHeadsUp() ? "已高优" : "需开启",
-          indicator: "outside",
-        }) +
+        settingRow("超级岛胶囊", () => {
+          const next = !superIslandOn;
+          localStorage.superIsland = next ? "1" : "0";
+          window.Android?.setSuperIsland?.(next);
+          if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
+        }, { on: superIslandOn }) +
+          settingRow("弹窗横幅设置", () => call("alertChannelSettings"), {
+            value: window.Android.alertChannelHeadsUp() ? "已高优" : "需开启",
+            indicator: "outside",
+          }) +
           settingRow("锁屏与超级岛设置", () => call("liveChannelSettings"), { indicator: "outside" }) +
           settingRow("3 秒后发送测试弹窗", async () => {
             if (requestingNotifications) return;
@@ -721,12 +740,12 @@ function notificationSettings() {
             toast("3 秒后发送测试弹窗，现在可切回桌面或锁屏");
             call("testNotify", {
               delayMs: 3000,
-              title: "project_code · 已完成",
-              text: "pi 已完成任务，点击进入（测试弹窗）",
+              title: "project_code · pi",
+              text: "已完成（测试弹窗）",
             }).catch(showError);
           }),
-        "弹窗与锁屏",
-        "小米 HyperOS 需在「弹窗横幅设置」中开启悬浮通知与锁屏通知，并在系统省电策略中设为无限制。开启下方「后台推送」后，锁屏卡片（及 HyperOS 超级岛）会逐行实时显示运行中、待确认和已完成的 Agent。",
+        "弹窗与超级岛",
+        "关闭「超级岛胶囊」后，顶部不再挂黑胶囊，仅保留锁屏卡片与弹窗提醒。小米 HyperOS 需在系统设置中开启悬浮通知、锁屏通知并将省电策略设为无限制。",
       )
     : "";
   settingsPage(
@@ -736,11 +755,12 @@ function notificationSettings() {
         (window.Android && (!allowed("notify") || !allowed("agentStatus"))
           ? settingRow("系统通知设置", () => call("notificationSettings"), { indicator: "outside" })
           : ""),
-      "Agent 状态",
-      "运行时状态通知在前台检测并发送弹窗提醒。状态摘要在无后台推送时显示当前活跃 Agent。接收提醒需要系统通知权限。",
+      "Agent 通知",
+      "运行时状态通知在状态变化时弹窗提醒（正在查看的 Agent 不重复弹）。未开后台推送时可按需开启状态摘要。",
     ) +
-      channelGroup +
-      subscriptions,
+      triggerGroup +
+      subscriptions +
+      channelGroup,
   );
   if (subscriptions) {
     const page = main.querySelector(".sTop");

@@ -247,9 +247,13 @@ const path = require("node:path");
     });
     assert.deepEqual(closed, [0, 1]);
     console.log("PASS closing responds at once and a refusal restores the row");
-    // Warm terminal pool retains live Herdr panes across leave/reopen at 0ms,
-    // keeps receiving background stream frames, and bidirectional WebMessagePort
-    // sends scrollInput directly without Android.call("input").
+    // 1) Herdr TUI must NEVER park in termPool on leave (iOS ADR 0017): leaving
+    //    or backgrounding immediately closes the SSH attach so desktop panes
+    //    release Herdr's resize lock, while preserving cached preview & seamless
+    //    foreground resume.
+    // 2) Herdr Core still retains warm pooled terminals across leave/reopen at
+    //    0ms and receives background stream frames.
+    // 3) Bidirectional WebMessagePort sends scrollInput directly without call("input").
     const warmCheck = await page.evaluate(async()=>{
       const p = hosts[0].items[0];
       p.agent = true;
@@ -258,7 +262,7 @@ const path = require("node:path");
       openPane(p, "terminal");
       await new Promise(r=>setTimeout(r, 80));
       const previewSeen = terminal.buffer.active.getLine(0)?.translateToString(true).includes("CACHED_PREVIEW_LINE");
-      const firstTid = tid, firstTerm = terminal;
+      const firstTid = tid;
       // Control-only setup packet must NOT wipe the cached preview to blank.
       stream(firstTid, btoa("\x1b[?25l\x1b[?1000h"), true);
       await new Promise(r=>setTimeout(r, 20));
@@ -268,16 +272,54 @@ const path = require("node:path");
       const clearedOnLive = previewKeptAcrossControl &&
         !terminal.buffer.active.getLine(0)?.translateToString(true).includes("CACHED_PREVIEW_LINE") &&
         terminal.buffer.active.getLine(0)?.translateToString(true).includes("LIVE_OUTPUT_OK");
-      // Leave parks the terminal in termPool without closing it.
+      // Backgrounding while on a Herdr terminal immediately closes attach and
+      // seamlessly reattaches on foreground return.
+      log.length = 0;
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      const closeOnBg = log.filter(x=>x[0]==="close" && x[1].tid===firstTid).length;
+      const tidWhileBg = tid;
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise(r=>setTimeout(r, 60));
+      const reopenOnFg = log.filter(x=>x[0]==="open").length;
+      const secondTid = tid;
+      // Leaving a Herdr pane immediately closes attach (never parks in termPool)
+      // and keeps the true ANSI preview cache instead of overwriting it with
+      // stripped monochrome text.
+      log.length = 0;
+      leave();
+      const herdrPooledSize = termPool.size;
+      const herdrCloseAfterLeave = log.filter(x=>x[0]==="close" && x[1].tid===secondTid).length;
+      const herdrPreviewSaved = !!panePreviewCache.get(previewCacheKey(p.host.id, p.id))?.text?.includes("CACHED_PREVIEW_LINE");
+
+      // Herdr Core still parks in termPool across leave/reopen at 0ms.
+      hosts[0].core = { id: "core1", socket: "/core.sock" };
+      const corePane = {
+        ...p,
+        backend: "core",
+        key: "h:core:tc1",
+        id: "tc1",
+        terminal: "tc1",
+        core: hosts[0].core,
+        pid: 99,
+        created: 1,
+        agent: true,
+      };
+      hosts[0].items.push(corePane);
+      log.length = 0;
+      openPane(corePane, "terminal");
+      await new Promise(r=>setTimeout(r, 80));
+      const coreTid = tid, coreTerm = terminal;
       log.length = 0;
       leave();
       const pooledSize = termPool.size;
       const closeAfterLeave = log.filter(x=>x[0]==="close").length;
-      stream(firstTid, btoa("\r\nBG_LINE_LIVE"), true);
+      stream(coreTid, btoa("BG_LINE_LIVE"), true);
       await new Promise(r=>setTimeout(r, 30));
-      openPane(p, "terminal");
+      openPane(corePane, "terminal");
       await new Promise(r=>setTimeout(r, 50));
-      const sameInstance = terminal === firstTerm && tid === firstTid;
+      const sameInstance = terminal === coreTerm && tid === coreTid;
       const openAfterReenter = log.filter(x=>x[0]==="open").length;
       const bgLinePresent = [0,1,2,3].some(i=>terminal.buffer.active.getLine(i)?.translateToString(true).includes("BG_LINE_LIVE"));
       // Verify bidirectional WebMessagePort scrollInput fast-path.
@@ -298,12 +340,23 @@ const path = require("node:path");
       ptyPort = null;
       ch.port1.close();
       stopDetail(false);
+      hosts[0].items.pop();
       p.agent = false;
-      return { previewSeen, clearedOnLive, pooledSize, closeAfterLeave, sameInstance, openAfterReenter, bgLinePresent, portMsgs, bridgeInputs };
+      return {
+        previewSeen, clearedOnLive, closeOnBg, tidWhileBg, reopenOnFg,
+        herdrPooledSize, herdrCloseAfterLeave, herdrPreviewSaved,
+        pooledSize, closeAfterLeave, sameInstance, openAfterReenter, bgLinePresent, portMsgs, bridgeInputs,
+      };
     });
     assert.deepEqual(warmCheck, {
       previewSeen: true,
       clearedOnLive: true,
+      closeOnBg: 1,
+      tidWhileBg: "",
+      reopenOnFg: 1,
+      herdrPooledSize: 0,
+      herdrCloseAfterLeave: 1,
+      herdrPreviewSaved: true,
       pooledSize: 1,
       closeAfterLeave: 0,
       sameInstance: true,
@@ -313,7 +366,7 @@ const path = require("node:path");
       bridgeInputs: 0,
     });
     assert.match(warmCheck.portMsgs[1], /^i:[0-9a-f]+:\x1b\[<64;10;10M$/);
-    console.log("PASS warm termPool 0ms re-entry, background stream, cold preview, and WebMessagePort scrollInput");
+    console.log("PASS Herdr detaches immediately on leave/background, Core keeps warm termPool, and WebMessagePort scrollInput");
 
     // 1) Opening a working Herdr agent calls agent.focus so subagent tabs stay focused.
     // 2) Wide desktop previews refit horizontal dividers to phone width (no 3-line wrap).
@@ -380,6 +433,16 @@ const path = require("node:path");
       input("hi\r");
       const sentAfterPromo = log.some((x) => x[0] === "input" && x[1].text === "hi\r");
       const toastAfterPromo = $("#toast").textContent;
+      // Seamless UI promotion: shell-view upgrades in place to agent-term chrome
+      // while keeping the exact same live PTY tid & terminal instance (zero reconnect).
+      const beforePromoAgentTerm = main.classList.contains("agent-term");
+      const beforePromoTid = tid, beforePromoTerm = terminal;
+      log.length = 0;
+      const promoted = promoteShellToAgent(h.items[0]);
+      await new Promise((r) => setTimeout(r, 40));
+      const afterPromoAgentTerm = main.classList.contains("agent-term") && !!$(".agentMeta") && !!$("#termFloat");
+      const keptLivePty = promoted && tid === beforePromoTid && terminal === beforePromoTerm &&
+        log.filter((x) => x[0] === "open" || x[0] === "close").length === 0;
       // Replaced terminal_id must still fail closed.
       h.items = [{ ...shell, agent: true, kind: "pi", terminal: "t-other" }];
       log.length = 0;
@@ -402,6 +465,9 @@ const path = require("node:path");
       return {
         sentAfterPromo,
         toastAfterPromo,
+        beforePromoAgentTerm,
+        afterPromoAgentTerm,
+        keptLivePty,
         sentAfterReplace,
         staleReplace: toastAfterReplace.includes("会话已结束"),
         sentAfterExit,
@@ -411,12 +477,15 @@ const path = require("node:path");
     assert.deepEqual(shellPromo, {
       sentAfterPromo: true,
       toastAfterPromo: "",
+      beforePromoAgentTerm: false,
+      afterPromoAgentTerm: true,
+      keptLivePty: true,
       sentAfterReplace: false,
       staleReplace: true,
       sentAfterExit: false,
       staleExit: true,
     });
-    console.log("PASS shell->agent promotion keeps typing live; replaced terminal and agent exit still fail closed");
+    console.log("PASS shell->agent promotion upgrades UI chrome in-place without reconnecting; replaced terminal and agent exit still fail closed");
 
     // Fresh Herdr agent with launch_pending + screen_detection_skipped + idle
     // falls back to pane.send_text + enter; explicit pre-delivery refusals never
@@ -635,10 +704,10 @@ const path = require("node:path");
         openPane(h.items[1], "terminal");
         await new Promise(r => setTimeout(r, 80));
         const shellColdCmd = log.filter(x => x[0] === "open").at(-1)?.[1]?.cmd || "";
-        // Park the shell in termPool, then simulate SSH drop while parked (noteHostDrop),
-        // then expire recentSelfClose (simulating >6s elapsed) and reopen.
-        leave();
+        // Simulate SSH drop while the shell is open (noteHostDrop), then leave
+        // and expire recentSelfClose (simulating >6s elapsed) and reopen.
         noteHostDrop(h);
+        leave();
         recentSelfClose.clear();
         h.online = true;
         log.length = 0;
@@ -678,6 +747,92 @@ const path = require("node:path");
       shellReopenAfterDropHasTakeover: true,
     });
     console.log("PASS Herdr takeover parity, conflict Take Over card, and parked-drop recovery");
+
+    // Shell panes (including nested VM Agents like claude-cage that Herdr sees as shells)
+    // expose the same inline composer without a modal sheet, deliver over PTY, and persist mode.
+    const shellComposer = await page.evaluate(async () => {
+      const h = hosts[0];
+      const shell = {
+        host: h,
+        key: h.id + ":h:p-cage",
+        backend: "herdr",
+        agent: false,
+        id: "p-cage",
+        terminal: "t-cage",
+        workspace: "w1",
+        name: "✳ Claude Code",
+        kind: "",
+        cwd: "/tmp",
+        status: "unknown",
+      };
+      h.items = [shell];
+      delete localStorage.shellInputMode;
+      openPane(shell, "terminal");
+      await new Promise((r) => setTimeout(r, 80));
+      const hasPenBtn = !!document.querySelector('.shellBar [aria-label="显示输入框"]');
+      document.querySelector('.shellBar [aria-label="显示输入框"]').click();
+      await new Promise((r) => setTimeout(r, 30));
+      const inlineOpen = $("#inputCard").classList.contains("inline") &&
+        !!$("#draft") &&
+        overlay.childElementCount === 0 &&
+        getComputedStyle($(".strip")).display !== "none" &&
+        !!document.querySelector('#inputButtons [aria-label="直接输入"]');
+      const persistedComposer = localStorage.shellInputMode === "composer";
+
+      // Plain PTY send
+      log.length = 0;
+      const d = $("#draft");
+      d.value = "echo hi";
+      d.oninput();
+      await send(current);
+      const plainInputs = log.filter((x) => x[0] === "input").map((x) => x[1].text);
+      const clearedPlain = $("#draft").value === "";
+
+      // Bracketed paste PTY send (separates paste frame and trailing Return)
+      await new Promise((resolve) => terminal.write("\x1b[?2004h", resolve));
+      log.length = 0;
+      d.value = "第一行\n第二行";
+      d.oninput();
+      await send(current);
+      const bpInputs = log.filter((x) => x[0] === "input").map((x) => x[1].text);
+      const clearedBp = $("#draft").value === "";
+
+      // Re-entering shell remembers inline composer preference
+      stopDetail(false);
+      openPane(shell, "terminal");
+      await new Promise((r) => setTimeout(r, 80));
+      const reopenedInline = !directMode && $("#inputCard").classList.contains("inline") && !!$("#draft");
+
+      // Switching back to direct restores shellBar and preference
+      document.querySelector('#inputButtons [aria-label="直接输入"]').click();
+      await new Promise((r) => setTimeout(r, 30));
+      const backToDirect = directMode && !$("#inputCard").classList.contains("inline") && !!$(".shellBar") &&
+        localStorage.shellInputMode === "direct";
+      stopDetail(false);
+      return {
+        hasPenBtn,
+        inlineOpen,
+        persistedComposer,
+        plainInputs,
+        clearedPlain,
+        bpInputs,
+        clearedBp,
+        reopenedInline,
+        backToDirect,
+      };
+    });
+    assert.deepEqual(shellComposer, {
+      hasPenBtn: true,
+      inlineOpen: true,
+      persistedComposer: true,
+      plainInputs: ["echo hi\r"],
+      clearedPlain: true,
+      bpInputs: ["\x1b[200~第一行\r第二行\x1b[201~", "\r"],
+      clearedBp: true,
+      reopenedInline: true,
+      backToDirect: true,
+    });
+    console.log("PASS shell inline composer toggles without modal, sends via PTY (plain & bracketed), and persists preference");
 
     await page.evaluate(async()=>{ fail = "down"; alive = false; await inventory(hosts[0]); });
     assert.equal(await page.evaluate(()=>hosts[0].online), false);
@@ -719,6 +874,130 @@ const path = require("node:path");
       copied: true,
     });
     console.log("PASS connecting host keeps Reconnect button and opens/copies connection log sheet");
+
+    // Unified view router + native hostState: opening Host Detail from Agent (tab 0),
+    // Terminals (tab 1), GitHub (tab 2), or Usage (tab 3) corner issue badge must never
+    // throw TypeError (missing #rows) or clobber Host Detail on hostState / reconnect.
+    const hostDetailRouter = await page.evaluate(async()=>{
+      const h = hosts[0];
+      const prevNative = Android.hasNativeHostManager;
+      Android.hasNativeHostManager = () => true;
+      const results = [];
+      for (const originTab of [0, 1, 2, 3]) {
+        log.length = 0;
+        go(originTab);
+        hostState({ id: h.id, phase: "backingOff", connGen: 4, wasOnline: true, error: "Read timed out", offline: true });
+        const offlineBadge = hostIssue(h)?.condition || "";
+        // Simulate clicking corner host-issue badge (passes returnToParent so tab stays originTab).
+        hostInfo(h, () => go(originTab));
+        const offlineRouteText = $(".hostDetail024 .hostRoute .hostTag")?.textContent?.trim() || "";
+        // Native host reconnects while user is still viewing Host Detail from originTab.
+        hostState({ id: h.id, phase: "connected", connGen: 5 + originTab, wasOnline: true, home: "/h", socket: "/s", error: "", probing: false, offline: false });
+        await new Promise(r => setTimeout(r, 30));
+        const stillHostDetailAfterConnect = main.classList.contains("hostDetail024");
+        const connectedRouteText = $(".hostDetail024 .hostRoute .hostTag")?.textContent?.trim() || "";
+        // Tapping "重新连接" must invoke native connect(force=true) without crashing.
+        const redialBtn = [...document.querySelectorAll(".hostDetail024 .hostHeader button")]
+          .find(b => b.textContent.trim() === "重新连接");
+        redialBtn.click();
+        await new Promise(r => setTimeout(r, 30));
+        const forcedConnect = log.some(x => x[0] === "connect" && x[1].id === h.id && x[1].force === true);
+        const stillHostDetailAfterRedial = main.classList.contains("hostDetail024");
+        results.push({
+          originTab,
+          offlineBadge,
+          offlineRouteText,
+          stillHostDetailAfterConnect,
+          connectedRouteText,
+          forcedConnect,
+          stillHostDetailAfterRedial,
+          scanningCleared: !h.scanning,
+        });
+      }
+      if (prevNative === undefined) delete Android.hasNativeHostManager; else Android.hasNativeHostManager = prevNative;
+      return results;
+    });
+    for (const r of hostDetailRouter) {
+      assert.deepEqual(r, {
+        originTab: r.originTab,
+        offlineBadge: "offline",
+        offlineRouteText: "无网络",
+        stillHostDetailAfterConnect: true,
+        connectedRouteText: "使用中",
+        forcedConnect: true,
+        stillHostDetailAfterRedial: true,
+        scanningCleared: true,
+      });
+    }
+    console.log("PASS hostDetail024 opened from any tab (0/1/2/3) safely updates on hostState and Reconnect without crashing");
+
+    // Native foreground probe + terminal drop coordination:
+    // 1) Returning from background while host is probing waits for probing=false instead of racing.
+    // 2) Native-managed session drop waits for hostState(connected) without calling redundant connected/connect.
+    const nativeTermCoord = await page.evaluate(async()=>{
+      const h = hosts[0];
+      const prevNative = Android.hasNativeHostManager;
+      Android.hasNativeHostManager = () => true;
+      fail = ""; alive = true;
+      go(1);
+      await inventory(h, true);
+      openPane(h.items[0], "terminal");
+      await new Promise(r => setTimeout(r, 120));
+      log.length = 0;
+
+      // Simulate native-managed SSH drop: ended(..., sessionLost=true) must NOT fire redundant
+      // connected/connect RPCs, and reattaches once when hostState(connected) arrives.
+      const droppedId = tid;
+      hostState({ id: h.id, phase: "connecting", connGen: h.connGen || 8, wasOnline: true, error: "Broken pipe" });
+      ended(droppedId, "Broken pipe", true);
+      await new Promise(r => setTimeout(r, 60));
+      const redundantConnected = log.filter(x => x[0] === "connected").length;
+      const redundantConnect = log.filter(x => x[0] === "connect").length;
+      const opensBeforeReconnect = log.filter(x => x[0] === "open").length;
+
+      hostState({ id: h.id, phase: "connected", connGen: (h.connGen || 8) + 1, wasOnline: true, home: "/h", socket: "/s", error: "" });
+      await new Promise(r => setTimeout(r, 120));
+      const opensAfterReconnect = log.filter(x => x[0] === "open");
+      const takeoverAfterReconnect = opensAfterReconnect.length === 1 && /--takeover/.test(opensAfterReconnect[0][1].cmd);
+
+      // Simulate background detach followed by foreground return while native probe is still in flight.
+      log.length = 0;
+      const hiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise(r => setTimeout(r, 20));
+      hostState({ id: h.id, phase: "connected", connGen: h.connGen, wasOnline: true, home: "/h", socket: "/s", error: "", probing: true });
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise(r => setTimeout(r, 40));
+      const opensWhileProbing = log.filter(x => x[0] === "open").length;
+
+      // Probe finishes alive -> onHostProbeAlive immediately reattaches.
+      hostState({ id: h.id, phase: "connected", connGen: h.connGen, wasOnline: true, home: "/h", socket: "/s", error: "", probing: false });
+      await new Promise(r => setTimeout(r, 80));
+      const opensAfterProbeAlive = log.filter(x => x[0] === "open").length;
+
+      if (hiddenDesc) Object.defineProperty(document, "hidden", hiddenDesc);
+      else delete document.hidden;
+      if (prevNative === undefined) delete Android.hasNativeHostManager; else Android.hasNativeHostManager = prevNative;
+      return {
+        redundantConnected,
+        redundantConnect,
+        opensBeforeReconnect,
+        takeoverAfterReconnect,
+        opensWhileProbing,
+        opensAfterProbeAlive,
+      };
+    });
+    assert.deepEqual(nativeTermCoord, {
+      redundantConnected: 0,
+      redundantConnect: 0,
+      opensBeforeReconnect: 0,
+      takeoverAfterReconnect: true,
+      opensWhileProbing: 0,
+      opensAfterProbeAlive: 1,
+    });
+    console.log("PASS native HostConnectionManager coordinates foreground probe and terminal reattach without races");
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(e=>{ console.error(e); process.exit(1); });

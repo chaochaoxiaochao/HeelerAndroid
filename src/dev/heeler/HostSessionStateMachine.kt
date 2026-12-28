@@ -85,7 +85,9 @@ class HostSessionStateMachine(
         val wasOnline: Boolean,
         val home: String,
         val socket: String,
-        val error: String
+        val error: String,
+        val probing: Boolean = false,
+        val offline: Boolean = false
     )
 
     sealed class Effect {
@@ -110,6 +112,8 @@ class HostSessionStateMachine(
         private set
     var networkStale: Boolean = false
         private set
+    var networkOffline: Boolean = false
+        private set
     var activeProbeToken: Long = 0L
         private set
 
@@ -120,13 +124,20 @@ class HostSessionStateMachine(
         RunState.Idle -> Snapshot("idle", connGen, 0, wasOnline, "", "", "")
         RunState.Paused -> Snapshot("paused", connGen, 0, wasOnline, "", "", "")
         is RunState.Connecting -> Snapshot("connecting", connGen, s.attempt, s.wasOnline, "", "", s.lastError)
-        is RunState.Connected -> Snapshot("connected", s.connGen, 0, true, s.home, s.socket, "")
-        is RunState.BackingOff -> Snapshot("backingOff", connGen, s.attempt, s.wasOnline, "", "", s.lastError)
+        is RunState.Connected -> Snapshot(
+            "connected", s.connGen, 0, true, s.home, s.socket, "",
+            probing = activeProbeToken != 0L
+        )
+        is RunState.BackingOff -> Snapshot(
+            "backingOff", connGen, s.attempt, s.wasOnline, "", "", s.lastError,
+            offline = networkOffline
+        )
         is RunState.Failed -> Snapshot("failed", connGen, 0, s.wasOnline, "", "", s.error)
     }
 
     fun connect(force: Boolean = false): List<Effect> {
         val effects = mutableListOf<Effect>()
+        networkOffline = false
         when (val s = state) {
             RunState.Idle, RunState.Paused, is RunState.Failed -> {
                 networkStale = false
@@ -222,7 +233,7 @@ class HostSessionStateMachine(
             return listOf(Effect.EmitState(snapshot()))
         }
         val nextAttempt = s.attempt + 1
-        if (inBackground) {
+        if (inBackground || networkOffline) {
             state = RunState.BackingOff(dialGeneration, nextAttempt, 0L, error, 0L, s.wasOnline)
             checkInvariants()
             return listOf(Effect.EmitState(snapshot()))
@@ -241,7 +252,7 @@ class HostSessionStateMachine(
     fun onBackoffFired(timerToken: Long): List<Effect> {
         val s = state as? RunState.BackingOff ?: return emptyList()
         if (timerToken == 0L || s.timerToken != timerToken) return emptyList()
-        if (inBackground) {
+        if (inBackground || networkOffline) {
             state = s.copy(delayMs = 0L, timerToken = 0L)
             checkInvariants()
             return emptyList()
@@ -258,19 +269,26 @@ class HostSessionStateMachine(
         return emptyList()
     }
 
-    fun onForegroundReturned(awayMs: Long): List<Effect> {
+    fun onForegroundReturned(awayMs: Long, networkOnline: Boolean = !networkOffline): List<Effect> {
         inBackground = false
+        if (networkOnline) networkOffline = false
         val stale = networkStale || awayMs > STALE_AWAY_MS
         networkStale = false
         val effects = mutableListOf<Effect>()
         when (val s = state) {
             RunState.Idle, RunState.Paused, is RunState.Failed -> return emptyList()
             is RunState.BackingOff -> {
+                if (networkOffline) return emptyList()
                 if (s.timerToken != 0L) effects += Effect.CancelBackoff(s.timerToken)
                 startFreshDial(effects, attempt = 0, lastError = s.lastError)
             }
             is RunState.Connecting -> {
-                if (stale) {
+                if (networkOffline) {
+                    effects += Effect.CancelInFlight(s.generation)
+                    generation += 1L
+                    state = RunState.BackingOff(generation, 0, 0L, "网络已断开", 0L, s.wasOnline)
+                    effects += Effect.EmitState(snapshot())
+                } else if (stale) {
                     effects += Effect.CancelInFlight(s.generation)
                     startFreshDial(effects, attempt = 0, lastError = s.lastError)
                 }
@@ -283,7 +301,39 @@ class HostSessionStateMachine(
         return effects
     }
 
+    fun onNetworkLost(inBackgroundNow: Boolean = inBackground): List<Effect> {
+        networkOffline = true
+        if (inBackgroundNow) {
+            inBackground = true
+            networkStale = true
+            checkInvariants()
+            return emptyList()
+        }
+        inBackground = false
+        val effects = mutableListOf<Effect>()
+        when (val s = state) {
+            RunState.Idle, RunState.Paused, is RunState.Failed -> return emptyList()
+            is RunState.Connecting -> {
+                effects += Effect.CancelInFlight(s.generation)
+                generation += 1L
+                state = RunState.BackingOff(generation, 0, 0L, "网络已断开", 0L, s.wasOnline)
+                effects += Effect.EmitState(snapshot())
+            }
+            is RunState.BackingOff -> {
+                if (s.timerToken != 0L) effects += Effect.CancelBackoff(s.timerToken)
+                state = s.copy(attempt = 0, delayMs = 0L, timerToken = 0L, lastError = s.lastError.ifEmpty { "网络已断开" })
+                effects += Effect.EmitState(snapshot())
+            }
+            is RunState.Connected -> {
+                startProbeIfIdle(s, effects)
+            }
+        }
+        checkInvariants()
+        return effects
+    }
+
     fun onNetworkChanged(inBackgroundNow: Boolean = inBackground): List<Effect> {
+        networkOffline = false
         if (inBackgroundNow) {
             inBackground = true
             networkStale = true
@@ -311,6 +361,15 @@ class HostSessionStateMachine(
         return effects
     }
 
+    fun onSuspectTransport(sessionConnGen: Long): List<Effect> {
+        val s = state as? RunState.Connected ?: return emptyList()
+        if (s.connGen != sessionConnGen) return emptyList()
+        val effects = mutableListOf<Effect>()
+        startProbeIfIdle(s, effects)
+        checkInvariants()
+        return effects
+    }
+
     fun onProbeFinished(
         probeGeneration: Long,
         sessionConnGen: Long,
@@ -324,13 +383,14 @@ class HostSessionStateMachine(
         activeProbeToken = 0L
         if (alive) {
             checkInvariants()
-            return emptyList()
+            return listOf(Effect.EmitState(snapshot()))
         }
         val effects = mutableListOf<Effect>()
         effects += Effect.DisconnectSession(s.connGen)
-        if (inBackground) {
+        if (inBackground || networkOffline) {
             generation += 1L
-            state = RunState.BackingOff(generation, 0, 0L, "", 0L, wasOnline = true)
+            val reason = if (networkOffline) "网络已断开" else ""
+            state = RunState.BackingOff(generation, 0, 0L, reason, 0L, wasOnline = true)
             effects += Effect.EmitState(snapshot())
         } else {
             startFreshDial(effects, attempt = 0, lastError = "")
@@ -345,9 +405,10 @@ class HostSessionStateMachine(
         activeProbeToken = 0L
         val effects = mutableListOf<Effect>()
         effects += Effect.DisconnectSession(s.connGen)
-        if (inBackground) {
+        if (inBackground || networkOffline) {
             generation += 1L
-            state = RunState.BackingOff(generation, 0, 0L, reason, 0L, wasOnline = true)
+            val err = if (networkOffline && reason.isEmpty()) "网络已断开" else reason
+            state = RunState.BackingOff(generation, 0, 0L, err, 0L, wasOnline = true)
             effects += Effect.EmitState(snapshot())
         } else {
             startFreshDial(effects, attempt = 0, lastError = reason)
@@ -369,6 +430,7 @@ class HostSessionStateMachine(
         nextProbeToken += 1L
         activeProbeToken = nextProbeToken
         effects += Effect.StartProbe(s.generation, s.connGen, activeProbeToken)
+        effects += Effect.EmitState(snapshot())
     }
 
     private fun teardownCurrent(effects: MutableList<Effect>) {

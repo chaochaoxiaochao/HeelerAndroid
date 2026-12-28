@@ -23,9 +23,44 @@ object AgentStatus {
     private const val SUMMARY_CHANNEL = "activity"
     private const val TAG = "agent_summary"
 
-    data class LiveAgent(val label: String, val kind: String, val status: String)
+    data class LiveAgent @JvmOverloads constructor(
+        val label: String,
+        val kind: String,
+        val status: String,
+        val host: String = ""
+    )
 
     @Volatile private var foregroundItems: List<LiveAgent> = emptyList()
+
+    private fun prefStore(c: Context) = c.getSharedPreferences("subscriptions", Context.MODE_PRIVATE)
+
+    @JvmStatic fun isNotifyDoneEnabled(c: Context): Boolean =
+        prefStore(c).getBoolean("notify_done", true)
+
+    @JvmStatic fun setNotifyDoneEnabled(c: Context, enabled: Boolean) {
+        prefStore(c).edit().putBoolean("notify_done", enabled).apply()
+    }
+
+    @JvmStatic fun isSuperIslandEnabled(c: Context): Boolean =
+        prefStore(c).getBoolean("super_island", true)
+
+    @JvmStatic fun setSuperIslandEnabled(c: Context, enabled: Boolean) {
+        prefStore(c).edit().putBoolean("super_island", enabled).apply()
+    }
+
+    @JvmStatic fun accentColor(status: String): Int = when (status.lowercase()) {
+        "blocked", "error" -> 0xFFF38BA8.toInt()
+        "working", "running" -> 0xFFF9E2AF.toInt()
+        "done" -> 0xFFA6E3A1.toInt()
+        else -> 0xFF89B4FA.toInt()
+    }
+
+    @JvmStatic fun alertBody(status: String): String = when (status.lowercase()) {
+        "blocked" -> "等待回应 — 需要你确认"
+        "done" -> "已完成"
+        "error" -> "出错"
+        else -> status
+    }
 
     @JvmStatic fun setForegroundItems(rawJson: String?) {
         if (rawJson.isNullOrBlank()) {
@@ -40,13 +75,15 @@ object AgentStatus {
                 val label = o.optString("label").trim()
                 val status = o.optString("status").trim().lowercase()
                 if (label.isEmpty() || status !in setOf("blocked", "working", "running", "done")) continue
-                list.add(LiveAgent(label, o.optString("kind").trim(), status))
+                list.add(LiveAgent(label, o.optString("kind").trim(), status, o.optString("host").trim()))
             }
             foregroundItems = list
         } catch (_: Exception) {
             foregroundItems = emptyList()
         }
     }
+
+    @JvmStatic fun currentForegroundItems(): List<LiveAgent> = foregroundItems
 
     @JvmStatic fun ensureChannels(c: Context) {
         val manager = c.getSystemService(NotificationManager::class.java)
@@ -120,9 +157,9 @@ object AgentStatus {
 
     private fun formatLine(item: LiveAgent): String {
         val prefix = when (item.status) {
-            "blocked" -> "🟠 待确认"
-            "working", "running" -> "🟡 运行中"
-            "done" -> "🟢 已完成"
+            "blocked" -> "! 待确认"
+            "working", "running" -> "• 运行中"
+            "done" -> "✓ 已完成"
             else -> "•"
         }
         return "$prefix  ${item.label}"
@@ -152,31 +189,40 @@ object AgentStatus {
         if (running > 0) titleParts.add("$running 运行中")
         if (done > 0) titleParts.add("$done 已完成")
         val title = when {
-            !disabledNote.isNullOrEmpty() -> "Heeler · $disabledNote"
-            titleParts.isNotEmpty() -> "Heeler · " + titleParts.joinToString(" · ")
-            totalHosts > 0 -> "Heeler · 暂无活跃 Agent"
+            !disabledNote.isNullOrEmpty() -> disabledNote
+            titleParts.isNotEmpty() -> titleParts.joinToString(" · ")
+            totalHosts > 0 -> "后台推送已连接"
             else -> "Heeler"
         }
 
         val lines = active.take(8).map(::formatLine).toMutableList()
         if (active.size > 8) lines.add("…及其他 ${active.size - 8} 个")
 
+        // Keep collapsed single-line text free of duplicate status words or emoji
+        // so OEM lockscreen/shade stacking reads cleanly as "<title>  <summaryLine>".
         val summaryLine = when {
             !disabledNote.isNullOrEmpty() -> "请在系统通知设置中允许通知"
-            lines.isNotEmpty() -> if (lines.size == 1) lines[0] else "${lines[0]} 等 ${active.size} 个"
-            totalHosts > 0 -> "已连接 $connectedHosts / $totalHosts 台主机"
+            active.isNotEmpty() -> if (active.size == 1) active[0].label else "${active[0].label} 等 ${active.size} 个"
+            totalHosts > 0 -> "等待 Agent 状态更新（$connectedHosts/$totalHosts 台主机）"
             else -> "暂无活跃 Agent"
         }
 
         val chip = when {
-            blocked > 0 -> "${blocked}待确认"
-            running > 0 -> "${running}运行中"
-            done > 0 -> "${done}已完成"
+            blocked > 0 -> "${blocked}待回"
+            running > 0 -> "${running}运行"
+            done > 0 -> "${done}完成"
             else -> ""
+        }
+        val accent = when {
+            blocked > 0 -> accentColor("blocked")
+            running > 0 -> accentColor("working")
+            done > 0 -> accentColor("done")
+            else -> accentColor("idle")
         }
 
         val builder = Notification.Builder(c, channel)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_heeler)
+            .setColor(accent)
             .setContentTitle(title)
             .setContentText(summaryLine)
             .setContentIntent(contentIntent)
@@ -190,7 +236,7 @@ object AgentStatus {
         }
         if (stopAction != null) builder.addAction(stopAction)
         if (timeoutMs > 0L) builder.setTimeoutAfter(timeoutMs)
-        if (ongoing && chip.isNotEmpty()) applyPromotedOngoing(builder, chip)
+        if (ongoing && chip.isNotEmpty() && isSuperIslandEnabled(c)) applyPromotedOngoing(builder, chip)
         return builder.build()
     }
 
@@ -204,7 +250,8 @@ object AgentStatus {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return Notification.Builder(c, SUMMARY_CHANNEL)
             .setContentIntent(PendingIntent.getActivity(c, 2, launch, PendingIntent.FLAG_IMMUTABLE))
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_heeler)
+            .setColor(accentColor("idle"))
             .setContentTitle("Agent · " + hosts + " 台主机")
             .setContentText("等待回应 $blocked　运行中 $running　已完成 $done")
             .setVisibility(Notification.VISIBILITY_PRIVATE)

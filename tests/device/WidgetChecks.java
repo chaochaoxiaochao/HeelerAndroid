@@ -31,12 +31,21 @@ final class WidgetChecks {
     android.app.Notification liveCard = AgentStatus.buildLiveNotification(
         context, AgentStatus.LIVE_CHANNEL, liveList, 1, 1, true, openIntent, null, 0L, null);
     String bigText = String.valueOf(liveCard.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT));
+    String liveTitle = String.valueOf(liveCard.extras.getCharSequence(android.app.Notification.EXTRA_TITLE));
+    String liveText = String.valueOf(liveCard.extras.getCharSequence(android.app.Notification.EXTRA_TEXT));
     if (liveCard.visibility != android.app.Notification.VISIBILITY_PUBLIC
-        || !bigText.contains("project_code · anytrace")
-        || !bigText.contains("HeelerAndroid")
+        || !liveTitle.equals("1 运行中 · 1 已完成")
+        || liveText.contains("运行中")
+        || !bigText.contains("• 运行中  project_code · anytrace")
+        || !bigText.contains("✓ 已完成  HeelerAndroid")
+        || bigText.contains("🟡") || bigText.contains("🟢")
         || bigText.contains("idle-one")
         || !liveCard.extras.getBoolean("android.requestPromotedOngoing", false))
       throw new AssertionError("Live multi-line lockscreen card fields");
+    android.app.Notification idleCard = AgentStatus.buildLiveNotification(
+        context, AgentStatus.LIVE_CHANNEL, java.util.Collections.emptyList(), 1, 1, true, openIntent, null, 0L, null);
+    if (idleCard.extras.getBoolean("android.requestPromotedOngoing", false))
+      throw new AssertionError("Idle card must not claim Super Island promotion");
     runner.pass("Android public multi-line live Agent card and Live Update promotion");
     JSONObject snapshot = UsageWidget.numericSummary(new JSONObject(
       "{\"date\":\"2026-01-24\",\"cost\":25.24,\"tokens\":83800000," +

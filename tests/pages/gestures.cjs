@@ -110,6 +110,53 @@ try{
  ok(await p.evaluate(()=>window._jumpClicks === 1), "Right-edge jumpTab fires once even with 14px thumb drift");
  // Fixed chrome buttons (e.g. top bubble "对话") also commit cleanly with 14px thumb drift.
  const chatBtn = await box('button[aria-label="对话"]');
+ // Terminal long-press selection: CJK word segmentation, draggable start/end
+ // handles, Copy Screen, and native Select Text sheet.
+ await p.evaluate(() => new Promise((r) => {
+   jumping = 0;
+   window.copiedText = "";
+   window.Android = { call(n, op, raw) { if (op === "copy") window.copiedText = JSON.parse(raw).text; reply(n, true); } };
+   terminal.write("\x1b[?1000l\x1b[2J\x1b[H长按屏幕复制体验测试\r\nsecond line ok\r\n", r);
+ }));
+ const scr = await box("#screen .xterm-screen");
+ const metrics = await p.evaluate(() => {
+   const r = document.querySelector("#screen .xterm-screen").getBoundingClientRect();
+   return { cw: r.width / terminal.cols, ch: r.height / terminal.rows };
+ });
+ await input("touchStart", scr.x + metrics.cw * 4.5, scr.y + metrics.ch * 0.5);
+ await wait(520);
+ await input("touchEnd");
+ await wait(80);
+ const selUi = await p.evaluate(() => ({
+   labels: [...document.querySelectorAll(".termSelectMenu button")].map((b) => b.textContent),
+   handles: document.querySelectorAll(".termHandle").length,
+   sel: terminal.getSelection(),
+ }));
+ ok(selUi.handles === 2, "Terminal long-press renders draggable start/end handles");
+ ok(selUi.labels.includes("选择文本") && selUi.labels.includes("复制本屏"), "Menu offers Select Text and Copy Screen");
+ ok(selUi.sel.length > 0 && selUi.sel.length < "长按屏幕复制体验测试".length, "CJK long-press selects a word instead of the whole line");
+ // Drag end handle down to line 2 to extend selection.
+ const endHandle = await box(".termHandle.end");
+ await input("touchStart", endHandle.x + endHandle.width / 2, endHandle.y + endHandle.height / 2);
+ await wait(30);
+ await input("touchMove", scr.x + metrics.cw * 10, scr.y + metrics.ch * 1.5 + 18);
+ await wait(30);
+ await input("touchEnd");
+ await wait(80);
+ const extendedSel = await p.evaluate(() => terminal.getSelection());
+ ok(extendedSel.includes("second"), "Dragging end handle extends selection across lines");
+ // Open Select Text sheet and test Copy Screen.
+ await p.locator('.termSelectMenu button[aria-label="选择文本"]').tap();
+ await wait(80);
+ const sheetOk = await p.evaluate(() => {
+   const body = document.querySelector(".textSelectSheet .termTextBody");
+   return !!body && getComputedStyle(body).userSelect === "text" && body.textContent.includes("second line ok");
+ });
+ ok(sheetOk, "Select Text opens native user-select:text sheet with screen content");
+ await p.locator('.textSelectSheet button', { hasText: "复制本屏" }).tap();
+ await wait(80);
+ ok(await p.evaluate(() => window.copiedText.includes("长按屏幕复制体验测试") && window.copiedText.includes("second line ok")), "Copy Screen copies clean visible screen text");
+ await p.evaluate(() => { delete window.Android; });
  await input("touchStart", chatBtn.x + chatBtn.width/2, chatBtn.y + chatBtn.height/2);
  await wait(30);
  await input("touchMove", chatBtn.x + chatBtn.width/2 - 10, chatBtn.y + chatBtn.height/2 + 10);

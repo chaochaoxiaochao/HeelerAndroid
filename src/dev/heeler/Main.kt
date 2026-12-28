@@ -21,9 +21,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ImageDecoder
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -34,7 +31,6 @@ import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.speech.RecognizerIntent
-import android.util.Log
 import android.util.Size
 import android.view.ActionMode
 import android.view.HapticFeedbackConstants
@@ -59,8 +55,6 @@ import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.KeyStore
 import java.security.SecureRandom
-import java.time.LocalTime
-import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.Collections
 import java.util.UUID
@@ -92,23 +86,12 @@ class Main : Activity() {
     val pool: ExecutorService = Executors.newFixedThreadPool(8)
     val keys: ExecutorService = Executors.newSingleThreadExecutor()
 
-    private val connLogs = ArrayDeque<Pair<String, String>>(128)
-
-    internal fun recordConnLog(hostId: String, message: String) {
-        val ts = LocalTime.now().format(LOG_TIME_FMT)
-        val line = "$ts $message"
-        Log.i(CONN_LOG_TAG, "[$hostId] $message")
-        synchronized(connLogs) {
-            if (connLogs.size >= MAX_CONN_LOGS) connLogs.removeFirst()
-            connLogs.addLast(hostId to line)
+    private val networkListener = NetworkMonitor.Listener { event, _ ->
+        if (closed) return@Listener
+        when (event) {
+            NetworkMonitor.Event.LOST -> hostManager.onNetworkLost()
+            NetworkMonitor.Event.AVAILABLE, NetworkMonitor.Event.CHANGED -> hostManager.onNetworkChanged()
         }
-    }
-
-    internal fun readConnLog(hostId: String): String = synchronized(connLogs) {
-        connLogs.asSequence()
-            .filter { (id, _) -> id == "*" || id == hostId }
-            .map { (_, line) -> line }
-            .joinToString("\n")
     }
 
     @JvmField
@@ -166,12 +149,14 @@ class Main : Activity() {
                             .put("home", snapshot.home)
                             .put("socket", snapshot.socket)
                             .put("error", snapshot.error)
+                            .put("probing", snapshot.probing)
+                            .put("offline", snapshot.offline)
                     )
                 } catch (_: JSONException) {
                 }
             }
         },
-        log = { hostId, msg -> recordConnLog(hostId, msg) }
+        log = { hostId, msg -> ConnLog.record(hostId, msg) }
     )
 
     @JvmField val terminals: MutableMap<String, Remote.Terminal> = ConcurrentHashMap()
@@ -318,16 +303,19 @@ class Main : Activity() {
                 .show()
             return
         }
+        ConnLog.init(this)
         AgentStatus.ensureChannels(this)
         PushService.resumeEnabled(this)
         if (bundle == null && AgentNotification.isTap(intent)) pendingAgentTap = intent
+        PushService.cancelReplayNotices(this)
         view.addJavascriptInterface(Bridge(), "Android")
         view.loadUrl("${ROOT}index.html")
-        watchNetwork()
+        NetworkMonitor.addListener(this, networkListener)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        PushService.cancelReplayNotices(this)
         if (!closed && AgentNotification.isTap(intent)) {
             pendingAgentTap = intent
             deliverAgentTap()
@@ -463,9 +451,22 @@ class Main : Activity() {
 
     @Throws(IOException::class)
     fun remote(id: String): Remote {
-        val r = hostManager.activeSession(id)
-        if (r == null || !r.session.isConnected) throw IOException("SSH disconnected")
+        val r = hostManager.activeSession(id) ?: throw IOException("SSH disconnected")
+        if (!r.session.isConnected) {
+            hostManager.reportTransportLost(id, r, "SSH disconnected")
+            throw IOException("SSH disconnected")
+        }
         return r
+    }
+
+    private inline fun <T> withRemote(id: String, block: (Remote) -> T): T {
+        val r = remote(id)
+        return try {
+            block(r)
+        } catch (e: Exception) {
+            hostManager.reportCallFailure(id, r, e)
+            throw e
+        }
     }
 
     @Throws(IOException::class)
@@ -679,9 +680,11 @@ class Main : Activity() {
                 val deleting = op == "delete"
                 synchronized(hostTickets) {
                     requireCurrent(id, ticket)
-                    PushService.invalidate(this, id, deleting)
-                    if (deleting && !prefs.edit().remove("h$id").remove("k$id").commit()) {
-                        throw IOException("删除失败")
+                    if (deleting) {
+                        PushService.invalidate(this, id, true)
+                        if (!prefs.edit().remove("h$id").remove("k$id").commit()) {
+                            throw IOException("删除失败")
+                        }
                     }
                 }
                 if (deleting) {
@@ -700,17 +703,24 @@ class Main : Activity() {
             "usageWidget" -> {
                 if (hostManager.activeSession(id) == null) false else UsageWidget.publish(this, p)
             }
-            "coreRpc" -> remote(id).requestRpc(
-                p.getString("socket"),
-                p.getString("method"),
-                p.getJSONObject("params"),
-                true
-            )
-            "rpc" -> remote(id).rpc(p.getString("method"), p.getJSONObject("params"))
-            "exec" -> remote(id).exec(p.getString("cmd"))
+            "coreRpc" -> withRemote(id) { r ->
+                r.requestRpc(
+                    p.getString("socket"),
+                    p.getString("method"),
+                    p.getJSONObject("params"),
+                    true
+                )
+            }
+            "rpc" -> withRemote(id) { it.rpc(p.getString("method"), p.getJSONObject("params")) }
+            "exec" -> withRemote(id) { it.exec(p.getString("cmd")) }
             "open" -> {
                 val owner = remote(id)
-                val term = Remote.Terminal(owner, p.getString("cmd"), p.getInt("cols"), p.getInt("rows"))
+                val term = try {
+                    Remote.Terminal(owner, p.getString("cmd"), p.getInt("cols"), p.getInt("rows"))
+                } catch (e: Exception) {
+                    hostManager.reportCallFailure(id, owner, e)
+                    throw e
+                }
                 if (closed) {
                     term.ch.disconnect()
                     throw IOException("Closed")
@@ -784,15 +794,15 @@ class Main : Activity() {
                 terminalSlots.remove(t)?.release(8)
                 synchronized(pendingScrollInput) { pendingScrollInput.remove(t) }
                 if (removed != null) {
+                    val closeChannel = {
+                        try { removed.ch.sendSignal("HUP") } catch (_: Exception) {}
+                        try { removed.out.close() } catch (_: Exception) {}
+                        try { removed.ch.disconnect() } catch (_: Exception) {}
+                    }
                     try {
-                        pool.execute {
-                            try {
-                                removed.ch.disconnect()
-                            } catch (_: Exception) {
-                            }
-                        }
+                        pool.execute(closeChannel)
                     } catch (_: RejectedExecutionException) {
-                        removed.ch.disconnect()
+                        closeChannel()
                     }
                 }
                 true
@@ -863,8 +873,8 @@ class Main : Activity() {
             "testNotify" -> {
                 AgentStatus.ensureChannels(this)
                 val delayMs = p.optLong("delayMs", 3000L).coerceIn(0L, 10000L)
-                val title = p.optString("title").ifEmpty { "project_code · 已完成" }
-                val text = p.optString("text").ifEmpty { "pi 已完成任务，点击进入（测试弹窗）" }
+                val title = p.optString("title").ifEmpty { "project_code · pi" }
+                val text = p.optString("text").ifEmpty { "已完成（测试弹窗）" }
                 val ctx = applicationContext
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     val open = PendingIntent.getActivity(
@@ -875,7 +885,8 @@ class Main : Activity() {
                     ctx.getSystemService(NotificationManager::class.java).notify(
                         "test_alert".hashCode(),
                         Notification.Builder(ctx, AgentStatus.ALERT_CHANNEL)
-                            .setSmallIcon(android.R.drawable.stat_notify_chat)
+                            .setSmallIcon(R.drawable.ic_stat_heeler)
+                            .setColor(AgentStatus.accentColor("done"))
                             .setContentTitle(title)
                             .setContentText(text)
                             .setGroup("heeler_alerts")
@@ -903,19 +914,27 @@ class Main : Activity() {
                     } else {
                         AgentNotification.open(this, key, p, null)
                     }
-                    getSystemService(NotificationManager::class.java).notify(
-                        id.hashCode(),
-                        Notification.Builder(this, AgentStatus.ALERT_CHANNEL)
-                            .setSmallIcon(android.R.drawable.stat_notify_chat)
-                            .setContentTitle(p.optString("title").ifEmpty { "Heeler" })
-                            .setContentText(p.getString("text"))
-                            .setGroup("heeler_alerts")
-                            .setCategory(Notification.CATEGORY_MESSAGE)
-                            .setVisibility(Notification.VISIBILITY_PUBLIC)
-                            .setAutoCancel(true)
-                            .setContentIntent(contentIntent)
-                            .build()
-                    )
+                    val manager = getSystemService(NotificationManager::class.java)
+                    val noteId = id.hashCode()
+                    val alreadyUnread = !isTest && manager.activeNotifications.any { it.tag == null && it.id == noteId }
+                    val builder = Notification.Builder(this, AgentStatus.ALERT_CHANNEL)
+                        .setSmallIcon(R.drawable.ic_stat_heeler)
+                        .setColor(AgentStatus.accentColor(
+                            when {
+                                p.optString("text").contains("等待") || p.optString("text").contains("出错") -> "blocked"
+                                p.optString("text").contains("完成") -> "done"
+                                else -> "idle"
+                            }
+                        ))
+                        .setContentTitle(p.optString("title").ifEmpty { "Heeler" })
+                        .setContentText(p.getString("text"))
+                        .setGroup("heeler_alerts")
+                        .setCategory(Notification.CATEGORY_MESSAGE)
+                        .setVisibility(Notification.VISIBILITY_PUBLIC)
+                        .setAutoCancel(true)
+                        .setContentIntent(contentIntent)
+                    if (alreadyUnread) builder.setOnlyAlertOnce(true)
+                    manager.notify(noteId, builder.build())
                     true
                 }
             }
@@ -1043,7 +1062,7 @@ class Main : Activity() {
         fun hasNativeHostManager(): Boolean = true
 
         @JavascriptInterface
-        fun connectionLog(id: String): String = readConnLog(id)
+        fun connectionLog(id: String): String = ConnLog.read(id)
 
         @JavascriptInterface
         fun pushGap(id: String): String = PushService.gapReceipt(this@Main, id)
@@ -1061,7 +1080,40 @@ class Main : Activity() {
 
         @JavascriptInterface
         fun setLiveAgents(raw: String?) {
-            if (!closed) AgentStatus.setForegroundItems(raw)
+            if (!closed) {
+                AgentStatus.setForegroundItems(raw)
+                PushService.updateLiveFromForeground(this@Main, AgentStatus.currentForegroundItems())
+            }
+        }
+
+        @JavascriptInterface
+        fun notifyDone(): Boolean = AgentStatus.isNotifyDoneEnabled(this@Main)
+
+        @JavascriptInterface
+        fun setNotifyDone(enabled: Boolean) {
+            if (!closed) AgentStatus.setNotifyDoneEnabled(this@Main, enabled)
+        }
+
+        @JavascriptInterface
+        fun superIsland(): Boolean = AgentStatus.isSuperIslandEnabled(this@Main)
+
+        @JavascriptInterface
+        fun setSuperIsland(enabled: Boolean) {
+            if (!closed) {
+                AgentStatus.setSuperIslandEnabled(this@Main, enabled)
+                PushService.refreshOngoing()
+            }
+        }
+
+        @JavascriptInterface
+        fun clearPaneNotice(hostId: String?, paneId: String?, key: String?) {
+            if (closed) return
+            if (!hostId.isNullOrEmpty() && !paneId.isNullOrEmpty()) {
+                PushService.cancelPaneNotifications(this@Main, hostId, paneId)
+            }
+            if (!key.isNullOrEmpty()) {
+                getSystemService(NotificationManager::class.java).cancel(key.hashCode())
+            }
         }
 
         @JavascriptInterface
@@ -1147,10 +1199,6 @@ class Main : Activity() {
                 val req = JSONObject(json)
                 if (op == "connect" && !req.has("addr")) {
                     val hostId = req.getString("id")
-                    synchronized(hostTickets) {
-                        if (closed) return
-                        hostTickets[hostId] = n
-                    }
                     val force = req.optBoolean("force")
                     hostManager.connect(hostId, force).thenAccept { snap ->
                         if (closed) return@thenAccept
@@ -1159,7 +1207,10 @@ class Main : Activity() {
                                 emit(
                                     "reply",
                                     n,
-                                    summary(host(hostId)).put("home", snap.home).put("socket", snap.socket),
+                                    summary(host(hostId))
+                                        .put("home", snap.home)
+                                        .put("socket", snap.socket)
+                                        .put("connGen", snap.connGen),
                                     null
                                 )
                             } catch (e: Exception) {
@@ -1353,22 +1404,24 @@ class Main : Activity() {
                     ?: throw IOException("The attachment is no longer available")
                 input.use { stream ->
                     var last = 0L
-                    val path = remote(a.host).upload(
-                        stream,
-                        a.name,
-                        Remote.Progress { sent ->
-                            val now = System.currentTimeMillis()
-                            if (a.size > 0 && now - last >= 120) {
-                                last = now
-                                emit(
-                                    "uploadEvent",
-                                    token,
-                                    JSONObject().put("progress", minOf(1.0, sent.toDouble() / a.size))
-                                )
-                            }
-                        },
-                        BooleanSupplier { a.cancelled || closed }
-                    )
+                    val path = withRemote(a.host) { r ->
+                        r.upload(
+                            stream,
+                            a.name,
+                            Remote.Progress { sent ->
+                                val now = System.currentTimeMillis()
+                                if (a.size > 0 && now - last >= 120) {
+                                    last = now
+                                    emit(
+                                        "uploadEvent",
+                                        token,
+                                        JSONObject().put("progress", minOf(1.0, sent.toDouble() / a.size))
+                                    )
+                                }
+                            },
+                            BooleanSupplier { a.cancelled || closed }
+                        )
+                    }
                     if (!a.cancelled) emit("uploadEvent", token, JSONObject().put("path", path))
                 }
             } catch (e: Exception) {
@@ -1388,7 +1441,9 @@ class Main : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (!closed) hostManager.onForeground()
+        PushService.setAppForeground(true)
+        PushService.cancelReplayNotices(this)
+        if (!closed) hostManager.onForeground(NetworkMonitor.isOnline())
     }
 
     override fun onPause() {
@@ -1397,6 +1452,7 @@ class Main : Activity() {
     }
 
     override fun onStop() {
+        PushService.setAppForeground(false)
         if (!closed) hostManager.onBackground()
         super.onStop()
     }
@@ -1404,39 +1460,6 @@ class Main : Activity() {
     override fun onDestroy() {
         releaseSession()
         super.onDestroy()
-    }
-
-    private var networkPath: String? = null
-    private var networkWatch: ConnectivityManager.NetworkCallback? = null
-
-    // A VPN keeps its own network while Wi-Fi and cellular swap beneath it, so
-    // compare the transports too, not only the default network.
-    private fun watchNetwork() {
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, c: NetworkCapabilities) {
-                val path = "$network:w=${c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)}" +
-                    ",c=${c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)}" +
-                    ",v=${c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}"
-                val changed = networkPath != null && networkPath != path
-                networkPath = path
-                if (changed && !closed) {
-                    recordConnLog("*", "network changed -> $path")
-                    hostManager.onNetworkChanged()
-                }
-            }
-
-            override fun onLost(network: Network) {
-                if (networkPath != null) {
-                    networkPath = ""
-                    if (!closed) {
-                        recordConnLog("*", "network lost ($network)")
-                        hostManager.onNetworkChanged()
-                    }
-                }
-            }
-        }
-        networkWatch = cb
-        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb)
     }
 
     @Throws(IOException::class)
@@ -1474,10 +1497,7 @@ class Main : Activity() {
             closed = true
             hostTickets.clear()
         }
-        networkWatch?.let {
-            getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it)
-            networkWatch = null
-        }
+        NetworkMonitor.removeListener(networkListener)
         AgentStatus.update(this, null)
         scanner?.finish("")
         signIns.values.forEach { it.complete(null) }
@@ -1502,9 +1522,6 @@ class Main : Activity() {
 
     companion object {
         const val ROOT = "https://heeler.invalid/"
-        private const val CONN_LOG_TAG = "HeelerConn"
-        private const val MAX_CONN_LOGS = 120
-        private val LOG_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
         private val KEY_OPS = setOf("input", "resize", "close", "open")
 
         @JvmStatic

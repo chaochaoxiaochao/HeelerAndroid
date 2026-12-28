@@ -308,7 +308,6 @@ function resetMode() {
   drafts.clear();
   draftSelections.clear();
   uncertainDrafts.clear();
-  terminalDrafts.clear();
 }
 function startDemo() {
   demo = true;
@@ -767,13 +766,24 @@ function hostList() {
     paneButtons.set(button,{host});
   });
 }
-function refresh() {
+function activeView() {
+  if (current) return "detail";
+  if (nav.hidden) return "welcome";
+  if (main.classList.contains("hostDetail024")) return "hostDetail";
+  if (main.classList.contains("sPage")) return "settingsSubpage";
+  return "tab";
+}
+function refresh(hostStateChanged = false) {
   paintHostIssues();
-  if (current || nav.hidden || !$("#content") || listBusy()) return;
+  const view = activeView();
+  if (view === "detail" || view === "welcome" || view === "settingsSubpage") return;
+  if (!$("#content") || listBusy()) return;
+  if (view === "hostDetail") return refreshHostDetails();
   if (tab === 0) agents();
   else if (tab === 1) terminals();
-  else if (tab === 3) refreshUsage();
-  else if (tab === 4 || main.classList.contains("hostDetail024")) hostList();
+  else if (tab === 2 && hostStateChanged) render();
+  else if (tab === 3) hostStateChanged ? render() : refreshUsage();
+  else if (tab === 4) hostList();
 }
 const pendingHostStates = new Map();
 function syncHostSession(h, connGen) {
@@ -783,10 +793,12 @@ function syncHostSession(h, connGen) {
       await inventory(h, true);
       if (h.online && (h.connGen || 0) === connGen && typeof resumeTerminal === "function") resumeTerminal(h);
     } finally {
-      if (h.syncPromise === run) h.syncing = false;
+      if (h.syncPromise === run) {
+        h.syncing = false;
+        h.syncPromise = null;
+      }
     }
-    if (!current && [2, 3].includes(tab)) render();
-    else refresh();
+    refresh(true);
   })();
   h.syncPromise = run;
   return run;
@@ -800,11 +812,14 @@ function applyHostState(snap) {
     return;
   }
   const wasOnline = !!h.online;
+  const wasProbing = !!h.probing;
   const prevConnGen = h.connGen || 0;
   h.wasOnline = !!snap.wasOnline || wasOnline;
   h.paused = snap.phase === "paused";
   h.connecting = snap.phase === "connecting";
   h.backingOff = snap.phase === "backingOff";
+  h.probing = !!snap.probing;
+  h.offline = !!snap.offline;
   if (snap.phase === "connected") {
     const nextConnGen = snap.connGen || prevConnGen;
     const freshSession = !wasOnline || (snap.connGen && snap.connGen !== prevConnGen);
@@ -816,6 +831,8 @@ function applyHostState(snap) {
     if (freshSession) {
       invalidateUsage(h);
       syncHostSession(h, nextConnGen);
+    } else if (wasProbing && !h.probing && typeof onHostProbeAlive === "function") {
+      onHostProbeAlive(h);
     }
   } else {
     if (wasOnline) {
@@ -824,6 +841,7 @@ function applyHostState(snap) {
     }
     h.syncing = false;
     h.online = false;
+    h.probing = false;
     h.warning = snap.phase === "paused" || snap.phase === "idle" ? "" : snap.error || "";
     if (snap.phase === "paused" || snap.phase === "idle") {
       if (typeof invalidateHostCaches === "function") invalidateHostCaches(h.id);
@@ -831,8 +849,7 @@ function applyHostState(snap) {
       h.detected = [];
     }
   }
-  if (!current && [2, 3].includes(tab)) render();
-  else refresh();
+  refresh(true);
 }
 window.hostState = (snap) => {
   if (!demo) applyHostState(snap);
@@ -845,11 +862,11 @@ async function reconnect(h, force = false) {
       const connection = await call("connect", { id: h.id, force: !!force });
       if (!hosts.includes(h)) return;
       Object.assign(h, connection);
-      if (!h.online) {
+      if (!h.online && connection?.connGen) {
         applyHostState({
           id: h.id,
           phase: "connected",
-          connGen: (h.connGen || 0) + 1,
+          connGen: connection.connGen,
           wasOnline: true,
           home: connection.home || h.home || "",
           socket: connection.socket || h.socket || "",
@@ -857,8 +874,8 @@ async function reconnect(h, force = false) {
         });
       }
       if (h.syncPromise) await h.syncPromise;
-      else if (h.online) await syncHostSession(h, h.connGen || 0);
-      if (h.online && typeof resumeTerminal === "function") resumeTerminal(h);
+      else if (h.online && !Array.isArray(h.items)) await syncHostSession(h, h.connGen || 0);
+      else if (h.online && typeof resumeTerminal === "function") resumeTerminal(h);
     } catch (_) {
       // Native HostConnectionManager already published backingOff/failed via window.hostState.
     }
@@ -905,6 +922,7 @@ const hostConditions = {
   paused: ["已暂停", "台已暂停", "paused"],
   connecting: ["连接中…", "台连接中", "pending"],
   reconnecting: ["重连中…", "台重连中", "reconnecting"],
+  offline: ["无网络", "台无网络", "unavailable"],
   cannotConnect: ["无法连接", "台无法连接", "unavailable"],
   syncIssue: ["同步异常", "台同步异常", "warning"],
 };
@@ -913,6 +931,7 @@ function hostIssue(h) {
   if (h.demo || h.removing) return null;
   let condition;
   if (h.paused) condition = "paused";
+  else if (!h.online && h.offline) condition = "offline";
   else if (!h.online && h.wasOnline && (h.connecting || h.backingOff)) condition = "reconnecting";
   else if (!h.online && h.warning) condition = "cannotConnect";
   else if (h.connecting || h.backingOff || !h.online || (h.syncing && !h.items?.length)) condition = "connecting";
@@ -921,9 +940,10 @@ function hostIssue(h) {
   const [status, count, tone] = hostConditions[condition];
   return {
     h, condition, status, count, tone,
-    stationary: condition === "cannotConnect" || condition === "syncIssue",
+    stationary: condition === "cannotConnect" || condition === "syncIssue" || condition === "offline",
     navigates: !(condition === "paused" || condition === "connecting"),
-    message: condition === "reconnecting" ? "正在重新连接：" + h.warning : h.warning || status,
+    message: condition === "reconnecting" ? "正在重新连接：" + h.warning
+      : condition === "offline" ? "网络已断开，恢复后自动重连" : h.warning || status,
   };
 }
 const hostIssues = () => demo ? [] : hosts.filter(hostVisible).map(hostIssue).filter(Boolean);
@@ -1481,6 +1501,10 @@ setInterval(async () => {
   if (demo || document.hidden || (!current && nav.hidden)) return;
   await Promise.all(hosts.map(inventory));
   if (current) {
+    if (!current.agent && current.backend !== "ssh" && mode === "terminal" && typeof promoteShellToAgent === "function") {
+      const promoted = liveTerminalRow(current, attachedIdentity || targetID(current));
+      if (promoted?.agent) promoteShellToAgent(promoted);
+    }
     updateComposerAction(current);
     const latest = currentAgentRecord(current);
     if (latest) {
@@ -1492,12 +1516,15 @@ setInterval(async () => {
   updateAgentStatus();
   refresh();
 }, 5500);
-let statusKey = "", statusTime = 0;
+let statusKey = "", statusTime = 0, liveSyncKey = "";
 function updateAgentStatus(force = false) {
-  if (!window.Android || (!force && localStorage.agentStatus !== "1")) return;
+  if (!window.Android) return;
+  const hasLiveBridge = typeof window.Android.setLiveAgents === "function";
+  const summaryOn = localStorage.agentStatus === "1";
+  if (!force && !summaryOn && !hasLiveBridge) return;
   const state = {hosts: 0, blocked: 0, running: 0, done: 0};
   const live = [];
-  if (!demo && localStorage.agentStatus === "1") {
+  if (!demo) {
     state.hosts = hosts.filter(h => h.online).length;
     for (const pane of all()) {
       if (!pane.agent) continue;
@@ -1506,18 +1533,28 @@ function updateAgentStatus(force = false) {
       if (pane.status === "working" || pane.status === "running") state.running++;
       if (["blocked", "working", "running", "done"].includes(pane.status)) {
         live.push({
-          label: typeof agentAlertLabel === "function" ? agentAlertLabel(pane) : pane.name || pane.kind || "Agent",
+          host: pane.host?.id || "",
+          label: typeof agentAlertTitle === "function" ? agentAlertTitle(pane)
+            : typeof agentAlertLabel === "function" ? agentAlertLabel(pane)
+            : pane.name || pane.kind || "Agent",
           kind: pane.kind || "",
           status: pane.status,
         });
       }
     }
   }
-  const hasLiveBridge = typeof window.Android.setLiveAgents === "function";
-  const key = JSON.stringify(hasLiveBridge ? [state, live] : state);
+  if (hasLiveBridge) {
+    const lk = JSON.stringify(live);
+    if (force || lk !== liveSyncKey) {
+      liveSyncKey = lk;
+      window.Android.setLiveAgents(lk);
+    }
+  }
+  if (!force && !summaryOn) return;
+  const summaryState = summaryOn ? state : {hosts: 0, blocked: 0, running: 0, done: 0};
+  const key = JSON.stringify(hasLiveBridge ? [summaryState, live] : summaryState);
   if (!force && key === statusKey && Date.now() - statusTime < 45000) return;
   statusTime = Date.now();
   statusKey = key;
-  if (hasLiveBridge) window.Android.setLiveAgents(JSON.stringify(live));
-  call("agentStatus", state).catch(() => { statusKey = ""; });
+  call("agentStatus", summaryState).catch(() => { statusKey = ""; });
 }

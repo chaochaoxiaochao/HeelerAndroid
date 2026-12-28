@@ -81,13 +81,16 @@ internal class PushTransport(
 
     fun watch(
         remote: Remote, after: Long, ready: (cursor: Long, head: Long) -> Unit,
-        receive: (Event) -> Unit, gap: (Long) -> Unit
+        receive: (Event) -> Unit, gap: (Long) -> Unit, pingSeconds: Int = 20
     ) {
         require(after in 0..MAX_CURSOR)
+        require(pingSeconds in 15..120)
         val ch = remote.session.openChannel("exec") as ChannelExec
         try {
+            val pingTail = if (pingSeconds == 20) "" else " $pingSeconds"
+            val readDeadlineSec = pingSeconds * 3L + 10L
             ch.setCommand(nodeCommand(true, "--input-type=commonjs -e " +
-                quote(source) + " -- watch $args $after"))
+                quote(source) + " -- watch $args $after$pingTail"))
             val input = BufferedInputStream(ch.inputStream)
             val out = ch.outputStream
             ch.connect(12000)
@@ -95,7 +98,7 @@ internal class PushTransport(
             var started = false
             while (!Thread.currentThread().isInterrupted) {
                 // Bound even a live SSH session with a hung or partially written hook.
-                val timeout = Remote.deadlines.schedule({ ch.disconnect() }, 65, TimeUnit.SECONDS)
+                val timeout = Remote.deadlines.schedule({ ch.disconnect() }, readDeadlineSec, TimeUnit.SECONDS)
                 val msg = try { input.message() } finally { timeout.cancel(false) }
                 if (msg == null) break
                 val type = msg.getString("type")

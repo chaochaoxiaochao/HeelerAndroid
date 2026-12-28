@@ -196,6 +196,31 @@ function agentAlertLabel(p) {
   if (ws && detail) return ws + " · " + detail;
   return ws || detail || p.kind || "Agent";
 }
+function agentAlertTitle(p) {
+  const clean = (s) =>
+    String(s || "")
+      .trim()
+      .replace(/^π(?:\s*-\s*|\s+)/, "")
+      .replace(/^[\u2800-\u28ff·✢✳✶✻✽◐◓◑◒]\s*/u, "")
+      .trim();
+  const ws = clean(p.sidebar?.workspace || p.group);
+  const title = clean(p.sidebar?.terminal_title_stripped || p.sidebar?.pane || p.name);
+  const kind = String(p.kind || "").trim();
+  const primary =
+    ws && ws.toLowerCase() !== kind.toLowerCase()
+      ? ws
+      : title && title.toLowerCase() !== kind.toLowerCase()
+        ? title
+        : ws || title;
+  if (primary && kind && primary.toLowerCase() !== kind.toLowerCase()) return primary + " · " + kind;
+  return primary || kind || "Agent";
+}
+function agentAlertBody(status) {
+  if (status === "blocked") return "等待回应 — 需要你确认";
+  if (status === "done") return "已完成";
+  if (status === "error") return "出错";
+  return agentStatusTitle(status);
+}
 function notifyIfNeeded(h, p, old) {
   if (!p.agent || !old || localStorage.notify !== "1") return;
   const completedFocused =
@@ -212,14 +237,14 @@ function notifyIfNeeded(h, p, old) {
       ? p.status
       : "";
   if (!alertStatus) return;
-  const statusTitle = agentStatusTitle(alertStatus);
-  const label = agentAlertLabel(p);
+  if (alertStatus === "done" && localStorage.notifyDone === "0") return;
+  if (!document.hidden && typeof current !== "undefined" && current && current.key === p.key) return;
   const payload = {
     id: p.key,
     backend: p.backend,
     host: h.id,
-    title: label + " · " + statusTitle,
-    text: p.name + " · " + statusTitle,
+    title: agentAlertTitle(p),
+    text: agentAlertBody(alertStatus),
     pane: String(p.id),
     kind: p.kind,
     terminal: String(p.terminal ?? ""),
@@ -409,21 +434,24 @@ async function inventory(h, force = false) {
     }
   } catch (e) {
     if (h.invGen !== gen) return;
-    // A slow command is not a lost connection. Native session state decides that;
-    // until then keep the last list and try again on the next poll.
+    // Native withRemote() already reports dead or suspect transports to
+    // HostConnectionManager; never close or re-probe a live session from JS.
+    if (window.Android?.hasNativeHostManager?.()) {
+      if (h.online) h.warning = e.message;
+      return;
+    }
+    // Offline mock bridge fallback (Playwright fixtures without native runtime).
     if (h.online && (await call("connected", { id: h.id }).catch(() => false)) === true) {
       if (h.invGen !== gen) return;
       h.warning = e.message;
       return;
     }
     if (h.invGen !== gen) return;
-    if (!window.Android?.hasNativeHostManager?.()) {
-      h.online = false;
-      h.wasOnline = true;
-      if (typeof invalidateUsage === "function") invalidateUsage(h);
-      h.warning = e.message;
-      h.items = [];
-    }
+    h.online = false;
+    h.wasOnline = true;
+    if (typeof invalidateUsage === "function") invalidateUsage(h);
+    h.warning = e.message;
+    h.items = [];
   } finally {
     if (h.invGen === gen) h.busy = false;
   }

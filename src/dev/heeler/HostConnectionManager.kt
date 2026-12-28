@@ -184,6 +184,46 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
         execute(hostId, plan)
     }
 
+    /**
+     * Single entry point for SSH exec/rpc/upload/open failures: immediately marks
+     * the host lost if the underlying session already closed, or triggers a
+     * deduplicated 3s probe when a half-open socket times out / hits I/O errors.
+     */
+    fun reportCallFailure(hostId: String, session: S, error: Exception) {
+        val msg = error.message?.takeIf { it.isNotEmpty() } ?: error.javaClass.simpleName
+        val alive = runCatching { runtime.isAlive(session) }.getOrDefault(false)
+        if (!alive) {
+            reportTransportLost(hostId, session, msg)
+            return
+        }
+        if (!isSuspectTransportError(error, msg)) return
+        val (plan, connGen) = synchronized(lock) {
+            if (shutdownFlag) return
+            val entry = entries[hostId] ?: return
+            if (entry.liveSession !== session) return
+            val gen = entry.liveConnGen
+            val effects = entry.sm.onSuspectTransport(gen)
+            if (effects.isEmpty()) return
+            buildPlanLocked(hostId, entry, effects) to gen
+        }
+        emitLog(hostId, "suspectTransport(connGen=$connGen): $msg -> probe")
+        execute(hostId, plan)
+    }
+
+    private fun isSuspectTransportError(error: Exception, msg: String): Boolean {
+        // Remote shell exit codes and JSON-RPC errors prove the SSH transport answered.
+        if (msg.startsWith("SSH exit ") || msg.startsWith("[")) return false
+        val lower = msg.lowercase()
+        if (lower.contains("timeout") || lower.contains("timed out") ||
+            lower.contains("broken pipe") || lower.contains("connection reset") ||
+            lower.contains("session is down") || lower.contains("channel is not opened") ||
+            lower.contains("ssh disconnected") || lower.contains("eof")) {
+            return true
+        }
+        val cause = error.cause
+        return cause is java.net.SocketException || cause is java.net.SocketTimeoutException
+    }
+
     fun onBackground() {
         var entered = false
         synchronized(lock) {
@@ -196,7 +236,7 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
         if (entered) emitLog("*", "onBackground")
     }
 
-    fun onForeground() {
+    fun onForeground(networkOnline: Boolean = true) {
         val awayMs: Long
         val plans = synchronized(lock) {
             if (shutdownFlag) return
@@ -204,10 +244,23 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
             inBackground = false
             backgroundedAtMs = 0L
             entries.map { (id, entry) ->
-                id to buildPlanLocked(id, entry, entry.sm.onForegroundReturned(awayMs))
+                id to buildPlanLocked(id, entry, entry.sm.onForegroundReturned(awayMs, networkOnline))
             }
         }
-        emitLog("*", "onForeground(away=${awayMs}ms)")
+        emitLog("*", "onForeground(away=${awayMs}ms, netOnline=$networkOnline)")
+        plans.forEach { (id, plan) -> execute(id, plan) }
+    }
+
+    fun onNetworkLost() {
+        val bg: Boolean
+        val plans = synchronized(lock) {
+            if (shutdownFlag) return
+            bg = inBackground
+            entries.map { (id, entry) ->
+                id to buildPlanLocked(id, entry, entry.sm.onNetworkLost(inBackground))
+            }
+        }
+        emitLog("*", "onNetworkLost(inBackground=$bg)")
         plans.forEach { (id, plan) -> execute(id, plan) }
     }
 
