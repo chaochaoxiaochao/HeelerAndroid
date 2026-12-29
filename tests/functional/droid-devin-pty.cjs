@@ -196,5 +196,5 @@ async function harness(page) {
 }
 (mobile ? harness(null) : withFixturePage(harness)).catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{
   try {tmux("kill-server");} catch {}
-  fs.rmSync(home,{recursive:true,force:true});
+  fs.rmSync(home,{recursive:true,force:true,maxRetries:20,retryDelay:100});
 });
