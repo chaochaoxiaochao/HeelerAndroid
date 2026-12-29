@@ -91,6 +91,91 @@ try{
  const alt=await box(".xterm-screen");
  await p.touchscreen.tap(96,alt.y+alt.height*.84);await wait();
  ok(await p.evaluate(()=>softOpen && document.activeElement.classList.contains("xterm-helper-textarea")),"Alternate-screen bottom quarter activates direct input");
+ // Right-edge jumpTab must activate even when a thumb drifts 14px during a tap.
+ await tap("收起键盘");
+ await p.evaluate(()=>{
+   terminal.write("\x1b[?1000h\x1b[?1006h");
+   reach.live = false; reach.oldest = false; syncFloat?.();
+   window._jumpClicks = 0;
+   $("#termFloat .jumpTab button").addEventListener("click", () => { window._jumpClicks++; });
+ });
+ await wait(80);
+ const jb = await box("#termFloat .jumpTab button");
+ await input("touchStart", jb.x + jb.width/2, jb.y + jb.height/2);
+ await wait(30);
+ await input("touchMove", jb.x + jb.width/2 - 10, jb.y + jb.height/2 + 10);
+ await wait(30);
+ await input("touchEnd");
+ await wait(100);
+ ok(await p.evaluate(()=>window._jumpClicks === 1), "Right-edge jumpTab fires once even with 14px thumb drift");
+ // Fixed chrome buttons (e.g. top bubble "对话") also commit cleanly with 14px thumb drift.
+ const chatBtn = await box('button[aria-label="对话"]');
+ // Terminal long-press selection: CJK word segmentation, draggable start/end
+ // handles, Copy Screen, and native Select Text sheet.
+ await p.evaluate(() => new Promise((r) => {
+   jumping = 0;
+   window.copiedText = "";
+   window.Android = { call(n, op, raw) { if (op === "copy") window.copiedText = JSON.parse(raw).text; reply(n, true); } };
+   terminal.write("\x1b[?1000l\x1b[2J\x1b[H长按屏幕复制体验测试\r\nsecond line ok\r\n", r);
+ }));
+ const scr = await box("#screen .xterm-screen");
+ const metrics = await p.evaluate(() => {
+   const r = document.querySelector("#screen .xterm-screen").getBoundingClientRect();
+   return { cw: r.width / terminal.cols, ch: r.height / terminal.rows };
+ });
+ await input("touchStart", scr.x + metrics.cw * 4.5, scr.y + metrics.ch * 0.5);
+ await wait(520);
+ await input("touchEnd");
+ await wait(80);
+ const selUi = await p.evaluate(() => ({
+   labels: [...document.querySelectorAll(".termSelectMenu button")].map((b) => b.textContent),
+   handles: document.querySelectorAll(".termHandle").length,
+   sel: terminal.getSelection(),
+ }));
+ ok(selUi.handles === 2, "Terminal long-press renders draggable start/end handles");
+ ok(selUi.labels.includes("选择文本") && selUi.labels.includes("复制本屏"), "Menu offers Select Text and Copy Screen");
+ ok(selUi.sel.length > 0 && selUi.sel.length < "长按屏幕复制体验测试".length, "CJK long-press selects a word instead of the whole line");
+ // Drag end handle down to line 2 to extend selection.
+ const endHandle = await box(".termHandle.end");
+ await input("touchStart", endHandle.x + endHandle.width / 2, endHandle.y + endHandle.height / 2);
+ await wait(30);
+ await input("touchMove", scr.x + metrics.cw * 10, scr.y + metrics.ch * 1.5 + 18);
+ await wait(30);
+ await input("touchEnd");
+ await wait(80);
+ const extendedSel = await p.evaluate(() => terminal.getSelection());
+ ok(extendedSel.includes("second"), "Dragging end handle extends selection across lines");
+ // Open Select Text sheet and test Copy Screen.
+ await p.locator('.termSelectMenu button[aria-label="选择文本"]').tap();
+ await wait(80);
+ const sheetOk = await p.evaluate(() => {
+   const body = document.querySelector(".textSelectSheet .termTextBody");
+   return !!body && getComputedStyle(body).userSelect === "text" && body.textContent.includes("second line ok");
+ });
+ ok(sheetOk, "Select Text opens native user-select:text sheet with screen content");
+ await p.locator('.textSelectSheet button', { hasText: "复制本屏" }).tap();
+ await wait(80);
+ ok(await p.evaluate(() => window.copiedText.includes("长按屏幕复制体验测试") && window.copiedText.includes("second line ok")), "Copy Screen copies clean visible screen text");
+ await p.evaluate(() => { delete window.Android; });
+ await input("touchStart", chatBtn.x + chatBtn.width/2, chatBtn.y + chatBtn.height/2);
+ await wait(30);
+ await input("touchMove", chatBtn.x + chatBtn.width/2 - 10, chatBtn.y + chatBtn.height/2 + 10);
+ await wait(30);
+ await input("touchEnd");
+ await wait(120);
+ ok(await p.evaluate(()=>mode === "chat"), "Fixed chrome button activates even with 14px thumb drift");
+ // Fast flick without pointermove on a bindHoldTap button (>= 24px on pointerup) must not activate.
+ const flickIgnored = await p.evaluate(()=>{
+   const btn = document.createElement("button");
+   let taps = 0;
+   document.body.append(btn);
+   bindHoldTap(btn, { holdMs: 350, onHold: () => { taps += 10; }, onTap: () => { taps += 1; } });
+   btn.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 9, isPrimary: true, button: 0, pointerType: "touch", clientX: 50, clientY: 50, bubbles: true }));
+   btn.dispatchEvent(new PointerEvent("pointerup", { pointerId: 9, isPrimary: true, button: 0, pointerType: "touch", clientX: 50, clientY: 90, bubbles: true }));
+   btn.remove();
+   return taps === 0;
+ });
+ ok(flickIgnored, "bindHoldTap ignores fast flick release >= 24px without pointermove");
  await p.evaluate(()=>{
   leave();demo=false;
   hosts=[{name:"Test host",id:"isolated",addr:"example.invalid",user:"fixture",port:22,online:true,items:[]}];

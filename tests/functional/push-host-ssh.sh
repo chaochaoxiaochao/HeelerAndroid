@@ -3,7 +3,6 @@
 # records are local to this disposable HOME. No app or emulator required.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-: "${KOTLIN_LIB:?Set KOTLIN_LIB to the Kotlin or Gradle lib directory}"
 json=${JSON_JAR:-"$PWD/build/host/json-20250517.jar"}
 root=${PUSH_TEST_ROOT:-"$PWD/build"}
 [[ "$root" =~ ^/[a-zA-Z0-9_./-]+$ && ${#root} -le 53 ]] || {
@@ -23,13 +22,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$d"/{bin,classes}
-stdlib=$(find "$KOTLIN_LIB" -maxdepth 1 -name 'kotlin-stdlib*.jar' ! -name '*-jdk*' ! -name '*-sources*' ! -name '*-js*' | head -1)
-classpath="$d/classes:$stdlib:$json"
+source tests/kotlin-env.sh
+classpath="$d/classes:$KOTLIN_STDLIB:$json"
 for jar in libs/*.jar; do classpath="$classpath:$jar"; done
-javac --release 11 -cp "$classpath" -d "$d/classes" src/dev/heeler/Remote.java
-java -Xmx256m -cp "$KOTLIN_LIB/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
-  -no-stdlib -no-reflect -jvm-target 11 -classpath "$classpath" -d "$d/test" \
-  src/dev/heeler/PushTransport.kt tests/functional/push-host-ssh.kt
+compile_jvm "$d/classes" "$classpath" src/dev/heeler/Remote.kt
+compile_jvm "$d/test" "$classpath" src/dev/heeler/PushTransport.kt tests/functional/push-host-ssh.kt
 
 ln -s "$herdr" "$d/bin/herdr"
 ln -s "$(command -v node)" "$d/runtime"

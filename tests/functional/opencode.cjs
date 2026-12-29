@@ -273,7 +273,7 @@ async function exercise(tool, allow, width, changeFocus = false) {
     try { tmux("kill-server"); } catch {}
     server?.closeAllConnections();
     server?.close();
-    fs.rmSync(root,{recursive:true,force:true});
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:100});
   }
 }
 

@@ -19,7 +19,8 @@ while IFS= read -r line; do printf 'ECHO>%s\n' "$line";done
 SH
 chmod 700 "$d/receive"
 printf '%s\n' "ListenAddress 127.0.0.1" "Port $port" "PidFile $d/pid" "HostKey $d/host" "AuthorizedKeysFile $d/authorized_keys" "AllowUsers $(id -un)" "ForceCommand $d/receive" "DisableForwarding yes" "PasswordAuthentication no" "KbdInteractiveAuthentication no" "UsePAM no" > "$d/sshd"
-javac --release 11 -cp "libs/*:$JSON_JAR" -d "$d" src/dev/heeler/{Remote,Jump}.java tests/keyfeed/KeyFeed.java
+source tests/kotlin-env.sh
+compile_jvm "$d" "libs/*:$JSON_JAR" src/dev/heeler/Remote.kt src/dev/heeler/Jump.kt tests/keyfeed/KeyFeed.java
 /usr/sbin/sshd -D -e -f "$d/sshd" &
 pid=$!
 timeout 45 node tests/keyfeed/check.cjs "$d" "$port" "$fp"

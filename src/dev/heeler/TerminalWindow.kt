@@ -31,7 +31,10 @@ class TerminalWindow(private val owner: Main) {
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or ime)
             container.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             val now = insets.isVisible(ime)
-            if (imeVisible && !now && active(view)) view.evaluateJavascript("window.imeDismissed?.()", null)
+            if (now != imeVisible && active(view)) view.evaluateJavascript(
+                if (now) "window.imeShown?.()" else "window.imeDismissed?.()",
+                null,
+            )
             imeVisible = now
             WindowInsets.CONSUMED
         }

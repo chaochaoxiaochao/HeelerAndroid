@@ -30,7 +30,8 @@ gcc -x c -o "$d/bin/codex" - <<'C'
 #include <stdio.h>
 int main(void){char s[4096];puts("Waiting for input");while(fgets(s,sizeof s,stdin))printf("agent-response=%s",s);}
 C
-javac --release 11 -cp "libs/*:$JSON_JAR" -d "$d" src/dev/heeler/{Remote,Jump}.java tests/functional/Bridge.java
+source tests/kotlin-env.sh
+compile_jvm "$d" "libs/*:$JSON_JAR" src/dev/heeler/Remote.kt src/dev/heeler/Jump.kt tests/functional/Bridge.java
 port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 ssh-keygen -q -t ed25519 -N '' -f "$d/key"
 fp=$(ssh-keygen -lf "$d/key.pub" | awk '{print $2}')

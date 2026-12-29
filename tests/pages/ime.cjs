@@ -113,6 +113,24 @@ const assets = path.join(__dirname, "../../assets");
       (await p.locator('button[aria-label="显示键盘"]').count()) === 1,
       "Android IME dismissal restores keyboard toggle",
     );
+    await click("更多按键");
+    await click("先编辑再发送");
+    await p.evaluate(() => window.imeShown?.());
+    await click("关闭");
+    await click("显示键盘");
+    await p.evaluate(() => window.imeDismissed?.());
+    check(
+      await p.evaluate(() => softOpen && document.activeElement.matches(".xterm-helper-textarea")),
+      "Delayed overlay IME dismissal does not blur newly focused terminal",
+    );
+    await p.evaluate(() => {
+      window.imeShown?.();
+      window.imeDismissed?.();
+    });
+    check(
+      (await p.locator('button[aria-label="显示键盘"]').count()) === 1,
+      "Subsequent terminal IME dismissal still resets keyboard toggle",
+    );
     if (await p.locator('button[aria-label="显示键盘"]').count()) await click("显示键盘");
     await p.evaluate(() => updateSoft(false));
     await click("显示键盘");

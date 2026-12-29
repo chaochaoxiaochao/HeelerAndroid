@@ -9,7 +9,7 @@ function main() {
   const { createHash, randomUUID } = require("node:crypto");
   const { setTimeout: sleep } = require("node:timers/promises");
   const env = process.env;
-  const [operation, client, path, binary, after] = process.argv.slice(process.execArgv.includes("-e") ? 1 : 2);
+  const [operation, client, path, binary, after, pingArg] = process.argv.slice(process.execArgv.includes("-e") ? 1 : 2);
   const hook = operation === "hook";
   const socket = hook ? env.HERDR_SOCKET_PATH : path;
   const herdr = hook ? env.HERDR_BIN_PATH : binary;
@@ -314,7 +314,9 @@ function main() {
     }).on("error", fail);
     process.stdout.on("drain", flush);
     process.stdin.on("end", () => process.exit(0)).on("error", () => process.exit(0));
-    const deadline = setTimeout(() => process.exit(1), 65000);
+    const pingSec = pingArg === undefined ? 20 : /^\d+$/.test(pingArg) ? Number(pingArg) : 0;
+    if (pingSec < 15 || pingSec > 120) throw Error("心跳间隔无效");
+    const deadline = setTimeout(() => process.exit(1), (pingSec * 3 + 5) * 1000);
     let pending = "";
     process.stdin.setEncoding("utf8").on("data", chunk => {
       pending += chunk;
@@ -333,7 +335,7 @@ function main() {
       } catch (e) {
         fail(e);
       }
-    }, 20000);
+    }, pingSec * 1000);
   }
 
   async function run() {
@@ -349,6 +351,13 @@ function main() {
     scope = digest(fs.existsSync(socket) ? fs.realpathSync(socket) : socket);
     const dir = hook ? env.HERDR_PLUGIN_CONFIG_DIR : cli("plugin", "config-dir", id);
     if (!dir || !isAbsolute(dir) || !dir.endsWith("/" + id)) throw Error("Herdr 插件目录无效");
+    // Linux distros with user-private groups (umask 0002) create plugin config
+    // dirs as 0775. Tighten an owned primary-group dir before enforcing 0o022.
+    const dirStat = fs.lstatSync(dir);
+    if (dirStat.isDirectory() && dirStat.uid === process.getuid() && dirStat.gid === process.getgid() &&
+        !(dirStat.mode & 0o002) && (dirStat.mode & 0o020)) {
+      fs.chmodSync(dir, dirStat.mode & ~0o022);
+    }
     privateDir(dir, 0o022);
     config = fs.realpathSync(dir);
     root = join(config, "listener");

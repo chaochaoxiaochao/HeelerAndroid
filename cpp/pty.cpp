@@ -6,8 +6,16 @@
 #endif
 
 namespace {
-constexpr int kChunk = 8192;
+constexpr int kMaxChunk = 65536;
+constexpr int kSlice = 6144; // Multiple of 48 (NEON 48B / SSSE3 12B / Base64 3B)
+constexpr int kProbeWindow = 4096;
+constexpr int kMaxPrefix = 15;
 constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+constexpr unsigned char kQuery0[] = "\x1b[?1016$p\x1b[c";
+constexpr int kQuery0Len = static_cast<int>(sizeof(kQuery0) - 1);
+constexpr unsigned char kQuery1[] = "\x1b[?1016$p\x1b[?u\x1b[c";
+constexpr int kQuery1Len = static_cast<int>(sizeof(kQuery1) - 1);
 
 // Emit ASCII bytes. The caller can create a compact String without a UTF-8 scan.
 int encode(const unsigned char* src, int len, unsigned char* dst) {
@@ -65,18 +73,223 @@ int encode(const unsigned char* src, int len, unsigned char* dst) {
     }
     return o;
 }
+
+bool bytesEqual(const unsigned char* a, const unsigned char* b, int len) {
+    for (int i = 0; i < len; ++i) {
+        if (a[i] != b[i]) return false;
+    }
+    return true;
+}
+
+int findQuery(const unsigned char* buf, int bufLen, int maxStart, const unsigned char* q, int qLen) {
+    int limit = bufLen - qLen;
+    if (limit >= maxStart) limit = maxStart - 1;
+    for (int pos = 0; pos <= limit; ++pos) {
+        if (buf[pos] == q[0] && bytesEqual(buf + pos + 1, q + 1, qLen - 1)) return pos;
+    }
+    return -1;
+}
+
+int trailingPrefix(const unsigned char* buf, int len) {
+    int maxLen = len < kMaxPrefix ? len : kMaxPrefix;
+    for (int i = maxLen; i > 0; --i) {
+        const unsigned char* tail = buf + len - i;
+        if ((i <= kQuery0Len && bytesEqual(tail, kQuery0, i)) ||
+            (i <= kQuery1Len && bytesEqual(tail, kQuery1, i))) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+struct StreamB64 {
+    JNIEnv* env;
+    jbyteArray dst;
+    int dstPos;
+    int carryLen;
+    unsigned char carry[3];
+    unsigned char outSlice[kSlice / 3 * 4];
+
+    bool init(JNIEnv* e, int rawLen) {
+        env = e;
+        dstPos = 0;
+        carryLen = 0;
+        int outLen = rawLen == 0 ? 0 : ((rawLen + 2) / 3) * 4;
+        dst = env->NewByteArray(outLen);
+        return dst != nullptr;
+    }
+
+    bool feed(const unsigned char* data, int len) {
+        int off = 0;
+        if (carryLen > 0) {
+            while (carryLen < 3 && off < len) carry[carryLen++] = data[off++];
+            if (carryLen == 3) {
+                int w = encode(carry, 3, outSlice);
+                env->SetByteArrayRegion(dst, dstPos, w, reinterpret_cast<const jbyte*>(outSlice));
+                if (env->ExceptionCheck()) return false;
+                dstPos += w;
+                carryLen = 0;
+            }
+        }
+        while (off < len) {
+            int rem = len - off;
+            if (rem < 3) {
+                while (off < len) carry[carryLen++] = data[off++];
+                break;
+            }
+            int chunk = rem > kSlice ? kSlice : rem;
+            chunk -= chunk % 3;
+            int w = encode(data + off, chunk, outSlice);
+            env->SetByteArrayRegion(dst, dstPos, w, reinterpret_cast<const jbyte*>(outSlice));
+            if (env->ExceptionCheck()) return false;
+            dstPos += w;
+            off += chunk;
+        }
+        return true;
+    }
+
+    bool feedArray(jbyteArray src, int start, int len) {
+        jbyte inSlice[kSlice];
+        int off = 0;
+        while (off < len) {
+            int chunk = len - off;
+            if (chunk > kSlice) chunk = kSlice;
+            env->GetByteArrayRegion(src, start + off, chunk, inSlice);
+            if (env->ExceptionCheck()) return false;
+            if (!feed(reinterpret_cast<const unsigned char*>(inSlice), chunk)) return false;
+            off += chunk;
+        }
+        return true;
+    }
+
+    jbyteArray finish() {
+        if (carryLen > 0) {
+            int w = encode(carry, carryLen, outSlice);
+            env->SetByteArrayRegion(dst, dstPos, w, reinterpret_cast<const jbyte*>(outSlice));
+            if (env->ExceptionCheck()) return nullptr;
+            dstPos += w;
+            carryLen = 0;
+        }
+        return dst;
+    }
+};
+
+jbyteArray encodeRawArray(JNIEnv* env, jbyteArray buf, int len) {
+    StreamB64 enc;
+    if (!enc.init(env, len)) return nullptr;
+    if (!enc.feedArray(buf, 0, len)) return nullptr;
+    return enc.finish();
+}
 } // namespace
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_dev_heeler_NativePty_encodeChunk(JNIEnv* env, jclass, jbyteArray buf, jint len) {
-    if (!buf || len < 0 || len > kChunk || len > env->GetArrayLength(buf)) return nullptr;
-    jbyte input[kChunk];
-    unsigned char output[(kChunk + 2) / 3 * 4];
-    env->GetByteArrayRegion(buf, 0, len, input);
+    if (!buf || len < 0 || len > kMaxChunk || len > env->GetArrayLength(buf)) return nullptr;
+    return encodeRawArray(env, buf, len);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_dev_heeler_NativePty_filterHerdrChunk(
+    JNIEnv* env, jclass, jbyteArray buf, jint len, jintArray state, jbyteArray pending
+) {
+    if (!buf || !state || !pending) return nullptr;
+    if (len < 0 || len > kMaxChunk || len > env->GetArrayLength(buf)) return nullptr;
+    if (env->GetArrayLength(state) < 2 || env->GetArrayLength(pending) < 16) return nullptr;
+
+    jint st[2];
+    env->GetIntArrayRegion(state, 0, 2, st);
     if (env->ExceptionCheck()) return nullptr;
-    int count = encode(reinterpret_cast<const unsigned char*>(input), len, output);
-    jbyteArray bytes = env->NewByteArray(count);
-    if (!bytes) return nullptr;
-    env->SetByteArrayRegion(bytes, 0, count, reinterpret_cast<const jbyte*>(output));
-    return bytes;
+    int remaining = st[0];
+    int pendingLen = st[1];
+    if (pendingLen < 0 || pendingLen > kMaxPrefix) return nullptr;
+
+    // Fast path once the initial 4 KiB probe window has closed.
+    if (remaining <= 0 && pendingLen == 0) {
+        return encodeRawArray(env, buf, len);
+    }
+
+    unsigned char win[kProbeWindow + kQuery1Len];
+    if (pendingLen > 0) {
+        env->GetByteArrayRegion(pending, 0, pendingLen, reinterpret_cast<jbyte*>(win));
+        if (env->ExceptionCheck()) return nullptr;
+    }
+
+    if (remaining <= 0) {
+        st[0] = 0;
+        st[1] = 0;
+        env->SetIntArrayRegion(state, 0, 2, st);
+        if (env->ExceptionCheck()) return nullptr;
+        StreamB64 enc;
+        if (!enc.init(env, pendingLen + len)) return nullptr;
+        if (!enc.feed(win, pendingLen)) return nullptr;
+        if (!enc.feedArray(buf, 0, len)) return nullptr;
+        return enc.finish();
+    }
+
+    if (remaining > kProbeWindow) remaining = kProbeWindow;
+    int total = pendingLen + len;
+    int scanCap = remaining + kQuery1Len;
+    int scanLen = total < scanCap ? total : scanCap;
+    int bufInWin = scanLen - pendingLen;
+    if (bufInWin > 0) {
+        env->GetByteArrayRegion(buf, 0, bufInWin, reinterpret_cast<jbyte*>(win + pendingLen));
+        if (env->ExceptionCheck()) return nullptr;
+    }
+
+    int matchPos = findQuery(win, scanLen, remaining, kQuery0, kQuery0Len);
+    int matchLen = kQuery0Len;
+    if (matchPos < 0) {
+        matchPos = findQuery(win, scanLen, remaining, kQuery1, kQuery1Len);
+        matchLen = kQuery1Len;
+    }
+
+    if (matchPos >= 0) {
+        st[0] = 0;
+        st[1] = 0;
+        env->SetIntArrayRegion(state, 0, 2, st);
+        if (env->ExceptionCheck()) return nullptr;
+
+        StreamB64 enc;
+        if (!enc.init(env, total - matchLen)) return nullptr;
+        if (!enc.feed(win, matchPos)) return nullptr;
+        int afterMatch = matchPos + matchLen;
+        if (afterMatch < scanLen && !enc.feed(win + afterMatch, scanLen - afterMatch)) return nullptr;
+        if (total > scanLen && !enc.feedArray(buf, bufInWin, total - scanLen)) return nullptr;
+        return enc.finish();
+    }
+
+    if (total < scanCap) {
+        int hold = trailingPrefix(win, total);
+        int emitLen = total - hold;
+        int nextRemaining = remaining - emitLen;
+        if (nextRemaining <= 0) {
+            emitLen = total;
+            hold = 0;
+            nextRemaining = 0;
+        }
+        st[0] = nextRemaining;
+        st[1] = hold;
+        env->SetIntArrayRegion(state, 0, 2, st);
+        if (env->ExceptionCheck()) return nullptr;
+        if (hold > 0) {
+            env->SetByteArrayRegion(pending, 0, hold, reinterpret_cast<const jbyte*>(win + emitLen));
+            if (env->ExceptionCheck()) return nullptr;
+        }
+        StreamB64 enc;
+        if (!enc.init(env, emitLen)) return nullptr;
+        if (!enc.feed(win, emitLen)) return nullptr;
+        return enc.finish();
+    }
+
+    // total >= remaining + 16: even the longest possible held prefix leaves
+    // remaining <= 0, so flush the entire stream and close the probe window.
+    st[0] = 0;
+    st[1] = 0;
+    env->SetIntArrayRegion(state, 0, 2, st);
+    if (env->ExceptionCheck()) return nullptr;
+    StreamB64 enc;
+    if (!enc.init(env, total)) return nullptr;
+    if (!enc.feed(win, scanLen)) return nullptr;
+    if (total > scanLen && !enc.feedArray(buf, bufInWin, total - scanLen)) return nullptr;
+    return enc.finish();
 }

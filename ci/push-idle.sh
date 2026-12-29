@@ -158,15 +158,23 @@ except (ET.ParseError, KeyError): pass'
 }
 timeout 45 adb shell am start -W -n dev.heeler/.Main >/dev/null
 receipt=""
+notices=""
 for _ in {1..60}; do
   notices="$(device cmd notification list | awk -F'|' '$2=="dev.heeler" {print $4}')"
-  if grep -Fxq 'gap:fixturepush033' <<<"$notices" && grep -Fxq 'replay:fixturepush033' <<<"$notices"; then
+  if grep -Fxq 'gap:fixturepush033' <<<"$notices"; then
     receipt="$(retention_receipt || :)"
     if [[ -n "$receipt" ]]; then break; fi
   fi
   sleep 1
 done
+# Opening the app in the foreground suppresses the redundant "replay:" banner
+# while still posting the durable retention gap warning and collapsing all 128
+# retained events (zero individual push alerts).
 [[ -n "$receipt" && -z $(receipts) ]]
+if grep -Fxq 'replay:fixturepush033' <<<"$notices"; then
+  echo "Unexpected foreground replay summary" >&2
+  exit 1
+fi
 device am force-stop "$package"
 timeout 45 adb shell am start -W -n dev.heeler/.Main >/dev/null
 sleep 8

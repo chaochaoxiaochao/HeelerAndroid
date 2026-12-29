@@ -19,5 +19,6 @@ c.sendall((json.dumps({"id":req["id"],"result":{"snapshot":{"agents":[]}}})+"\n"
 PY
 fake=$!
 trap 'kill "$server" "$fake" 2>/dev/null || true; python3 -c "import shutil,sys;shutil.rmtree(sys.argv[1])" "$d"' EXIT
-javac --release 11 -cp "libs/*:$JSON_JAR" -d "$d" src/dev/heeler/{Remote,Jump}.java tests/Smoke.java
-timeout 40 java -ea -cp "$d:libs/*:$JSON_JAR" dev.heeler.Smoke "$d" "$port"
+source tests/kotlin-env.sh
+compile_jvm "$d" "libs/*:$JSON_JAR" src/dev/heeler/Remote.kt src/dev/heeler/Jump.kt tests/Smoke.java
+timeout 40 java -ea -cp "$d:libs/*:$JSON_JAR:$KOTLIN_STDLIB" dev.heeler.Smoke "$d" "$port"

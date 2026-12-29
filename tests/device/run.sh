@@ -85,7 +85,7 @@ run_suite() {
       done
     fi
     grep -q 'PASS Direct input checks complete' "$out/instrumentation.log"
-    for name in 01-default 02-direct-ime 03-composer-ime 04-draft 04b-confirm 05-draft-down \
+    for name in 01-default 02-direct-ime 03-composer-ime 04-draft 05-draft-down \
       01-agents 02-agent 04-keyboard 05-draft 06-text 07-dismiss 08-chat 09-return \
       10-terminals 11-usage 12-hosts 13-settings 14-appearance 15-fields \
       03-direct 16-keypad 17-snippets 18-skills 19-host-detail 21-hosts 22-single; do

@@ -45,8 +45,9 @@ UsePAM no
 StrictModes yes
 SetEnv HOME=$d PATH=$d/bin:/usr/bin:/bin TMUX_TMPDIR=$d LC_ALL=C.UTF-8
 CONF
-classpath="$d/classes:libs/*:${JSON_JAR:-build/host/json-20250517.jar}"
-javac --release 11 -cp "$classpath" -d "$d/classes" src/dev/heeler/Remote.java "$here/ResumeBridge.java"
+source tests/kotlin-env.sh
+classpath="$d/classes:libs/*:${JSON_JAR:-build/host/json-20250517.jar}:$KOTLIN_STDLIB"
+compile_jvm "$d/classes" "$classpath" src/dev/heeler/Remote.kt "$here/ResumeBridge.java"
 /usr/sbin/sshd -D -e -f "$d/sshd.conf" 2>"$d/sshd.log" &
 server=$!
 timeout 60 node "$here/exercise.cjs" "$d" "$port" "$pin" "$classpath"

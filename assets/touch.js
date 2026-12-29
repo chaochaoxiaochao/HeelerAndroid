@@ -57,9 +57,15 @@ function liveRow(p,identity) {
   return hosts.includes(p.host) && p.host.online && targetID(p) === identity &&
     p.host.items?.find(other => targetID(other) === identity);
 }
+function liveTerminalRow(p,identity) {
+  if (p?.agent) return liveRow(p,identity);
+  if (!p || !hosts.includes(p.host) || !p.host.online || targetID(p) !== identity) return null;
+  const tid = terminalIdentity(p);
+  return p.host.items?.find(other => terminalIdentity(other) === tid);
+}
 function switcherItems(p) {
   const items = all().filter(x => x.agent === p.agent && (hostVisible(x.host) || targetID(x) === targetID(p)));
-  if (p.agent && !items.some(x => targetID(x) === targetID(p))) items.unshift(p);
+  if (!items.some(x => targetID(x) === targetID(p))) items.unshift(p);
   return items.sort(pinOrder);
 }
 function switcherHTML(items,p,view) {
@@ -230,49 +236,161 @@ function reveal(g,dx) {
 // vertical drag scrolls local scrollback on the normal screen, and otherwise
 // becomes wheel reports when the program tracks the mouse, or arrow keys.
 // Remote TUIs (herdr, Pi) own their history: one wheel notch per row.
-function wheelRows(el,term,rows,x,y) {
-  const screen = el.querySelector(".xterm-screen");
-  if (!screen || !rows) return;
+function wheelRows(el,term,rows,x,y,cachedRect) {
+  if (!rows) return;
+  const r = cachedRect || el.querySelector(".xterm-screen")?.getBoundingClientRect();
+  if (!r || !r.width || !r.height) return;
   // xterm drops a report from outside the grid. Clamp a finger on the margins.
-  const r = screen.getBoundingClientRect();
   const inside = (v,start,size) => Math.max(start+2,Math.min(start+size-2,v));
   x = inside(x ?? r.left + r.width/2,r.left,r.width);
   y = inside(y ?? r.top + r.height/3,r.top,r.height);
   // The composer and key panel make xterm read-only, which also discards its
   // wheel reports. Reading history must work in every input mode.
   const locked = term.options.disableStdin;
-  term.options.disableStdin = false;
+  if (locked) term.options.disableStdin = false;
   term.scrolling = true;
   try {
+    const mouse = term._core?.coreMouseService;
+    if (mouse?.areMouseEventsActive && term.cols && term.rows) {
+      // Direct coreMouseService wheel dispatch avoids DOM WheelEvent creation,
+      // event bubbling, and repeated getBoundingClientRect() layout reflows.
+      const col = Math.max(0, Math.min(term.cols - 1, Math.floor((x - r.left) / (r.width / term.cols))));
+      const row = Math.max(0, Math.min(term.rows - 1, Math.floor((y - r.top) / (r.height / term.rows))));
+      const px = Math.round((col + 0.5) * (r.width / term.cols));
+      const py = Math.round((row + 0.5) * (r.height / term.rows));
+      const action = rows < 0 ? 0 : 1;
+      for (let i = Math.abs(rows); i > 0; i--)
+        mouse.triggerMouseEvent({ col, row, x: px, y: py, button: 4, action, ctrl: false, alt: false, shift: false });
+      return;
+    }
+    const screen = el.querySelector(".xterm-screen");
+    if (!screen) return;
     for (let i = Math.abs(rows); i > 0; i--)
       screen.dispatchEvent(new WheelEvent("wheel",{deltaY:Math.sign(rows),deltaMode:WheelEvent.DOM_DELTA_LINE,
         clientX:x,clientY:y,bubbles:true,cancelable:true}));
   } finally {
     term.scrolling = false;
-    term.options.disableStdin = locked;
+    if (locked) term.options.disableStdin = true;
   }
 }
+function findJumpBanner(term, row) {
+  const line = term.buffer.active.getLine(term.buffer.active.viewportY + row);
+  if (!line) return null;
+  let s = "";
+  const cols = [];
+  for (let c = 0; c < term.cols; c++) {
+    const cell = line.getCell(c);
+    if (!cell || cell.getWidth() === 0) continue;
+    const ch = cell.getChars() || " ";
+    for (let k = 0; k < ch.length; k++) cols.push(c);
+    s += ch;
+  }
+  const m = /↓\s*Jump to latest message(?:\s*·\s*\S+)?/.exec(s);
+  if (!m) return null;
+  const start = cols[m.index] ?? 0;
+  const end = cols[Math.min(cols.length - 1, m.index + m[0].length - 1)] ?? start;
+  return { start, end };
+}
+// Forward a tap to a mouse-tracking remote TUI without focusing xterm's
+// textarea (so output-area taps work in every input mode without raising IME).
+function tapMouse(el, term, x, y) {
+  const screen = el.querySelector(".xterm-screen"), mouse = term._core?.coreMouseService;
+  if (!screen || !mouse?.areMouseEventsActive || !term.cols || !term.rows) return false;
+  const r = screen.getBoundingClientRect();
+  if (!r.width || !r.height) return false;
+  const clamp = (v, max) => Math.max(0, Math.min(max - 1, v));
+  let col = clamp(Math.floor((x - r.left) / (r.width / term.cols)), term.cols);
+  let row = clamp(Math.floor((y - r.top) / (r.height / term.rows)), term.rows);
+  let hitJumpBanner = false;
+  for (const offset of [0, -1, 1]) {
+    const candidate = row + offset;
+    if (candidate < 0 || candidate >= term.rows) continue;
+    const banner = findJumpBanner(term, candidate);
+    if (banner && col >= banner.start - 2 && col <= banner.end + 2) {
+      row = candidate;
+      col = Math.max(banner.start, Math.min(banner.end, col));
+      hitJumpBanner = true;
+      break;
+    }
+  }
+  const px = Math.round((col + 0.5) * (r.width / term.cols));
+  const py = Math.round((row + 0.5) * (r.height / term.rows));
+  const locked = term.options.disableStdin;
+  term.options.disableStdin = false;
+  term.scrolling = true;
+  try {
+    mouse.triggerMouseEvent({ col, row, x: px, y: py, button: 0, action: 1, ctrl: false, alt: false, shift: false });
+    mouse.triggerMouseEvent({ col, row, x: px, y: py, button: 0, action: 0, ctrl: false, alt: false, shift: false });
+  } finally {
+    term.scrolling = false;
+    term.options.disableStdin = locked;
+  }
+  if (hitJumpBanner && typeof noteJumpLive === "function") noteJumpLive(term);
+  return hitJumpBanner;
+}
 function bindTerminalScroll(el,term) {
-  let drag = null, rest = 0, glide = 0;
-  const stop = () => { cancelAnimationFrame(glide); glide = 0; };
-  const line = () => (el.querySelector(".xterm-screen")?.clientHeight || 0) / term.rows;
-  function scroll(dy,x,y) {
-    const size = line();
-    if (!size) return;
+  let drag = null, rest = 0, glide = 0, dragRaf = 0, pendingDy = 0, lastRemoteEmit = 0;
+  let cachedRect = null, cachedLine = 0;
+  const stop = () => {
+    if (glide) { cancelAnimationFrame(glide); glide = 0; }
+    if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
+    pendingDy = 0;
+  };
+  term.gliding = () => !!glide;
+  const isLocalScroll = () =>
+    term.buffer.active.type === "normal" && term.modes.mouseTrackingMode === "none";
+  const remoteCadenceMs = () => {
+    const rtt = typeof current === "object" ? current?.host?.ms || 0 : 0;
+    return rtt >= 140 ? 48 : rtt >= 60 ? 36 : 28;
+  };
+  function refreshGeometry() {
+    const screen = el.querySelector(".xterm-screen");
+    if (!screen || !term.rows) { cachedRect = null; cachedLine = 0; return 0; }
+    cachedRect = screen.getBoundingClientRect();
+    cachedLine = cachedRect.height / term.rows;
+    return cachedLine;
+  }
+  function scroll(dy,x,y,maxRemoteRows = 6) {
+    const size = cachedLine || refreshGeometry();
+    if (!size) return false;
     rest += dy;
     const rows = -Math.trunc(rest/size);
     rest += rows*size;
-    if (!rows) return;
-    if (term.buffer.active.type === "normal" && term.modes.mouseTrackingMode === "none")
-      return term.scrollLines(rows);
-    wheelRows(el,term,Math.sign(rows)*Math.min(Math.abs(rows),3),x,y);
+    if (!rows) return false;
+    if (isLocalScroll()) {
+      term.scrollLines(rows);
+      return true;
+    }
+    wheelRows(el,term,Math.sign(rows)*Math.min(Math.abs(rows),maxRemoteRows),x,y,cachedRect);
     if (typeof noteRemoteScroll === "function") noteRemoteScroll(term,rows < 0);
+    return true;
+  }
+  function flushDrag(now) {
+    dragRaf = 0;
+    if (!pendingDy || !drag?.at) { pendingDy = 0; return; }
+    if (!isLocalScroll()) {
+      const cadence = remoteCadenceMs();
+      if (lastRemoteEmit && now - lastRemoteEmit < cadence) {
+        dragRaf = requestAnimationFrame(flushDrag);
+        return;
+      }
+      lastRemoteEmit = now;
+    }
+    const dy = pendingDy;
+    pendingDy = 0;
+    scroll(dy, drag.at[0], drag.at[1], 6);
   }
   el.addEventListener("touchstart",e => {
     stop();
     rest = 0;
+    lastRemoteEmit = 0;
+    if (e.target?.closest?.(".termHandle, .termSelectMenu")) return void (drag = null);
+    refreshGeometry();
     const t = e.touches[0];
-    drag = e.touches.length === 1 ? {x:t.clientX,y:t.clientY,last:t.clientY,time:performance.now(),v:0,axis:""} : null;
+    const now = performance.now();
+    drag = e.touches.length === 1
+      ? {x:t.clientX,y:t.clientY,last:t.clientY,time:now,lastDy:0,axis:"",samples:[{y:t.clientY,t:now}]}
+      : null;
   },{passive:true,capture:true});
   el.addEventListener("touchmove",e => {
     if (term.selecting) return void (drag = null);
@@ -286,32 +404,127 @@ function bindTerminalScroll(el,term) {
     if (drag.axis !== "y") return;
     if (e.cancelable) e.preventDefault();
     const now = performance.now(), dy = t.clientY-drag.last;
-    drag.v = .8*dy/Math.max(1,now-drag.time) + .2*drag.v;
     drag.last = t.clientY;
     drag.time = now;
+    drag.lastDy = dy;
     drag.at = [t.clientX,t.clientY];
-    scroll(dy,...drag.at);
+    drag.samples.push({y:t.clientY,t:now});
+    while (drag.samples.length > 2 && now - drag.samples[0].t > 45) drag.samples.shift();
+    pendingDy += dy;
+    if (!dragRaf) dragRaf = requestAnimationFrame(flushDrag);
   },{passive:false,capture:true});
   el.addEventListener("touchend",() => {
+    if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
+    if (pendingDy && drag?.at) {
+      const dy = pendingDy;
+      pendingDy = 0;
+      // Flush remaining accumulated pixels synchronously on lift (preserves
+      // full distance on fast or synthetic gestures before inertia begins).
+      const size = cachedLine || refreshGeometry();
+      const approxRows = size ? Math.ceil(Math.abs(dy) / size) : 6;
+      scroll(dy, drag.at[0], drag.at[1], Math.min(Math.max(6, approxRows), 16));
+      lastRemoteEmit = performance.now();
+    }
     const g = drag;
     drag = null;
-    if (g?.axis !== "y" || Math.abs(g.v) < .3 || matchMedia("(prefers-reduced-motion:reduce)").matches) return;
-    let v = g.v, time = performance.now();
-    const frame = now => {
-      scroll(v*(now-time),...g.at);
-      time = now;
-      v *= .95;
-      glide = Math.abs(v) > .02 && el.isConnected ? requestAnimationFrame(frame) : 0;
+    if (g?.axis !== "y" || !g.at || matchMedia("(prefers-reduced-motion:reduce)").matches) return;
+    const now = performance.now();
+    // If the finger paused or braked to rest before lifting, stop immediately
+    // with zero trailing inertia.
+    if (now - g.time > 45 || Math.abs(g.lastDy) < 0.5) return;
+    const first = g.samples[0], last = g.samples[g.samples.length - 1];
+    const span = Math.max(1, last.t - first.t);
+    let v = (last.y - first.y) / span;
+    const local = isLocalScroll();
+    const minLaunch = local ? 0.25 : 0.35;
+    if (Math.abs(v) < minLaunch) return;
+    // Clamp peak velocity so a remote TUI never accumulates a post-stop redraw backlog.
+    if (!local) v = Math.max(-2.6, Math.min(2.6, v));
+    const tau = local ? 300 : 165;
+    const stopV = local ? 0.025 : 0.12;
+    const maxEnd = local ? Infinity : now + 420;
+    const cadence = local ? 0 : remoteCadenceMs();
+    let time = now, bucketDy = 0, lastEmit = now;
+    const frame = ts => {
+      if (!el.isConnected) { glide = 0; return; }
+      const dt = Math.min(34, Math.max(1, ts - time));
+      time = ts;
+      bucketDy += v * dt;
+      v *= Math.exp(-dt / tau);
+      const done = Math.abs(v) <= stopV || ts >= maxEnd;
+      if (local || done || ts - lastEmit >= cadence) {
+        if (bucketDy) {
+          scroll(bucketDy, g.at[0], g.at[1], 6);
+          bucketDy = 0;
+          lastEmit = ts;
+        }
+      }
+      glide = done ? 0 : requestAnimationFrame(frame);
     };
     glide = requestAnimationFrame(frame);
   });
-  el.addEventListener("touchcancel",() => { drag = null; });
+  el.addEventListener("touchcancel",() => { stop(); drag = null; });
 }
-// As iOS (Ghostty) does: a long press selects the word under the finger, a
-// drag before lifting extends it, and lifting offers Copy and Select All.
-const wordBreak = /[\s()[\]{}<>"'`,;|│]/;
+// Extract clean visible screen or scrollback text from xterm, joining wrapped
+// lines and trimming trailing padding spaces while preserving paragraph breaks.
+function extractTerminalText(term, allLines = false) {
+  const b = term?.buffer?.active;
+  if (!b || !term.rows) return "";
+  const start = allLines ? Math.max(0, b.length - 400) : b.viewportY;
+  const end = allLines ? b.length : Math.min(b.length, b.viewportY + term.rows);
+  const out = [];
+  for (let i = start; i < end; i++) {
+    const line = b.getLine(i);
+    if (!line) continue;
+    const text = line.translateToString(true);
+    if (line.isWrapped && out.length) out[out.length - 1] += text;
+    else out.push(text);
+  }
+  while (out.length && !out[0].trim()) out.shift();
+  while (out.length && !out[out.length - 1].trim()) out.pop();
+  return out.join("\n");
+}
+function copyTerminalScreen(term = terminal) {
+  const text = extractTerminalText(term, false);
+  if (!text) return toast("当前屏幕没有可复制的内容");
+  return call("copy", { text }).then(() => {
+    if (overlay.childElementCount) dismiss();
+    toast("已复制当前屏幕");
+  }, showError);
+}
+function openTerminalTextSelection(term = terminal) {
+  const full = extractTerminalText(term, true);
+  const visible = extractTerminalText(term, false);
+  const text = full || visible;
+  if (!text) return toast("当前屏幕没有可选择的文字");
+  const hasMore = full.length > visible.length;
+  sheet(
+    "选择文本",
+    '<div class="termTextSheet">' +
+      '<div class="termTextActions">' +
+      btn("复制本屏", () => copyTerminalScreen(term), "primary") +
+      (hasMore
+        ? btn("复制全部", () => call("copy", { text: full }).then(() => { dismiss(); toast("已复制全部输出"); }, showError), "secondary")
+        : "") +
+      "</div>" +
+      '<pre class="termTextBody" tabindex="0">' + esc(text) + "</pre>" +
+      '<p class="muted termTextHint">直接长按或拖选上方文字，可使用系统选区手柄精准复制。</p>' +
+      "</div>",
+  );
+  const s = overlay.querySelector(".sheet");
+  if (s) s.classList.add("textSelectSheet");
+  const body = overlay.querySelector(".termTextBody");
+  if (body) requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
+}
+// Long press selects the word under the finger (with CJK word segmentation),
+// shows draggable start/end handles to adjust the selection freely after lift,
+// and offers Copy, Select Text (native iOS-style selection sheet), Copy Screen,
+// and Select Visible.
+const wordBreak = /[\s()[\]{}<>"'`,;|│，。！？；：（）【】《》“”‘’、…—]/;
+const cjkRe = /[\u3400-\u9fff\uf900-\ufaff]/;
+const zhWordSeg = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh", { granularity: "word" }) : null;
 function bindTerminalSelect(el,term) {
-  let hold = null, anchor = null, menu = null, ended = 0;
+  let hold = null, anchor = null, menu = null, handles = null, draggingHandle = null, selStart = null, selEnd = null, ended = 0;
   const screen = () => el.querySelector(".xterm-screen");
   const cellAt = (x,y) => {
     const r = screen().getBoundingClientRect(), b = term.buffer.active;
@@ -319,33 +532,132 @@ function bindTerminalSelect(el,term) {
     const row = Math.max(0,Math.min(term.rows-1,Math.floor((y-r.top)/(r.height/term.rows))));
     return {col,row:row+b.viewportY};
   };
+  const cellRect = (col, row) => {
+    const sc = screen();
+    if (!sc || !term.cols || !term.rows) return null;
+    const r = sc.getBoundingClientRect(), b = term.buffer.active;
+    const vr = row - b.viewportY;
+    if (vr < 0 || vr >= term.rows) return null;
+    const cw = r.width / term.cols, ch = r.height / term.rows;
+    return { left: r.left + col * cw, top: r.top + vr * ch, width: cw, height: ch };
+  };
   const word = ({col,row}) => {
     const line = term.buffer.active.getLine(row);
     const ch = i => line?.getCell(i)?.getChars() || " ";
     if (line?.getCell(col)?.getWidth() === 0 && col > 0) col--;
-    if (wordBreak.test(ch(col))) return {row,start:col,end:col};
+    const cur = ch(col);
+    if (wordBreak.test(cur)) return {row,start:col,end:col};
+    if (cjkRe.test(cur) && zhWordSeg) {
+      let text = "", offsets = [];
+      for (let i = 0; i < term.cols; i++) {
+        const cell = line?.getCell(i);
+        if (!cell || cell.getWidth() === 0) continue;
+        const c = cell.getChars() || " ";
+        const idx = text.length;
+        text += c;
+        for (let k = 0; k < c.length; k++) offsets.push({ col: i, w: cell.getWidth() || 1 });
+      }
+      const targetIdx = offsets.findIndex(o => o.col === col);
+      if (targetIdx >= 0) {
+        for (const seg of zhWordSeg.segment(text)) {
+          const endIdx = seg.index + seg.segment.length;
+          if (targetIdx >= seg.index && targetIdx < endIdx) {
+            const first = offsets[seg.index];
+            const last = offsets[Math.min(offsets.length - 1, endIdx - 1)];
+            if (first && last) return { row, start: first.col, end: Math.min(term.cols - 1, last.col + last.w - 1) };
+          }
+        }
+      }
+    }
     let start = col, end = col;
     while (start > 0 && !wordBreak.test(ch(start-1))) start--;
     while (end < term.cols-1 && (line.getCell(end+1)?.getWidth() === 0 || !wordBreak.test(ch(end+1)))) end++;
     return {row,start,end};
   };
-  const span = (a,b) => {
+  const applySpan = (a,b) => {
     const [s,e] = a.row*term.cols+a.col <= b.row*term.cols+b.col ? [a,b] : [b,a];
+    selStart = { col: s.col, row: s.row };
+    selEnd = { col: e.col, row: e.row };
     term.select(s.col,s.row,(e.row-s.row)*term.cols+e.col-s.col+1);
   };
   const closeMenu = () => { menu?.remove(); menu = null; };
-  const clear = () => { closeMenu(); term.clearSelection(); };
+  const closeHandles = () => {
+    if (handles) { handles.start.remove(); handles.end.remove(); handles = null; }
+  };
+  const clear = () => {
+    closeMenu();
+    closeHandles();
+    selStart = selEnd = draggingHandle = null;
+    term.clearSelection();
+  };
   const copy = () => {
     const text = term.getSelection();
     clear();
     if (text) call("copy",{text}).then(() => toast("已复制"),showError);
   };
+  const positionHandles = () => {
+    if (!selStart || !selEnd || !term.hasSelection() || !el.isConnected) { closeHandles(); return; }
+    const sr = cellRect(selStart.col, selStart.row);
+    const er = cellRect(selEnd.col, selEnd.row);
+    if (!sr && !er) { closeHandles(); return; }
+    if (!handles) {
+      const mk = (which) => {
+        const d = document.createElement("div");
+        d.className = "termHandle " + which;
+        d.setAttribute("aria-label", which === "start" ? "选区起点" : "选区终点");
+        const onStart = (e) => {
+          e.stopPropagation();
+          if (e.cancelable) e.preventDefault();
+          draggingHandle = which;
+          term.selecting = true;
+          closeMenu();
+        };
+        d.addEventListener("touchstart", onStart, { passive: false });
+        d.addEventListener("pointerdown", e => e.stopPropagation());
+        el.append(d);
+        return d;
+      };
+      handles = { start: mk("start"), end: mk("end") };
+    }
+    if (sr) {
+      handles.start.hidden = false;
+      handles.start.style.left = sr.left + "px";
+      handles.start.style.top = (sr.top + sr.height) + "px";
+    } else handles.start.hidden = true;
+    if (er) {
+      handles.end.hidden = false;
+      handles.end.style.left = (er.left + er.width) + "px";
+      handles.end.style.top = (er.top + er.height) + "px";
+    } else handles.end.hidden = true;
+  };
+  const selectVisible = () => {
+    const b = term.buffer.active;
+    let first = -1, last = -1;
+    for (let i = b.viewportY; i < Math.min(b.length, b.viewportY + term.rows); i++) {
+      if (b.getLine(i)?.translateToString(true).trim()) {
+        if (first < 0) first = i;
+        last = i;
+      }
+    }
+    if (first < 0) return clear();
+    applySpan({ col: 0, row: first }, { col: term.cols - 1, row: last });
+    positionHandles();
+    const sr = cellRect(0, first);
+    showMenu(sr ? sr.top : el.getBoundingClientRect().top + 48);
+  };
   function showMenu(y) {
     closeMenu();
     if (!term.hasSelection() || !el.isConnected) return;
+    positionHandles();
     menu = document.createElement("div");
     menu.className = "termSelectMenu";
-    for (const [label,fn] of [["复制",copy],["全选",() => { term.selectAll(); showMenu(y); }]]) {
+    const items = [
+      ["复制", copy],
+      ["选择文本", () => { clear(); openTerminalTextSelection(term); }],
+      ["复制本屏", () => { clear(); copyTerminalScreen(term); }],
+      ["全选", selectVisible],
+    ];
+    for (const [label,fn] of items) {
       const b = document.createElement("button");
       b.textContent = label;
       b.setAttribute("aria-label",label);
@@ -354,13 +666,18 @@ function bindTerminalSelect(el,term) {
     }
     el.append(menu);
     const r = el.getBoundingClientRect();
+    const sr = selStart ? cellRect(selStart.col, selStart.row) : null;
+    const anchorY = sr ? sr.top : y;
     menu.style.left = r.left + r.width/2 + "px";
-    menu.style.top = Math.max(r.top+4,Math.min(r.bottom-menu.offsetHeight-4,y-menu.offsetHeight-28)) + "px";
+    const above = anchorY - menu.offsetHeight - 14;
+    const top = above >= r.top + 8 ? above : Math.min(r.bottom - menu.offsetHeight - 8, (y || r.top + 60) + 34);
+    menu.style.top = Math.max(r.top + 6, top) + "px";
   }
+  const isHandleTarget = target => handles && (handles.start.contains(target) || handles.end.contains(target));
   el.addEventListener("touchstart",e => {
     clearTimeout(hold?.timer);
     hold = null;
-    if (menu?.contains(e.target)) return;
+    if (menu?.contains(e.target) || isHandleTarget(e.target)) return;
     if (term.hasSelection()) { clear(); ended = performance.now(); return; }
     if (e.touches.length !== 1 || !screen()) return;
     const t = e.touches[0], h = hold = {x:t.clientX,y:t.clientY};
@@ -368,43 +685,72 @@ function bindTerminalSelect(el,term) {
       if (hold !== h || !el.isConnected) return;
       term.selecting = true;
       anchor = word(cellAt(h.x,h.y));
-      term.select(anchor.start,anchor.row,anchor.end-anchor.start+1);
+      applySpan({ col: anchor.start, row: anchor.row }, { col: anchor.end, row: anchor.row });
+      positionHandles();
       haptic();
-    },500);
+    },450);
   },{passive:true,capture:true});
   el.addEventListener("touchmove",e => {
     const t = e.touches[0];
+    if (draggingHandle && t && selStart && selEnd) {
+      if (e.cancelable) e.preventDefault();
+      // Offset slightly upward so the finger does not cover the line being selected.
+      const c = cellAt(t.clientX, t.clientY - 18);
+      const fixed = draggingHandle === "start" ? selEnd : selStart;
+      const before = c.row * term.cols + c.col <= fixed.row * term.cols + fixed.col;
+      applySpan(c, fixed);
+      draggingHandle = before ? "start" : "end";
+      positionHandles();
+      return;
+    }
     if (term.selecting && anchor && t) {
       if (e.cancelable) e.preventDefault();
       const c = cellAt(t.clientX,t.clientY);
       const before = c.row < anchor.row || (c.row === anchor.row && c.col < anchor.start);
-      span(before ? {col:anchor.end,row:anchor.row} : {col:anchor.start,row:anchor.row},c);
+      applySpan(before ? {col:anchor.end,row:anchor.row} : {col:anchor.start,row:anchor.row},c);
+      positionHandles();
       hold.y = t.clientY;
     } else if (hold && t && Math.hypot(t.clientX-hold.x,t.clientY-hold.y) > 10) {
       clearTimeout(hold.timer);
       hold = null;
     }
   },{passive:false,capture:true});
-  const end = () => {
+  const end = (e) => {
     clearTimeout(hold?.timer);
+    if (draggingHandle) {
+      if (e?.cancelable) e.preventDefault();
+      draggingHandle = null;
+      term.selecting = false;
+      ended = performance.now();
+      const sr = selStart ? cellRect(selStart.col, selStart.row) : null;
+      showMenu(sr ? sr.top : 0);
+      return;
+    }
     if (term.selecting) {
+      if (e?.cancelable) e.preventDefault();
       term.selecting = false;
       ended = performance.now();
       showMenu(hold?.y ?? 0);
     }
     hold = anchor = null;
   };
-  el.addEventListener("touchend",end,true);
-  el.addEventListener("touchcancel",end,true);
-  // The click that follows a long press or a dismissing tap must not focus
-  // the keyboard or reach the remote program.
-  el.addEventListener("click",e => {
-    if (performance.now()-ended < 700 && !menu?.contains(e.target)) e.stopImmediatePropagation();
-  },true);
+  el.addEventListener("touchend",end,{passive:false,capture:true});
+  el.addEventListener("touchcancel",end,{passive:false,capture:true});
+  // Block synthetic mouse/click events that Chromium fires after touchend so
+  // xterm does not clear the fresh selection, focus the keyboard, or forward a
+  // click to the remote program.
+  for (const type of ["mousedown", "mouseup", "click"]) {
+    el.addEventListener(type, e => {
+      if ((term.selecting || performance.now() - ended < 700) && !menu?.contains(e.target) && !isHandleTarget(e.target)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+  }
   // xterm moves and focuses its textarea on contextmenu, which opens the
   // keyboard; Android fires it for every long press.
   el.addEventListener("contextmenu",e => { e.preventDefault(); e.stopPropagation(); },true);
-  term.onScroll(closeMenu);
+  return term.onScroll(() => { closeMenu(); closeHandles(); });
 }
 function bindTerminalTaps(el,term,p) {
   const viewport = el.querySelector(".xterm-viewport");
@@ -425,29 +771,172 @@ function bindTerminalTaps(el,term,p) {
   };
   el.addEventListener("pointerdown",e => {
     const start = performance.now();
-    tap = e.isPrimary && e.button === 0 && start-scrolled >= 110 && !term.hasSelection()
+    tap = e.isPrimary && e.button === 0 && start-scrolled >= 110 && !term.hasSelection() &&
+      !term.gliding?.() && !e.target.closest(".termSelectMenu, .termHandle")
       ? {x:e.clientX,y:e.clientY,start} : null;
   },true);
   const moved = e => Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>10;
   el.addEventListener("pointermove",e => { if (tap && moved(e)) tap=null; },true);
   el.addEventListener("pointercancel",()=>{tap=null;});
-  const canFocus = e => current === p && tap && !term.hasSelection() &&
-    performance.now()-tap.start < 500 && !moved(e) && allowed(e.clientY);
-  // xterm focuses on synthetic mouse-down after a touch. Gate only the focus,
-  // leaving scrolling, selection and mouse reporting with the terminal.
+  const validTap = e => current === p && tap && !term.hasSelection() &&
+    performance.now()-tap.start < 500 && !moved(e);
+  const canFocus = e => validTap(e) && allowed(e.clientY);
+  // xterm focuses on synthetic mouse-down after a touch. Keep mousedown from
+  // focusing outside allowed rows, and forward mouse-tracking clicks via
+  // tapMouse() on click so they work in any input mode without raising IME.
   el.addEventListener("mousedown",e => {
-    if (!directMode || more || !canFocus(e)) e.stopPropagation();
+    if (!directMode || more || !canFocus(e) || term.modes.mouseTrackingMode !== "none") e.stopPropagation();
   },true);
   el.addEventListener("click",e => {
-    if (canFocus(e)) focusInput();
+    if (validTap(e)) {
+      const hitBanner = term.modes.mouseTrackingMode !== "none" && tapMouse(el, term, e.clientX, e.clientY);
+      if (!hitBanner && allowed(e.clientY)) focusInput();
+    }
     tap = null;
   });
 }
 
 
-// Track one pointer and choose the gesture only after movement has a direction.
-// Native vertical scroll takes precedence via touch-action and pointercancel.
-let swallowed = null;
+// Unified button tap, press-feedback, hold, and click-suppression layer.
+// One contact owns the press; fixed/floating chrome commits on touch release
+// with generous thumb-drift tolerance so WebView never drops fast edge taps,
+// while scrollable list/sheet buttons keep a tighter scroll-cancel threshold.
+const KEY_BUTTON_SELECTOR = ".keyline button,.shortcuts button,.chat-controls button";
+const FIXED_BUTTON_SELECTOR = "#termFloat > button,nav button,.caption button,#inputCard button:not(.chip)";
+const SCROLL_TAP_DRIFT = 9;
+const FIXED_TAP_DRIFT = 24;
+let suppressed = null;
+function haptic() {
+  window.Android?.call(0, "keyTap", "{}");
+}
+function suppressClick(target = null, ms = 650) {
+  suppressed = { target, until: performance.now() + ms };
+}
+function clearSuppressedClick(target = null) {
+  if (suppressed && (!target || suppressed.target === target)) suppressed = null;
+}
+function commitTouchTap(button, { haptic: pulse = false } = {}) {
+  if (!button?.isConnected || button.disabled) return false;
+  suppressClick(null, 450);
+  if (pulse) haptic();
+  button.click();
+  return true;
+}
+// Composable press-or-hold button (used by chat jump up/down).
+function bindHoldTap(button, { holdMs = 350, onHold, onTap }) {
+  let press = null;
+  const clear = () => {
+    if (!press) return;
+    clearTimeout(press.timer);
+    button.classList.remove("tracking");
+    press = null;
+  };
+  button.dataset.customTap = "1";
+  button.oncontextmenu = e => e.preventDefault();
+  button.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || e.button !== 0 || button.disabled) return;
+    clear();
+    clearSuppressedClick();
+    const p = press = { id: e.pointerId, x: e.clientX, y: e.clientY, held: false, cancelled: false };
+    button.classList.add("tracking");
+    p.timer = setTimeout(() => {
+      if (press !== p || !button.isConnected || button.hidden || button.disabled) return;
+      p.held = true;
+      button.classList.remove("tracking");
+      suppressClick(button);
+      onHold?.();
+    }, holdMs);
+  });
+  button.addEventListener("pointermove", e => {
+    const p = press;
+    if (!p || e.pointerId !== p.id || p.held || p.cancelled) return;
+    const dist = Math.hypot(e.clientX - p.x, e.clientY - p.y);
+    if (dist > 10) clearTimeout(p.timer);
+    if (dist >= FIXED_TAP_DRIFT) {
+      p.cancelled = true;
+      button.classList.remove("tracking");
+      suppressClick(button);
+    }
+  });
+  const end = e => {
+    const p = press;
+    if (!p || e.pointerId !== p.id) return;
+    clear();
+    if (p.held || p.cancelled) return;
+    if (e.type === "pointerup") {
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) >= FIXED_TAP_DRIFT) {
+        suppressClick(button);
+        return;
+      }
+      if (e.pointerType === "touch") commitTouchTap(button);
+    }
+  };
+  button.addEventListener("pointerup", end);
+  button.addEventListener("pointercancel", end);
+  button.addEventListener("click", e => {
+    if (!button.disabled) onTap?.(e);
+  });
+}
+// Composable edge-docked group: quick tap commits the child button (with 24px
+// thumb-drift tolerance), while a 400ms hold lifts and slides along the edge.
+function bindEdgeLift(group, { holdMs = 400, onMove, onDrop } = {}) {
+  let press = null;
+  group.dataset.customTap = "1";
+  group.oncontextmenu = e => e.preventDefault();
+  group.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    clearSuppressedClick();
+    const btn = e.target.closest("button");
+    const p = press = {
+      id: e.pointerId, x: e.clientX, y: e.clientY,
+      top: group.offsetTop, btn, lifted: false, cancelled: false,
+    };
+    btn?.classList.add("tracking");
+    p.timer = setTimeout(() => {
+      if (press !== p || !group.isConnected || group.hidden) return;
+      p.lifted = true;
+      p.btn?.classList.remove("tracking");
+      group.classList.add("lifted");
+      navigator.vibrate?.(12);
+      try { group.setPointerCapture(p.id); } catch {}
+    }, holdMs);
+  });
+  group.addEventListener("pointermove", e => {
+    const p = press;
+    if (!p || e.pointerId !== p.id) return;
+    const dy = e.clientY - p.y, dist = Math.hypot(e.clientX - p.x, dy);
+    if (!p.lifted) {
+      if (dist > 10) clearTimeout(p.timer);
+      if (dist >= FIXED_TAP_DRIFT && !p.cancelled) {
+        p.cancelled = true;
+        p.btn?.classList.remove("tracking");
+        suppressClick(p.btn || group);
+      }
+      return;
+    }
+    onMove?.(p.top + dy);
+  });
+  const end = e => {
+    const p = press;
+    if (!p || e.pointerId !== p.id) return;
+    clearTimeout(p.timer);
+    p.btn?.classList.remove("tracking");
+    press = null;
+    if (!p.lifted) {
+      if (e.type === "pointerup" && !p.cancelled && p.btn && !p.btn.hidden &&
+          Math.hypot(e.clientX - p.x, e.clientY - p.y) < FIXED_TAP_DRIFT &&
+          e.pointerType === "touch") {
+        commitTouchTap(p.btn);
+      }
+      return;
+    }
+    suppressClick(null, 600);
+    group.classList.remove("lifted");
+    onDrop?.(e.type === "pointerup");
+  };
+  group.addEventListener("pointerup", end);
+  group.addEventListener("pointercancel", end);
+}
 function cancelGesture() {
   if (!gesture) return;
   const g = gesture;
@@ -458,15 +947,23 @@ function cancelGesture() {
   if (g.kind === "row" && g.dragging) closeSwipe();
 }
 function blockClick(g) {
-  swallowed = {button:g.held || g.dragging ? null : g.button,until:performance.now()+650};
+  suppressClick(g.held || g.dragging ? null : g.button);
 }
 document.addEventListener("click", e => {
-  if (e.detail && swallowed && performance.now()<swallowed.until &&
-      (!swallowed.button || swallowed.button.contains(e.target))) {
-    swallowed = null;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    return;
+  if (e.detail) {
+    if (e.isTrusted && suppressed && performance.now() < suppressed.until &&
+        (!suppressed.target || suppressed.target.contains(e.target))) {
+      suppressed = null;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    const keyBtn = e.target.closest(KEY_BUTTON_SELECTOR);
+    if (keyBtn && (e.pointerType === "touch" || e.sourceCapabilities?.firesTouchEvents || keyBtn.disabled || overlay.childElementCount)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
   }
   const button = e.target.closest(".paneRow > button,.switcher .chip");
   const entry = paneButtons.get(button);
@@ -477,7 +974,14 @@ document.addEventListener("click", e => {
   }
 },true);
 document.addEventListener("mousedown",e=>{
-  if (e.target.closest(".switcher .chip,#inputCard .composerGrip")) e.preventDefault();
+  if (e.isTrusted && suppressed && performance.now() < suppressed.until &&
+      (!suppressed.target || suppressed.target.contains(e.target))) {
+    e.preventDefault();
+    return;
+  }
+  if (e.target.closest(
+    ".shortcuts button,#inputButtons button,.composer button,.terminal-pad button,.kbd-tabs button,.shellBar button,.switcher .chip,#inputCard .composerGrip,#termFloat button,.chatJump button"
+  )) e.preventDefault();
 },true);
 function holdMenu(g) {
   if (gesture!==g || g.held || !g.button.isConnected || overlay.childElementCount) return;
@@ -497,7 +1001,7 @@ document.addEventListener("contextmenu",e=>{
 document.addEventListener("pointerdown",e=>{
   cancelGesture();
   if (!e.isPrimary || e.button!==0) return;
-  swallowed = null;
+  clearSuppressedClick();
   const button=e.target.closest("button"), entry=paneButtons.get(button);
   const g={x:e.clientX,y:e.clientY,pointer:e.pointerId,started:performance.now(),entry,button};
   if (swipe && e.target.closest(".swipeTray")) {
@@ -513,7 +1017,7 @@ document.addEventListener("pointerdown",e=>{
     closeSwipe();
     if (tappedOpenRow) return blockClick(g);
   }
-  if (button?.disabled || e.target.closest(".keyline,.shortcuts,.chat-controls,.key-pages")) return;
+  if (button?.disabled || e.target.closest(".keyline,.shortcuts,.chat-controls,.key-pages,[data-custom-tap]")) return;
   const sheet=e.target.closest(".sheet");
   const inTop = sheet && !button && !e.target.closest("input,select,textarea") &&
     (e.clientY-sheet.getBoundingClientRect().top<28 || e.target.closest(".editNav,.bar"));
@@ -526,6 +1030,8 @@ document.addEventListener("pointerdown",e=>{
     g.kind="grip"; g.surface=$("#inputCard");
   } else if (current && !overlay.childElementCount && !button && e.clientX<=24 && e.target.closest("#screen")) {
     g.kind="back"; g.surface=main; g.page=current;
+  } else if (button && button.matches(FIXED_BUTTON_SELECTOR)) {
+    g.kind="fixed";
   } else if (!button) return;
   gesture=g;
   button?.classList.add("tracking");
@@ -534,15 +1040,15 @@ document.addEventListener("pointermove", e=>{
   const g=gesture;
   if (!g || e.pointerId!==g.pointer || g.held) return;
   const dx=e.clientX-g.x,dy=e.clientY-g.y;
-  if (g.kind==="tray") {
-    if (Math.hypot(dx,dy)>=24) {
-      g.button?.classList.remove("tracking");
+  if (g.kind==="tray" || g.kind==="fixed") {
+    if (Math.hypot(dx,dy)>=FIXED_TAP_DRIFT) {
+      if (g.button) blockClick(g);
       cancelGesture();
     }
     return;
   }
   if (!g.dragging) {
-    if (Math.hypot(dx,dy)<9) return;
+    if (Math.hypot(dx,dy)<SCROLL_TAP_DRIFT) return;
     clearTimeout(g.timer);
     g.button?.classList.remove("tracking");
     if (!g.kind || g.kind==="chip" ||
@@ -574,23 +1080,22 @@ document.addEventListener("pointerup", e=>{
     const active = swipe;
     const dx = e.clientX - g.x, dy = e.clientY - g.y;
     const hit = active && active.tray.contains(g.button) &&
-      (Math.hypot(dx, dy) < 24 || g.button.contains(document.elementFromPoint(e.clientX, e.clientY)));
+      (Math.hypot(dx, dy) < FIXED_TAP_DRIFT || g.button.contains(document.elementFromPoint(e.clientX, e.clientY)));
     if (hit) {
-      // Android WebView can drop synthetic click right after a horizontal swipe;
-      // also swallow any trailing synthetic click so it cannot dismiss the sheet.
-      blockClick({ dragging: true });
+      suppressClick(null);
       swipeAction(active);
     }
     return;
   }
-  if (g.held) return blockClick(g);
-  if (g.kind==="tray") {
-    if (Math.hypot(dx,dy)>=24) {
-      g.button?.classList.remove("tracking");
-      cancelGesture();
-    }
+  if (g.kind==="fixed") {
+    const dx = e.clientX - g.x, dy = e.clientY - g.y;
+    const hit = g.button?.isConnected && !g.button.disabled &&
+      (Math.hypot(dx, dy) < FIXED_TAP_DRIFT || g.button.contains(document.elementFromPoint(e.clientX, e.clientY)));
+    if (!hit) return blockClick(g);
+    if (e.pointerType === "touch") commitTouchTap(g.button);
     return;
   }
+  if (g.held) return blockClick(g);
   if (!g.dragging) {
     if (g.button && !g.button.contains(document.elementFromPoint(e.clientX,e.clientY))) blockClick(g);
     return;

@@ -7,9 +7,10 @@ const { spawn } = require("node:child_process"),
 const [home, port, fp] = process.argv.slice(2),
   ios = process.env.HEELER_IOS;
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const cp = [home, "libs/*", process.env.JSON_JAR, process.env.KOTLIN_STDLIB].filter(Boolean).join(":");
 const java = spawn(
   "java",
-  ["-ea", "-cp", home + ":libs/*:" + process.env.JSON_JAR, "dev.heeler.Bridge", home],
+  ["-ea", "-cp", cp, "dev.heeler.Bridge", home],
   { stdio: ["pipe", "pipe", "inherit"] },
 );
 let complete = false;

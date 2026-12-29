@@ -46,8 +46,12 @@ const rpc = (h, method, params = {}) => call("rpc", { id: h.id, method, params }
 const inDir = (p) => "cd " + quote(p.cwd || p.host.home) + " && ";
 const git = (p, args) => exec(p.host, inDir(p) + "git --no-pager -c core.quotepath=false " + args);
 const herdr = (h) => "export HERDR_SOCKET_PATH=" + quote(h.socket) + "; " + quote(h.herdr || "herdr") + " ";
-const decode64 = (s) =>
-  Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const decode64 = (s) => {
+  const bin = atob(s.includes("-") || s.includes("_") ? s.replace(/-/g, "+").replace(/_/g, "/") : s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+};
 
 function pairing(code) {
   let m = /^HERDR-PAIR:([123]):([a-zA-Z0-9_-]+)$/.exec(code.trim());
@@ -127,6 +131,8 @@ function fromSnapshot(host, s) {
       name: v.name || v.label || v.title || v.terminal_title || v.agent || "shell",
       kind: v.agent || "",
       turn: v.turn ?? v.agent_turn,
+      previewSeq: v.state_change_seq ?? v.revision ?? null,
+      completionSeq: v.completion_seq ?? null,
       cwd: v.foreground_cwd || v.cwd || host.home,
       status: v.agent_status || "idle",
     };
@@ -170,6 +176,83 @@ function tmuxInventoryCommand() {
 function tmuxSessionOutput(p) {
   const raw = p.tmuxSession || "";
   return p.tmuxQuotesDollar ? raw.replace(/\$(?=[A-Za-z_{])/g, () => "\\$") : raw;
+}
+function agentAlertLabel(p) {
+  const clean = (s) =>
+    String(s || "")
+      .trim()
+      .replace(/^π(?:\s*-\s*|\s+)/, "")
+      .replace(/^[\u2800-\u28ff·✢✳✶✻✽◐◓◑◒]\s*/u, "")
+      .trim();
+  const ws = clean(p.sidebar?.workspace || p.group);
+  const title = clean(p.sidebar?.terminal_title_stripped || p.sidebar?.pane || p.name);
+  const tab = clean(p.tabLabel);
+  const detail =
+    title && title.toLowerCase() !== ws.toLowerCase()
+      ? title
+      : tab && !/^\d+$/.test(tab) && tab.toLowerCase() !== ws.toLowerCase()
+        ? tab
+        : "";
+  if (ws && detail) return ws + " · " + detail;
+  return ws || detail || p.kind || "Agent";
+}
+function agentAlertTitle(p) {
+  const clean = (s) =>
+    String(s || "")
+      .trim()
+      .replace(/^π(?:\s*-\s*|\s+)/, "")
+      .replace(/^[\u2800-\u28ff·✢✳✶✻✽◐◓◑◒]\s*/u, "")
+      .trim();
+  const ws = clean(p.sidebar?.workspace || p.group);
+  const title = clean(p.sidebar?.terminal_title_stripped || p.sidebar?.pane || p.name);
+  const kind = String(p.kind || "").trim();
+  const primary =
+    ws && ws.toLowerCase() !== kind.toLowerCase()
+      ? ws
+      : title && title.toLowerCase() !== kind.toLowerCase()
+        ? title
+        : ws || title;
+  if (primary && kind && primary.toLowerCase() !== kind.toLowerCase()) return primary + " · " + kind;
+  return primary || kind || "Agent";
+}
+function agentAlertBody(status) {
+  if (status === "blocked") return "等待回应 — 需要你确认";
+  if (status === "done") return "已完成";
+  if (status === "error") return "出错";
+  return agentStatusTitle(status);
+}
+function notifyIfNeeded(h, p, old) {
+  if (!p.agent || !old || localStorage.notify !== "1") return;
+  const completedFocused =
+    p.backend === "herdr" &&
+    p.status === "idle" &&
+    ["working", "running"].includes(old.status) &&
+    Number.isSafeInteger(p.completionSeq) &&
+    p.completionSeq > 0 &&
+    p.completionSeq === p.previewSeq &&
+    p.completionSeq !== old.completionSeq;
+  const alertStatus = completedFocused
+    ? "done"
+    : old.status !== p.status && ["blocked", "done", "error"].includes(p.status)
+      ? p.status
+      : "";
+  if (!alertStatus) return;
+  if (alertStatus === "done" && localStorage.notifyDone === "0") return;
+  if (!document.hidden && typeof current !== "undefined" && current && current.key === p.key) return;
+  const payload = {
+    id: p.key,
+    backend: p.backend,
+    host: h.id,
+    title: agentAlertTitle(p),
+    text: agentAlertBody(alertStatus),
+    pane: String(p.id),
+    kind: p.kind,
+    terminal: String(p.terminal ?? ""),
+    session: p.session?.value ?? "",
+    identity: targetID(p),
+  };
+  if (p.session?.kind === "path") payload.pathSession = true;
+  call("notify", payload).catch(showError);
 }
 function fromTmux(host, raw) {
   const lines = raw.split("\n");
@@ -240,8 +323,9 @@ function fromTmux(host, raw) {
     })
     .filter((p) => /^%\d+$/.test(p.id) && p.dead !== "1" && !p.privateAttach);
 }
-async function inventory(h) {
-  if (h.busy || !h.online || h.demo) return;
+async function inventory(h, force = false) {
+  if ((h.busy && force !== true) || !h.online || h.demo) return;
+  const gen = (h.invGen = (h.invGen || 0) + 1);
   h.busy = true;
   try {
     let start = Date.now();
@@ -257,6 +341,13 @@ async function inventory(h) {
     const detected = [];
     h.warning = "";
     let items = [];
+    const corePromise =
+      typeof coreInventory === "function"
+        ? coreInventory(h).then(
+            (core) => ({ ok: true, core }),
+            (error) => ({ ok: false, error }),
+          )
+        : null;
     if (tmux.includes("__HERDR__")) {
       tmux = tmux.replace("__HERDR__\n", "");
       try {
@@ -279,25 +370,25 @@ async function inventory(h) {
       items.push(...fromTmux(h, tmux.slice(5)));
       detected.push("Tmux");
     }
-    if (typeof coreInventory === "function") {
-      try {
-        const core = await coreInventory(h);
-        if (core) {
-          items.push(...core);
+    if (corePromise) {
+      const res = await corePromise;
+      if (res.ok) {
+        if (res.core) {
+          items.push(...res.core);
           detected.push("Herdr Core");
         }
-      } catch (e) {
-        h.warning = [h.warning, "Core · " + e.message].filter(Boolean).join(" · ");
+      } else {
+        h.warning = [h.warning, "Core · " + res.error.message].filter(Boolean).join(" · ");
       }
     }
-    if (!h.online) return;
+    if (!h.online || h.invGen !== gen) return;
     // Only enabled services may publish panes, notifications or Git probes.
     if (typeof filterHostServices === "function") items = filterHostServices(h, detected, items);
     else h.backends = detected.length ? detected : ["SSH"];
     if (typeof discoverDevin === "function") {
       for (const pane of items) if (pane.kind === "devin" && pane.backend === "tmux")
         await discoverDevin(pane);
-      if (!h.online) return;
+      if (!h.online || h.invGen !== gen) return;
       if (typeof filterHostServices === "function") items = filterHostServices(h, detected, items);
     }
     for (let p of items) {
@@ -307,45 +398,62 @@ async function inventory(h) {
           p.diff = old.diff;
           p.branch = old.branch;
         }
-        if (p.agent && old.status !== p.status && ["blocked", "done", "error"].includes(p.status) && localStorage.notify === "1")
-          call("notify", {
-            id: p.key, backend: p.backend, host: h.id, text: p.name + " · " + agentStatusTitle(p.status),
-            pane: String(p.id), kind: p.kind, terminal: String(p.terminal ?? ""),
-            session: p.session?.value ?? "", identity: targetID(p),
-          }).catch(showError);
+        notifyIfNeeded(h, p, old);
       }
     }
     if (typeof closingPanes === "object") items = items.filter((p) => !closingPanes.has(targetID(p)));
     h.items = items;
+    if (typeof reconcileTermPool === "function") reconcileTermPool(h);
+    if (typeof prefetchHerdrPreviews === "function") prefetchHerdrPreviews(h);
     if (Date.now() - (h.lastGit || 0) > 30000) {
       h.lastGit = Date.now();
-      for (let cwd of new Set(items.filter((p) => p.agent).map((p) => p.cwd))) {
-        if (!h.online) break;
-        const summary = await git({ cwd, host: h },
-          "branch --show-current && LC_ALL=C git --no-pager diff --no-ext-diff --shortstat HEAD --").catch(() => "");
-        const [branch, diff = ""] = summary.split("\n");
-        for (let p of items)
-          if (p.cwd === cwd) {
-            p.branch = branch;
-            p.diff = [+(diff.match(/(\d+) insertion/)?.[1] || 0), +(diff.match(/(\d+) deletion/)?.[1] || 0)];
+      const cwds = [...new Set(items.filter((p) => p.agent && p.cwd).map((p) => p.cwd))];
+      if (cwds.length) {
+        // Refresh git branch/diff in the background so inventory() and terminal
+        // attach never stall behind N sequential git exec round trips.
+        (async () => {
+          let changed = false;
+          for (const cwd of cwds) {
+            if (!h.online || h.invGen !== gen) return;
+            const summary = await git({ cwd, host: h },
+              "branch --show-current && LC_ALL=C git --no-pager diff --no-ext-diff --shortstat HEAD --").catch(() => "");
+            if (!h.online || h.invGen !== gen) return;
+            const [branch, diff = ""] = summary.split("\n");
+            const counts = [+(diff.match(/(\d+) insertion/)?.[1] || 0), +(diff.match(/(\d+) deletion/)?.[1] || 0)];
+            for (const p of h.items || []) {
+              if (p.cwd === cwd) {
+                p.branch = branch;
+                p.diff = counts;
+                changed = true;
+              }
+            }
           }
+          if (changed && typeof refresh === "function") refresh();
+        })();
       }
     }
   } catch (e) {
-    // A slow command is not a lost connection. SSH keepalive decides that;
-    // until then keep the last list and try again on the next poll.
+    if (h.invGen !== gen) return;
+    // Native withRemote() already reports dead or suspect transports to
+    // HostConnectionManager; never close or re-probe a live session from JS.
+    if (window.Android?.hasNativeHostManager?.()) {
+      if (h.online) h.warning = e.message;
+      return;
+    }
+    // Offline mock bridge fallback (Playwright fixtures without native runtime).
     if (h.online && (await call("connected", { id: h.id }).catch(() => false)) === true) {
+      if (h.invGen !== gen) return;
       h.warning = e.message;
       return;
     }
+    if (h.invGen !== gen) return;
     h.online = false;
     h.wasOnline = true;
     if (typeof invalidateUsage === "function") invalidateUsage(h);
     h.warning = e.message;
     h.items = [];
   } finally {
-    h.busy = false;
-    if (!h.online && !h.connecting && typeof scheduleReconnect === "function") scheduleReconnect(h);
+    if (h.invGen === gen) h.busy = false;
   }
 }
 async function usageReport(h) {
@@ -694,8 +802,25 @@ async function createPane(h, backend, cwd, kind, name, workspace, withIdentity =
       focus: false,
     });
     if (kind) {
-      await new Promise((r) => setTimeout(r, 500));
-      await rpc(h, "agent.start", { kind, name, pane_id: result.root_pane.pane_id });
+      let agentName = /^[a-z][a-z0-9_-]{0,31}$/.test(name) ? name : kind;
+      let renamed = false;
+      const startStop = Date.now() + 10000;
+      await new Promise((r) => setTimeout(r, 300));
+      for (;;) {
+        try {
+          await rpc(h, "agent.start", { kind, name: agentName, pane_id: result.root_pane.pane_id });
+          break;
+        } catch (e) {
+          const msg = e?.message || "";
+          if (!renamed && msg.startsWith("[agent_name_taken] ")) {
+            renamed = true;
+            agentName = agentName.slice(0, 26) + "-" + uid().slice(0, 5).toLowerCase();
+            continue;
+          }
+          if (!msg.startsWith("[agent_pane_busy] ") || Date.now() + 500 >= startStop) throw e;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
     }
     const { pane_id: id, terminal_id: terminal, workspace_id: space } = result.root_pane;
     return withIdentity ? { id, terminal, workspace: space } : id;
@@ -805,20 +930,57 @@ async function promptAgent(p, text) {
         throw error;
       }
     }
-    const stop = Date.now() + 10000;
+    const preDeliveryError =
+      /^\[(agent_not_ready|agent_not_found|agent_target_ambiguous|empty_agent_prompt|agent_pane_not_found|agent_pane_unavailable|agent_pane_busy)\] /;
+    const stop = Date.now() + 15000;
     for (;;) {
       try {
         return await rpc(p.host, "agent.prompt", { target: p.id, text });
       } catch (e) {
-        if (!e.message.startsWith("[agent_not_ready] ") || Date.now() + 500 >= stop) throw e;
-        await new Promise((r) => setTimeout(r, 500));
-        let fresh = (await rpc(p.host, "session.snapshot")).snapshot.agents.find((a) => a.pane_id === p.id);
+        const msg = e?.message || "";
+        if (!msg.startsWith("[agent_not_ready] ")) {
+          if (preDeliveryError.test(msg)) e.deliveryUnknown = false;
+          throw e;
+        }
+        let fresh;
+        try {
+          fresh = (await rpc(p.host, "session.snapshot")).snapshot.agents.find((a) => a.pane_id === p.id);
+        } catch (_) {
+          throw Object.assign(Error("Agent 仍在启动中，请稍候再试"), { deliveryUnknown: false });
+        }
         if (
           !fresh ||
           fresh.agent !== p.kind ||
-          (p.session?.value && fresh.agent_session?.value !== p.session.value)
+          (p.terminal && fresh.terminal_id !== p.terminal)
         )
-          throw Error("Agent 已改变，发送已取消");
+          throw Object.assign(Error("Agent 已改变，发送已取消"), { deliveryUnknown: false });
+        if (fresh.agent_status === "blocked")
+          throw Object.assign(Error("Agent 正在等待确认，请先查看终端"), { deliveryUnknown: false });
+        // Herdr 0.9.5 with full-lifecycle hook authority (e.g. herdr:pi) skips
+        // screen detection, leaving launch_pending true until the 30s start
+        // timeout even after the hook already reported idle. Deliver via pane
+        // paste + Enter once the authoritative hook confirms idle.
+        if (fresh.launch_pending && fresh.screen_detection_skipped && fresh.agent_status === "idle") {
+          try {
+            return await rpc(p.host, "agent.prompt", { target: p.id, text });
+          } catch (retryErr) {
+            if (!(retryErr?.message || "").startsWith("[agent_not_ready] ")) {
+              if (preDeliveryError.test(retryErr?.message || "")) retryErr.deliveryUnknown = false;
+              throw retryErr;
+            }
+          }
+          try {
+            await rpc(p.host, "pane.send_text", { pane_id: p.id, text });
+          } catch (sendErr) {
+            if (preDeliveryError.test(sendErr?.message || "")) sendErr.deliveryUnknown = false;
+            throw sendErr;
+          }
+          await new Promise((r) => setTimeout(r, 150));
+          return await rpc(p.host, "pane.send_keys", { pane_id: p.id, keys: ["enter"] });
+        }
+        if (Date.now() + 500 >= stop)
+          throw Object.assign(Error("Agent 仍在启动中，请稍候再试"), { deliveryUnknown: false });
+        await new Promise((r) => setTimeout(r, 500));
       }
     }
   } finally {

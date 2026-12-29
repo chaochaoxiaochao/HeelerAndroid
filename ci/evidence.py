@@ -52,7 +52,7 @@ def passed(path, minimum=1, *, android=False):
 def verify_device(root):
     device = root / "device"
     for suite, count, required in (
-        ("direct", 33, {"Direct input checks complete", "Live Android theme switch preserved terminal and draft"}),
+        ("direct", 32, {"Direct input checks complete", "Live Android theme switch preserved terminal and draft"}),
         ("pages", 10, {"Cold start seed", "Page checks complete", "Android private status summary and timeout"}),
         ("full", 24, {"Cold start verify", "Activity recreation retains device identity",
                       "Android IME shown after touch and hidden via insets, toolbar reset"}),

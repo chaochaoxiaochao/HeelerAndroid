@@ -136,7 +136,7 @@ function settingsHome() {
         ),
     ) +
     settingGroup(
-      settingRow("版本", null, { symbol: "circle-help", value: "0.2.16" }) +
+      settingRow("版本", null, { symbol: "circle-help", value: "0.2.18" }) +
         settingRow("电脑端设置", setupGuide, { symbol: "book-open" }) +
         settingRow(
           "Heeler · GitHub",
@@ -628,8 +628,8 @@ function pushRows(snapshot) {
         if (!ok) toast("通知记录已更新，请重新查看");
         if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
       }), {symbol: "circle-help"});
-  }).join(""), "后台推送",
-    "按主机订阅 Herdr TUI。退到后台后，通过 SSH 接收等待回应、完成和错误通知。保持连接会增加耗电，断网时可延迟送达。");
+  }).join(""), "后台推送（锁屏与超级岛）",
+    "按主机订阅 Herdr TUI，退到后台或锁屏后通过 SSH 接收推送并驱动超级岛。息屏时仅按事件驱动，零空轮询更省电。");
 }
 async function changePush(h, operation) {
   if (pushBusy.has(h.id) || !hosts.includes(h) || demo || h.removing) return;
@@ -661,7 +661,7 @@ function managePush(h) {
   if (pushBusy.has(h.id) || demo || !hosts.includes(h)) return;
   const state = pushState(h);
   const enable = () => question("开启后台推送？",
-    "将在“" + (h.name || h.addr) + "”安装独立的 Herdr 事件插件。主机需有 Node.js 20 或更高版本。插件保留最近 128 条状态事件，不记录命令和对话。手机会显示常驻 SSH 通知。强行停止应用或系统限制后台运行时，提醒可能延迟。",
+    "将在“" + (h.name || h.addr) + "”安装独立的 Herdr 事件插件（需 Node.js 20+）。插件仅保留最近 128 条状态事件，不记录命令和对话。锁屏与超级岛会实时显示活跃 Agent，息屏无空轮询以节省电量。",
     "开启并订阅", () => changePush(h, "pushSubscribe"));
   if (state === "off") return enable();
   const pause = state !== "paused" ? cell("unplug","暂停接收", () => changePush(h,"pushPause")) : "";
@@ -699,6 +699,55 @@ function notificationSettings() {
       if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
     }, { on });
   };
+  const notifyDoneOn = localStorage.notifyDone !== "0" && (window.Android?.notifyDone?.() ?? true);
+  const triggerGroup = settingGroup(
+    settingRow("等待回应或出错", null, { value: "始终" }) +
+      settingRow("已完成", () => {
+        const next = !notifyDoneOn;
+        localStorage.notifyDone = next ? "1" : "0";
+        window.Android?.setNotifyDone?.(next);
+        if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
+      }, { on: notifyDoneOn }),
+    "提醒时机",
+    "关闭「已完成」后，仅在 Agent 等待回应或出错时弹出提醒，超级岛仍实时显示状态。",
+  );
+  const hasChannelTools = typeof window.Android?.alertChannelHeadsUp === "function";
+  const superIslandOn = localStorage.superIsland !== "0" && (window.Android?.superIsland?.() ?? true);
+  const channelGroup = hasChannelTools
+    ? settingGroup(
+        settingRow("超级岛胶囊", () => {
+          const next = !superIslandOn;
+          localStorage.superIsland = next ? "1" : "0";
+          window.Android?.setSuperIsland?.(next);
+          if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
+        }, { on: superIslandOn }) +
+          settingRow("弹窗横幅设置", () => call("alertChannelSettings"), {
+            value: window.Android.alertChannelHeadsUp() ? "已高优" : "需开启",
+            indicator: "outside",
+          }) +
+          settingRow("锁屏与超级岛设置", () => call("liveChannelSettings"), { indicator: "outside" }) +
+          settingRow("3 秒后发送测试弹窗", async () => {
+            if (requestingNotifications) return;
+            requestingNotifications = true;
+            try {
+              if ((await call("permission")) !== true || !allowed("notify")) {
+                toast("通知权限或弹窗通道已关闭，请在系统设置中允许");
+                return;
+              }
+            } finally {
+              requestingNotifications = false;
+            }
+            toast("3 秒后发送测试弹窗，现在可切回桌面或锁屏");
+            call("testNotify", {
+              delayMs: 3000,
+              title: "project_code · pi",
+              text: "已完成（测试弹窗）",
+            }).catch(showError);
+          }),
+        "弹窗与超级岛",
+        "关闭「超级岛胶囊」后，顶部不再挂黑胶囊，仅保留锁屏卡片与弹窗提醒。小米 HyperOS 需在系统设置中开启悬浮通知、锁屏通知并将省电策略设为无限制。",
+      )
+    : "";
   settingsPage(
     "通知",
     settingGroup(
@@ -706,9 +755,12 @@ function notificationSettings() {
         (window.Android && (!allowed("notify") || !allowed("agentStatus"))
           ? settingRow("系统通知设置", () => call("notificationSettings"), { indicator: "outside" })
           : ""),
-      "Agent 状态",
-      "运行时状态通知仅在前台检测。状态摘要停止更新 90 秒后消失。接收提醒需要系统通知权限。",
-    ) + subscriptions,
+      "Agent 通知",
+      "运行时状态通知在状态变化时弹窗提醒（正在查看的 Agent 不重复弹）。未开后台推送时可按需开启状态摘要。",
+    ) +
+      triggerGroup +
+      subscriptions +
+      channelGroup,
   );
   if (subscriptions) {
     const page = main.querySelector(".sTop");

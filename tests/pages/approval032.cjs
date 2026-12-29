@@ -72,7 +72,7 @@ function connectFixture({text, kind, backend, serial, cwd="/fixture", session=tr
     const ok = value=>reply(n,value);
     const reject = error=>reply(n,null,error);
     const unexpected = () => { f.unexpected.push([op,method,cmd]); reject("unexpected fixture call"); };
-    if (op==="resize" || op==="close") return ok(true);
+    if (op==="resize" || op==="close" || (op==="rpc" && method==="agent.focus")) return ok(true);
     if (id!==host.id) return unexpected();
     f.events.push(method || op);
     if (op==="open" && f.allowOpen) return ok(true);

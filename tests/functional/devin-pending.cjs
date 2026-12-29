@@ -218,5 +218,5 @@ async function main(){
 main().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{
   try {tmux("kill-server");} catch {}
   db?.close();
-  fs.rmSync(root,{recursive:true,force:true});
+  fs.rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:100});
 });

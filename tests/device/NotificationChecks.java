@@ -179,8 +179,8 @@ final class NotificationChecks {
       waitWindow(t, true);
       t.eval("call('notify',{id:" + JSONObject.quote(ID) + ",text:" + JSONObject.quote(TEXT) + "});true");
       Notification n = await("foreground bridge notification", () -> active(manager));
-      if (!"agents".equals(n.getChannelId()) || !TEXT.equals(String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TEXT)))
-          || n.visibility != Notification.VISIBILITY_PRIVATE || (n.flags & Notification.FLAG_AUTO_CANCEL) == 0
+      if (!AgentStatus.ALERT_CHANNEL.equals(n.getChannelId()) || !TEXT.equals(String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TEXT)))
+          || n.visibility != Notification.VISIBILITY_PUBLIC || (n.flags & Notification.FLAG_AUTO_CANCEL) == 0
           || n.contentIntent == null || !main.getPackageName().equals(n.contentIntent.getCreatorPackage()))
         throw new AssertionError("Unexpected notification payload or PendingIntent");
       if (!ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)) throw new AssertionError("Home failed");

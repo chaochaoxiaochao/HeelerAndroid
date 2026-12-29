@@ -98,6 +98,8 @@ jobs:
       - name: Install plugin, verify events and usage, test v1–v3 codes and real expiry
         id: pair
         run: |
+          echo "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
+          ./gradlew --no-daemon --version >/dev/null
           export HEELER_HOST_KIT="$PWD/upstream" JSON_JAR="$PWD/build/host/json-20250517.jar"
           export PATH="$RUNNER_TEMP:/usr/sbin:$PATH"
           # Keep OpenSSH sockets within Unix path limits. Never archive the test home.
@@ -201,11 +203,12 @@ jobs:
       - name: Check history, concurrent resumes and APK over SSH on tmux 3.4 and 3.5a
         run: bash ci/resume-matrix.sh
 
-      - name: Check native encoding and Java fallback
+      - name: Check native encoding, host session state machine and Java fallback
         run: |
           mkdir -p build/ci/logs
           KOTLIN_LIB="$(echo "${GRADLE_USER_HOME:-$HOME/.gradle}"/wrapper/dists/gradle-8.9-bin/*/gradle-8.9/lib)"
           KOTLIN_LIB="$KOTLIN_LIB" bash cpp/test-host.sh 2>&1 | tee build/ci/logs/jni.txt
+          KOTLIN_LIB="$KOTLIN_LIB" bash tests/functional/host-session-test.sh 2>&1 | tee build/ci/logs/host-session.txt
 
       - name: Check Kotlin subscription, heartbeat, reconnect and removal over OpenSSH
         run: |
