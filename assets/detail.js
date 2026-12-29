@@ -703,7 +703,7 @@ function stopDetail(keepWarm = false) {
     terminal?.dispose();
     // Refresh true ANSI-colored preview in the background after detaching so
     // the next entry paints real theme colors instead of stripped monochrome text.
-    if (refreshHost && refreshId && window.Android) {
+    if (tid && refreshHost && refreshId && hosts.includes(refreshHost) && window.Android) {
       rpc(refreshHost, "agent.read", { target: refreshId, source: "visible", format: "ansi", strip_ansi: false })
         .then((res) => {
           const text = res?.read?.text;
