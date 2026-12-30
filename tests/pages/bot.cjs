@@ -33,7 +33,7 @@ function installBridge() {
         ],
       }),
       task(2, "修登录闪退", "admin", "bot/2-fix-login", "awaiting_user", {diff: {files: 1, added: 14, removed: 6}}),
-      task(3, "更新安装说明", "docs-site", "bot/3-install-guide", "running", {diff: {files: 1, added: 18, removed: 4}}),
+      task(3, "更新安装说明", "docs-site", "bot/3-install-guide", "running", {doing: "正在改 install.md", diff: {files: 1, added: 18, removed: 4}}),
       task(4, "后台换登录", "admin", "bot/4", "running", {big: true, steps: [
         {index: 1, text: "先搭登录接口", status: "passed", result: "接口好了"}, {index: 2, text: "再换页面", status: "running", result: null}, {index: 3, text: "清理旧代码", status: "pending", result: null}]}),
       task(5, "推个分支", "admin", "bot/5", "awaiting_user"),
@@ -81,6 +81,7 @@ function installBridge() {
       if (op === "rpc") return ok({read: {text: ""}});
       if (op === "coreRpc") {
         if (f.failed) { f.failed--; return no("connection refused"); }
+        if (f.slow?.[p.method]) { const wait = f.slow[p.method].shift(), old = structuredClone(methods[p.method](p.params)); if (wait) return void setTimeout(() => ok(old), wait); }
         if (p.method === "events.wait") { if (p.params.since !== f.seq || p.params.chat !== f.chat) return ok({}); return void f.waiting.push(() => ok({})); }
         return methods[p.method] ? ok(methods[p.method](p.params)) : no("no method " + p.method);
       }
@@ -147,6 +148,39 @@ function installBridge() {
     await p.getByText("还有一件事。").waitFor();
     assert.equal(await p.locator(T("sendback-text")).inputValue(), "名字不对", "a refresh keeps what was typed");
     assert.equal(await p.evaluate(() => document.activeElement.dataset.testid), "sendback-text", "and the focus");
+    // A card above goes away while the user types in the one below.
+    const face = () => p.locator(".botTop .botAvatar").getAttribute("data-mood");
+    assert.equal(await face(), "look", "the bot looks at what waits");
+    const choice = T("card-choice") + " " + T("choice-text");
+    await p.locator(choice).fill("都不要");
+    await p.locator(choice).evaluate((e) => { e.setSelectionRange(1, 1); window.typed = e; });
+    await p.evaluate(() => { window.kept = fixture.tasks[0].status; fixture.tasks[0].status = "running"; fixture.change(); });
+    await p.locator(merge).waitFor({state: "detached"});
+    assert.deepEqual(await p.evaluate(() => [document.activeElement === typed, typed.value, typed.selectionStart]), [true, "都不要", 1], "typing goes on when another card leaves");
+    await p.evaluate(() => { fixture.tasks[0].status = kept; fixture.change(); });
+    await see(merge);
+    // A card that is back before it has folded away exists once.
+    await p.evaluate(() => { const b = hosts[0].bot, t = b.tasks[0]; t.status = "running"; paintBot(); t.status = "awaiting_merge"; paintBot(); });
+    assert.equal(await p.locator(merge).count(), 1);
+    // A merge that is under way asks for nothing.
+    await p.evaluate(() => { fixture.tasks[0].merging = true; fixture.change(); });
+    await p.locator(merge + ".calm").waitFor();
+    assert.equal(await p.locator(merge + " button" + T("merge-confirm")).count(), 0);
+    assert.match(await text("#botBar"), /2 个等你/);
+    await shot("chat-merging");
+    await p.evaluate(() => { fixture.tasks[0].merging = false; fixture.change(); });
+    await see(merge + " button" + T("merge-confirm"));
+    // An answer that was asked for earlier arrives later.
+    await p.evaluate(async () => {
+      const h = hosts[0];
+      fixture.slow = {"bot.overview": [250]};
+      const old = readBot(h);
+      fixture.tasks[2].title = "更新安装说明 3";
+      await readBot(h);
+      await old;
+    });
+    assert.equal(await p.evaluate(() => hosts[0].bot.tasks[2].title), "更新安装说明 3", "an older answer never wins");
+    console.log("PASS Cards leave without disturbing others; late answers and running merges are told apart");
     await tap(T("choice-always"));
     assert.equal(await p.locator(T("choice-always")).getAttribute("aria-checked"), "true");
     await tap(`${T("choice-option")}[data-option-id="ignore"]`);
@@ -159,6 +193,8 @@ function installBridge() {
     await p.locator(merge).waitFor({state: "detached"});
     assert.deepEqual(await calls("task.merge"), [{id: 1}]);
     await p.getByText("「优惠券叠加算错」已合入 main").waitFor();
+    assert.equal(await face(), "happy");
+    await p.waitForFunction(() => document.querySelector(".botTop .botAvatar").dataset.mood === "working");
     console.log("PASS Choose with a rule, deny a push, merge; typed text survives refreshes");
 
     await p.evaluate(() => { fixture.failed = 99; });
@@ -182,7 +218,18 @@ function installBridge() {
     await tap(`${T("bot-task-row")}[data-task-id="4"]`);
     await see(`${T("task-page")}[data-task-id="4"]`);
     assert.match(await text(T("task-steps")), /第 2 步，共 3 步/);
+    assert.match(await text(T("task-state")), /进行中/);
     await shot("task-steps");
+    await tap(T("back"));
+    await tap(`${T("bot-task-row")}[data-task-id="3"]`);
+    assert.match(await text(T("task-state")), /正在改 install\.md/);
+    const state = await p.locator(T("task-state")).elementHandle();
+    await p.evaluate(() => { fixture.tasks[2].doing = "正在跑 npm test"; fixture.change(); });
+    await p.getByText("正在跑 npm test").waitFor();
+    assert.ok(await state.evaluate((e) => e.isConnected), "only the words change");
+    await shot("task-running");
+    await tap(T("back"));
+    await tap(`${T("bot-task-row")}[data-task-id="4"]`);
     await p.locator(T("task-composer")).fill("按钮放右边");
     await tap(T("task-send"));
     await p.getByText("按钮放右边").waitFor();
@@ -248,7 +295,7 @@ function installBridge() {
 
     await p.evaluate(() => { Object.assign(fixture.tasks[0], {status: "awaiting_merge"}); fixture.change(); go(0); openAgentNotification({host: "pc", backend: "bot", pane: "merge-1", kind: "bot"}); });
     await see(merge);
-    await p.emulateMedia({colorScheme: "light"});
+    await p.emulateMedia({colorScheme: "light", reducedMotion: "reduce"});
     await p.locator(":root.sLight").waitFor({state: "attached"});
     await shot("light-chat");
     await p.setViewportSize({width: 320, height: 568});

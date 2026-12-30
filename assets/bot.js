@@ -11,7 +11,7 @@ const botPage = () => botView?.stack.at(-1);
 const testid = (html, id, data = {}) => html.replace(/^<(\w+) /, (_, tag) => "<" + tag + ' data-testid="' + id + '" ' +
   Object.entries(data).map(([key, value]) => "data-" + key + '="' + esc(value) + '" ').join(""));
 const tbtn = (id, content, fn, cls = "", label = "", data) => testid(btn(content, fn, cls, label), id, data);
-const botAvatar = (size = "") => '<span class="botAvatar ' + size + '" aria-hidden="true"><i></i></span>';
+const botAvatar = (size = "", mood = "idle", host = "") => '<span class="botAvatar ' + size + '" data-mood="' + mood + '" data-face="' + esc(host) + '" aria-hidden="true"><i><u></u></i><i><u></u></i></span>';
 
 // What each state is called, and whether it waits for the user. Only those get the strong colour.
 const botStates = {
@@ -21,7 +21,7 @@ const botStates = {
 };
 const botLive = (t) => !["done", "merged", "stopped"].includes(t.status);
 const botState = (t) => t.merging ? ["正在合入", "running"] : botStates[t.status] || [t.status, "idle"];
-const botStatus = (t) => { const [name, tone] = botState(t); return '<span class="botStatus" style="color:' + color({ status: tone }) + '">' + name + "</span>"; };
+const botStatus = (t) => { const [name, tone] = botState(t); return '<span class="botStatus" style="color:' + (tone === "blocked" ? "var(--bot-amber)" : tone === "done" ? "var(--bot-done, var(--st-green))" : "var(--muted)") + '">' + name + "</span>"; };
 const botDiff = (t) => t.diff.files ? '<span class="botDiff">' + diff({ diff: [t.diff.added, t.diff.removed] }) + "</span>" : "";
 const botBranch = (t) => [t.project, t.branch].filter(Boolean).join(" • ");
 const lastReport = (t) => t.reports.at(-1);
@@ -29,11 +29,64 @@ const botPending = (b) => [
   ...b.decisions.map((d) => ({ kind: "decision", id: d.id, at: d.createdAt, d })),
   ...b.tasks.filter((t) => t.status === "awaiting_merge").map((t) => ({ kind: "merge", id: t.id, at: lastReport(t)?.at || t.updatedAt, t })),
 ].sort((a, b) => a.at - b.at);
+// A merge that is under way keeps its card but needs nobody.
+const botWaits = (b) => botPending(b).filter((p) => !p.t?.merging);
 const taskOf = (b, id) => b.tasks.find((t) => t.id === id);
 const botClock = (at) => {
   const d = new Date(at), today = new Date().toDateString() === d.toDateString();
   return today ? d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0") : (d.getMonth() + 1) + "/" + d.getDate();
 };
+
+
+// ---- the face: what it does says what the bot does ----
+const botMoves = () => !matchMedia("(prefers-reduced-motion:reduce)").matches;
+const botEase = "cubic-bezier(.22,1,.36,1)";
+function botMood(h) {
+  const b = h.bot;
+  if (!h.online || b.error) return "off";
+  if (b.react) return b.react;
+  if (b.busy || b.sending.some((m) => !m.failed)) return "thinking";
+  if (botView?.host === h && $(".botComposer.nonempty")) return "listen";
+  if (botWaits(b).length) return "look";
+  return b.tasks.some((t) => botState(t)[1] === "running") ? "working" : "idle";
+}
+/** A short reaction; afterwards the face shows the state again. */
+function botReact(h, mood, ms) {
+  const b = h.bot;
+  clearTimeout(b.reacting);
+  b.react = mood;
+  b.reacting = setTimeout(() => { b.react = ""; paintFace(h); }, ms);
+  paintFace(h);
+}
+/** Every face of this host's bot that is on screen: home, page header, empty conversation. */
+function paintFace(h) {
+  if (!h.bot) return;
+  const mood = botMood(h);
+  for (const face of main.querySelectorAll('.botAvatar[data-face="' + CSS.escape(h.id) + '"]')) if (face.dataset.mood !== mood) turnFace(face, mood);
+}
+function turnFace(face, mood) {
+  face.dataset.mood = mood;
+  delete face.dataset.look;
+  if (!botMoves()) return;
+  if (mood === "sent") face.animate([{}, { transform: "translateY(-9%)" }, {}], { duration: 300, easing: "ease-in-out" });
+  if (mood === "happy") face.animate([{}, { transform: "translateY(-10%) scale(1.09)" }, {}], { duration: 440, easing: "ease-in-out" });
+}
+// Partners look grey, and amber while they wait for the user. Their eyes tell the rest.
+const partnerFace = (t, size = "") => {
+  const tone = botState(t)[1];
+  return botAvatar("partner " + size + (tone === "blocked" ? " waits" : ""), { blocked: "look", running: "working", done: "happy" }[tone] || "sleep");
+};
+// Blinks and glances. Timed here, not as endless CSS animations, so that a resting face costs no frames.
+setInterval(() => {
+  if (document.hidden || !botMoves()) return;
+  for (const face of document.querySelectorAll('.botAvatar:is([data-mood="idle"],[data-mood="look"],[data-mood="listen"],[data-mood="working"])')) {
+    const dice = Math.random(), works = face.dataset.mood === "working";
+    if (dice < .22) for (const eye of face.querySelectorAll("u")) eye.animate([{}, { transform: "scaleY(.08)" }, {}], { duration: 190, easing: "ease-in-out" });
+    else if (works) face.dataset.look = (+(face.dataset.look || 0) + 1 + Math.floor(Math.random() * 2)) % 3;
+    else if (dice < .32) face.dataset.look = Math.floor(Math.random() * 3);
+    else if (dice > .8) delete face.dataset.look;
+  }
+}, 900);
 
 // ---- data ----
 function noteBot(h, present) {
@@ -64,19 +117,24 @@ async function followBot(h) {
   }
 }
 async function readBot(h) {
-  const b = h.bot, view = botView?.host === h ? botPage() : null;
+  const b = h.bot, view = botView?.host === h ? botPage() : null, turn = b.asked = (b.asked || 0) + 1;
   const page = view?.page === "chat" ? {} : view?.page === "task" ? { task: view.id } : null;
   const [overview, chat] = await Promise.all([botCall(h, "bot.overview"), page && botCall(h, "chat.list", page)]);
+  // Several reads can be under way. An older answer never replaces a newer one.
+  if (h.bot !== b || turn < (b.answered || 0)) return;
+  b.answered = turn;
+  const finished = b.loaded && overview.tasks.some((t) => botStates[t.status]?.[1] === "done" && botLive(taskOf(b, t.id) || t));
   Object.assign(b, overview, { error: "", loaded: true });
   if (chat) {
     if (page.task) b.taskChat = { id: page.task, ...chat };
     else {
-      Object.assign(b, { messages: chat.messages, forwards: chat.forwards, busy: chat.busy });
+      Object.assign(b, { messages: chat.messages, forwards: chat.forwards, busy: chat.busy, chatLoaded: true });
       const known = new Set(chat.messages.map((m) => m.text));
       b.sending = b.sending.filter((m) => m.failed || !known.has(m.text));
     }
   }
-  for (const task of b.tasks) if (task.status !== "awaiting_merge") delete botInputs["merge-" + task.id];
+  for (const task of b.tasks) if (task.status !== "awaiting_merge") delete botInputs[h.id + "-merge-" + task.id];
+  if (finished) botReact(h, "happy", 1900);
   if (botView?.host === h) paintBot();
   else if (activeView() === "tab" && tab === 0) refresh();
 }
@@ -99,17 +157,19 @@ function openBot(h, page = "chat", id) {
 }
 function pushBot(page, id) {
   botView.stack.push({ page, id });
-  showBot();
+  showBot(1);
 }
-function showBot() {
+function showBot(from = 0) {
+  toast(""); // it was about the page before
   main.className = "";
   paintBot();
+  if (from && botMoves()) $("#botList")?.animate([{ opacity: 0, transform: "translateX(" + from * 24 + "px)" }, {}], { duration: 240, easing: botEase });
   readBot(botView.host).catch(() => {});
 }
 function botBack() {
   if (!botView) return false;
   botView.stack.pop();
-  if (botView.stack.length) showBot();
+  if (botView.stack.length) showBot(-1);
   else { botView = null; main.className = ""; render(); }
   return true;
 }
@@ -126,8 +186,15 @@ async function openBotNotification({ host, pane }) {
 // ---- keyed painting: cards keep their inputs and focus while other rows change ----
 const botInputs = {};
 function botReconcile(box, items) {
-  const old = new Map([...box.children].map((el) => [el.dataset.key, el]));
-  let next = box.firstElementChild;
+  const old = new Map(botRows(box).map((el) => [el.dataset.key, el])), keys = new Set(items.map((x) => x.key));
+  for (const el of [...box.children]) if (el.leaving && keys.has(el.dataset.key)) el.gone();
+  // Only what arrives while the user looks moves. A message that was just sent already did.
+  const moves = box.settled && botMoves();
+  const arrived = [];
+  // First let go of what is gone, so that no other row moves and no input loses its focus.
+  for (const [key, el] of old) if (!keys.has(key)) botLeave(el, moves);
+  const skip = (el) => { while (el?.leaving) el = el.nextElementSibling; return el; };
+  let next = skip(box.firstElementChild);
   for (const { key, sig, html } of items) {
     let el = old.get(key);
     old.delete(key);
@@ -140,16 +207,35 @@ function botReconcile(box, items) {
         input.value = botInputs[input.dataset.draft] || "";
         input.oninput = () => { botInputs[input.dataset.draft] = input.value; };
       }
-      const focused = el?.contains(document.activeElement) && document.activeElement.dataset.draft;
-      if (el) { if (next === el) next = el.nextElementSibling; mount(el, ""); el.replaceWith(fresh); }
+      const typing = el?.contains(document.activeElement) && document.activeElement.dataset.draft ? document.activeElement : null;
+      const focused = typing?.dataset.draft, caret = [typing?.selectionStart, typing?.selectionEnd];
+      if (el) { if (next === el) next = skip(el.nextElementSibling); mount(el, ""); el.replaceWith(fresh); }
+      else if (!fresh.querySelector(".botSaid:not(.sending),.botTime")) arrived.push(fresh);
       el = fresh;
-      if (focused) el.querySelector('[data-draft="' + focused + '"]')?.focus();
+      const again = focused && el.querySelector('[data-draft="' + CSS.escape(focused) + '"]');
+      if (again) { again.focus({ preventScroll: true }); again.setSelectionRange(...caret); }
     }
-    if (el === next) next = next.nextElementSibling;
+    if (el === next) next = skip(next.nextElementSibling);
     else box.insertBefore(el, next);
   }
-  for (const el of old.values()) { mount(el, ""); el.remove(); }
+  // One or two new rows rise in. More than that is history or a reconnect: show it at once. Rows are visible and usable from the start.
+  if (moves && arrived.length < 4) for (const el of arrived) {
+    el.className = "botNew";
+    el.animate([{ opacity: .35, transform: "translateY(14px)" }, {}], { duration: 380, easing: botEase });
+  }
 }
+/** Removes a row. A card that is dealt with folds away where it stands; it is out of use at once. */
+function botLeave(el, moves) {
+  el.gone = () => { mount(el, ""); el.remove(); };
+  // WebView before 102 has no inert: without it a folding card could still be used.
+  if (!moves || !el.querySelector(".botCard") || !("inert" in HTMLElement.prototype)) return el.gone();
+  el.leaving = el.inert = true;
+  for (const b of el.querySelectorAll("[data-action]")) { actions.delete(+b.dataset.action); delete b.dataset.action; }
+  el.style.overflow = "hidden";
+  const box = el.parentElement, done = () => { if (!el.isConnected) return; el.gone(); if (box.stick !== false && box.id === "botList") botToBottom(); };
+  el.animate([{ height: el.offsetHeight + "px" }, { height: 0, marginBottom: 0, opacity: 0, transform: "scale(.96)" }], { duration: 260, easing: botEase, fill: "forwards" }).finished.then(done, done);
+}
+const botRows = (box) => [...box.children].filter((el) => !el.leaving);
 const botItem = (key, data, html) => ({ key, sig: JSON.stringify(data), html });
 const botDraftInput = (id, key, placeholder) => '<input data-testid="' + id + '" data-draft="' + key + '" placeholder="' + placeholder + '" enterkeyhint="send">';
 const takeBotDraft = (key, empty) => {
@@ -168,9 +254,12 @@ function paintBot() {
     nav.hidden = true;
     mount(main, botPages[view.page].frame(h, view));
     main.scrollTop = 0;
-    bindComposer(h, view);
+    bindComposer(h);
   }
   botPages[view.page].paint(h, b, view);
+  // What the first complete read brings is not news.
+  if (b.loaded && $("#botList") && (view.page === "chat" ? b.chatLoaded : view.page !== "task" || b.taskChat?.id === view.id)) $("#botList").settled = true;
+  paintFace(h);
   const note = $("#botNote");
   const text = !h.online ? "连接断开了，正在重连。电脑上的任务不受影响。" : b.error ? "bot 服务没有响应，正在重试。" : b.loaded && b.ready === false ? "bot 正在启动…" : "";
   if (note && note.textContent !== text) note.textContent = text;
@@ -191,22 +280,26 @@ const botComposer = (page) => {
     '<textarea id="botDraft" data-testid="' + input + '" rows="1" placeholder="' + hint + '"></textarea>' +
     ib("mic", dictateToBot, "语音", "round") + tbtn(send, icon("arrow-up"), sendToBot, "round botGo", "发送") + "</div>";
 };
-function bindComposer(h, view) {
+const sayKey = () => "say-" + botView.host.id + "-" + botPage().page + (botPage().id ?? "");
+function bindComposer(h) {
   const d = $("#botDraft");
   if (!d) return;
-  const key = "say-" + h.id + "-" + view.page + (view.id ?? "");
+  const key = d.dataset.key = sayKey();
   d.value = botInputs[key] || "";
   d.oninput = () => {
     botInputs[key] = d.value;
     d.style.height = "24px";
     d.style.height = Math.min(120, d.scrollHeight) + "px";
     d.closest(".botComposer").classList.toggle("nonempty", !!d.value.trim());
+    if (h.bot) paintFace(h);
   };
   d.oninput();
 }
-function addToDraft(text) {
+/** Speech and uploads finish later: the text goes where it was started, also when another page is open by then. */
+function addToDraft(text, key) {
   const d = $("#botDraft");
-  if (!d || !text) return;
+  if (!text) return;
+  if (d?.dataset.key !== key) { botInputs[key] = (botInputs[key] || "") + text; return; }
   d.setRangeText(text, d.selectionStart, d.selectionEnd, "end");
   d.oninput();
   d.focus();
@@ -214,22 +307,24 @@ function addToDraft(text) {
 async function dictateToBot() {
   if (!await voiceConsent()) return;
   if (!window.Android) return toast("需要 Android 语音服务");
-  addToDraft(await call("speech"));
+  const key = sayKey();
+  addToDraft(await call("speech"), key);
 }
-const botUploads = new Set();
+const botUploads = new Map(); // token -> the draft it belongs to
 const paneUpload = window.uploadEvent;
 window.uploadEvent = (token, event) => {
   if (!botUploads.has(token)) return paneUpload(token, event);
+  const key = botUploads.get(token);
   if (event.path || event.error) botUploads.delete(token);
-  if (event.path) { addToDraft(event.path + " "); toast("附件已上传"); }
+  if (event.path) { addToDraft(event.path + " ", key); toast("附件已上传"); }
   if (event.error) toast("上传失败：" + event.error);
 };
 function attachToBot() {
   const pick = (op) => async () => {
-    const { host } = botView;
+    const { host } = botView, key = sayKey();
     dismiss();
     const files = await call(op, { id: host.id });
-    for (const file of Array.isArray(files) ? files : []) botUploads.add(file.token);
+    for (const file of Array.isArray(files) ? files : []) botUploads.set(file.token, key);
     if (files?.length) toast("正在上传…");
   };
   sheet("添加附件", card(cell("camera", "拍照", pick("camera")) + cell("image", "从相册选择", pick("photos"), arrow, "图片与视频") +
@@ -245,9 +340,10 @@ async function sendToBot() {
   if (view.page === "task") {
     try { await botAct("task.message", { id: view.id, text, key: message.key }); }
     catch (e) { if (!d.value) { d.value = text; d.oninput(); } throw e; }
-    return toast("已送到负责这个任务的对话");
+    return;
   }
   h.bot.sending.push(message);
+  botReact(h, "sent", 460);
   if (view.page === "schedule") { botView.stack = [{ page: "chat" }]; showBot(); } else paintBot();
   botToBottom(true);
   await deliverToBot(h, message);
@@ -260,6 +356,7 @@ async function deliverToBot(h, message) {
 }
 
 // ---- cards ----
+const botDots = '<span class="botTyping"><i></i><i></i><i></i></span>';
 const botTick = (text) => '<div class="botTick">' + icon("check") + "<span>" + esc(text) + "</span></div>";
 const linkRow = (html, fn, label) => btn('<span class="grow">' + html + "</span>" + icon("chevron-right"), fn, "botLink", label);
 const botFiles = (t) => t.diff.files + " 个文件 " + diff({ diff: [t.diff.added, t.diff.removed] });
@@ -268,25 +365,29 @@ const reviewLine = (t) => t.finalReview ? "总审通过" : t.review ? "审查做
 const ownDecisions = (t) => t.decisions.filter((d) => d.by === "bot");
 
 function mergeCard(t) {
-  const key = "merge-" + t.id, mine = ownDecisions(t).filter((d) => d.status === "answered").length;
-  return '<section class="botCard" data-testid="card-merge" data-task-id="' + t.id + '"><h2>' + esc(t.title) + "</h2>" +
+  const key = botView.host.id + "-merge-" + t.id, mine = ownDecisions(t).filter((d) => d.status === "answered").length;
+  return '<section class="botCard' + (t.merging ? " calm" : "") + '" data-testid="card-merge" data-task-id="' + t.id + '"><h2>' + esc(t.title) + "</h2>" +
     '<p class="botSummary selectable">' + esc(lastReport(t)?.summary || "") + "</p>" +
     [checkLine(t), reviewLine(t)].filter(Boolean).map(botTick).join("") +
     (t.notice ? '<p class="botNotice">' + esc(t.notice) + "</p>" : "") +
     '<div class="botLinks">' + (mine ? linkRow("替你定了 " + mine + " 件事", () => pushBot("task", t.id)) : "") +
     linkRow(botFiles(t), () => pushBot("diff", t.id), "看改动") + "</div>" +
-    tbtn("merge-confirm", t.merging ? "正在合入…" : "合入 " + esc(t.base), () => botAct("task.merge", { id: t.id }), "botPrimary" + (t.merging ? " busy" : "")) +
+    (t.merging ? '<div class="botMerging" data-testid="merge-confirm" role="status">' + botDots + "正在合入 " + esc(t.base) + "，合入前会再跑一次检查</div></section>"
+      : tbtn("merge-confirm", "合入 " + esc(t.base), () => botAct("task.merge", { id: t.id }), "botPrimary") +
     '<div class="botReply">' + botDraftInput("sendback-text", key, "哪里不对，告诉它") +
     tbtn("sendback-send", "退回", async () => {
       await botAct("task.sendBack", { id: t.id, reason: takeBotDraft(key, "先写哪里不对") });
       delete botInputs[key];
       toast("已退回，伙伴接着改");
-    }, "botSecondary") + "</div></section>";
+    }, "botSecondary") + "</div></section>");
 }
 function choiceCard(d, t) {
-  const key = "choice-" + d.id;
+  const key = botView.host.id + "-choice-" + d.id;
   let always = false;
-  const answer = (params) => botAct("decision.answer", { id: d.id, ...params, ...(always ? { always } : {}) });
+  const answer = async (params) => {
+    await botAct("decision.answer", { id: d.id, ...params, ...(always ? { always } : {}) });
+    delete botInputs[key];
+  };
   return '<section class="botCard" data-testid="card-choice" data-decision-id="' + d.id + '">' +
     (t ? '<div class="botAbout">' + esc(t.title) + "</div>" : "") + '<h2 class="selectable">' + esc(d.question) + "</h2>" +
     d.options.map((o) => tbtn("choice-option", '<span class="grow"><b>' + esc(o.label) + "</b>" +
@@ -320,32 +421,47 @@ const pendingItem = (b, p) => p.kind === "merge" ? botItem("merge-" + p.id, p.t,
 
 // ---- conversation ----
 const botSaid = (m) => m.role === "user" ? '<div class="botSaid selectable">' + esc(m.text) + "</div>"
-  : m.error ? '<p class="botNotice">模型报错：' + esc(m.error) + "</p>" : '<div class="botText selectable">' + formatChat(m.text) + "</div>";
+  : m.error ? '<p class="botNotice">模型报错：' + esc(m.error) + "</p>" : '<div class="botText botBubble selectable">' + formatChat(m.text) + "</div>";
+/** One line about everything under way, and whether anything moves. */
+function botLine(b) {
+  const works = b.tasks.filter((t) => botState(t)[1] === "running"), waits = botWaits(b).length, rest = b.tasks.filter((t) => t.status === "queued").length;
+  if (works.length === 1 && !waits && !rest) return [works[0].title + "：" + botDoing(works[0]), true];
+  const parts = [works.length && works.length + " 个进行中", waits && waits + " 个等你", rest && rest + " 个排队"].filter(Boolean);
+  return [parts.join(" · ") || (b.tasks.some(botLive) ? "有任务没结束" : "现在没有任务"), !!works.length];
+}
 const botOutcome = { merged: "已合入 ", stopped: "已停下，分支保留" };
 function chatItems(b) {
+  const waits = botPending(b), sending = b.sending.map((m) => ({ at: m.at, row: botItem("s-" + m.key, [m.text, m.failed], () => '<div class="botSaid sending">' + esc(m.text) + "</div>" +
+    (m.failed ? btn("没发出去，点这里重试", () => deliverToBot(botView.host, m), "botRetry") : "")) }));
   const rows = [
+    // Without a card below, a message being sent already stands where it will stay.
+    ...(waits.length ? [] : sending),
     ...b.messages.map((m) => ({ at: m.at, row: botItem("m-" + m.id, m, () => botSaid(m)) })),
     ...b.forwards.map((f) => ({ at: f.at, row: botItem("f-" + f.at, f, () => tbtn("bot-forwarded", icon("arrow-right") + "已转给「" + esc(f.title) + "」", () => pushBot("task", f.taskId), "botEvent")) })),
     ...b.tasks.filter((t) => botOutcome[t.status]).map((t) => ({ at: t.updatedAt, row: botItem("o-" + t.id, [t.title, t.status], () =>
       btn(icon(t.status === "merged" ? "check" : "power") + "「" + esc(t.title) + "」" + botOutcome[t.status] + (t.status === "merged" ? esc(t.base) : ""), () => pushBot("task", t.id), "botEvent")) })),
-  ].sort((x, y) => x.at - y.at).map((x) => x.row);
+  ].sort((x, y) => x.at - y.at).flatMap((x, i, all) => {
+    // The time stands above the first row after a pause.
+    if (i && x.at - all[i - 1].at < 30 * 60000) return [x.row];
+    const today = new Date().toDateString() === new Date(x.at).toDateString();
+    return [botItem("at-" + x.at, today, () => '<div class="botTime">' + (today ? "今天 " : botClock(x.at) + " ") + new Date(x.at).toTimeString().slice(0, 5) + "</div>"), x.row];
+  });
   // Whatever waits for the user stays last, next to the thumb.
-  return [...rows, ...botPending(b).map((p) => pendingItem(b, p)),
-    ...b.sending.map((m) => botItem("s-" + m.key, [m.text, m.failed], () => '<div class="botSaid sending">' + esc(m.text) + "</div>" +
-      (m.failed ? btn("没发出去，点这里重试", () => deliverToBot(botView.host, m), "botRetry") : ""))),
-    ...(b.busy ? [botItem("busy", 1, () => '<div class="botTyping" aria-label="Bot 正在处理"><i></i><i></i><i></i></div>')] : [])];
+  return [...rows, ...waits.map((p) => pendingItem(b, p)), ...(waits.length ? sending.map((x) => x.row) : []),
+    ...(b.busy ? [botItem("busy", 1, () => '<div class="botThinking" role="status">' + botDots + "<span>正在想</span></div>")] : [])];
 }
 function botToBottom(force) {
   const box = $("#botList");
   if (!box || !force && box.stick === false) return;
   // A card taller than the screen starts at its title: the result comes first.
-  const last = box.lastElementChild, tall = last?.querySelector(".botCard") && last.offsetHeight > box.clientHeight - 24;
+  const last = botRows(box).at(-1), tall = last?.querySelector(".botCard") && last.offsetHeight > box.clientHeight - 24;
   if (tall && box.tallCard === last.dataset.key) return;
   box.tallCard = tall ? last.dataset.key : "";
   box.scrollTop = tall ? last.offsetTop - box.offsetTop - 6 : box.scrollHeight;
 }
 function stopAllSheet() {
   const h = botView.host, live = h.bot.tasks.filter(botLive);
+  toast("");
   sheet("全部停下？", "<p>" + live.length + " 个任务会马上停下：" + live.map((t) => "「" + esc(t.title) + "」").join("") + "。分支都会保留。</p>" +
     tbtn("stop-all-confirm", "全部停下", async () => {
       await botAct("task.stop", { all: true });
@@ -353,26 +469,47 @@ function stopAllSheet() {
       toast("都停下了");
     }, "primary danger") + btn("取消", dismiss, "plain"));
 }
+/** What happens with a task now, in a few words. */
+const botDoing = (t) => t.merging ? "合入前再跑一次检查" : {
+  queued: "前面的任务做完就开始", running: t.doing || "伙伴正在干活", reviewing: "伙伴交活了，正在检查和验收", awaiting_user: "有个问题要你定",
+  awaiting_merge: "做好了，看过就能合入", unconfirmed: "伙伴没有汇报，进终端看看", done: "做完了", merged: "已经在 " + t.base + " 里", stopped: "分支保留着",
+}[t.status] || "";
+/** The head of the task page: the partner's face, its state, and how far the task is. */
+function taskState(t) {
+  const [name, tone] = botState(t), over = tone === "done", held = ["stopped", "unconfirmed"].includes(t.status);
+  // Large tasks count their own steps, others the way from work to main. A task that changes nothing has no last part.
+  const names = t.steps.length ? null : ["干活", "验收", ...(t.branch ? ["合入"] : [])];
+  const now = t.steps.length ? t.steps.findIndex((s) => s.status !== "passed") : { running: 0, awaiting_user: 0, reviewing: 1, awaiting_merge: 2 }[t.status] ?? -1;
+  const passed = (i) => over || (t.steps.length ? t.steps[i].status === "passed" : i < now);
+  const parts = (names || t.steps).map((x, i) => '<span class="' + (passed(i) ? "passed" : i === now && !held && t.status !== "queued" ? tone === "blocked" ? "waits" : "running" : "") + '"><i></i>' + (names ? "<em>" + x + "</em>" : "") + "</span>").join("");
+  return '<section class="botState" data-testid="task-state" data-status="' + t.status + '">' + partnerFace(t, "big") +
+    '<div class="grow clip"><b class="' + tone + '">' + name + '</b><small class="clip' + (tone === "running" ? " botShine" : "") + '">' + esc(botDoing(t)) + "</small></div>" +
+    '<span class="botSince">' + botClock(t.createdAt) + " 开始" + (t.returns ? "<br>退回过 " + t.returns + " 次" : "") + '</span><div class="botTrack" aria-hidden="true">' + parts + "</div></section>";
+}
 const botPages = {
   chat: {
-    frame: () => '<header class="botTop">' + backButton() + '<div class="botWho">' + botAvatar() + "<b>Bot</b></div>" +
+    frame: () => '<header class="botTop">' + backButton() + '<div class="botWho">' + botAvatar("", botMood(botView.host), botView.host.id) + "<b>Bot</b></div>" +
       testid(ib("clock", () => pushBot("activity"), "Bot 的动态", "round"), "bot-activity-open") + "</header>" +
-      '<div id="botBar" hidden></div>' + botListHTML("botChat").replace("<div ", '<div data-testid="bot-chat" ') + botComposer("chat"),
+      '<div id="botBar"></div>' + botListHTML("botChat").replace("<div ", '<div data-testid="bot-chat" ') + botComposer("chat"),
     paint(h, b) {
-      const box = $("#botList"), live = b.tasks.filter(botLive), bar = $("#botBar");
+      const box = $("#botList"), bar = $("#botBar");
       box.onscroll ??= () => { box.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60; };
-      const count = live.length + "";
-      bar.hidden = !live.length;
-      if (bar.dataset.count !== count) {
-        bar.dataset.count = count;
-        mount(bar, "<span>" + live.length + " 个任务没结束</span>" + tbtn("bot-stop-all", "全部停下", stopAllSheet));
+      // Always there, so that nothing below jumps when the first task starts.
+      const live = b.tasks.filter(botLive).length, line = b.loaded ? botLine(b) : ["", false], sum = JSON.stringify([line, !live]);
+      if (bar.dataset.sum !== sum) {
+        const known = bar.dataset.live === String(!!live) && bar.querySelector(".botLine");
+        bar.dataset.sum = sum;
+        bar.dataset.live = !!live;
+        const words = (line[1] ? '<i class="botDot botPulse"></i>' : "") + esc(line[0]);
+        if (known) known.innerHTML = words;
+        else mount(bar, '<span class="botLine clip">' + words + "</span>" + (live ? tbtn("bot-stop-all", "全部停下", stopAllSheet) : ""));
       }
       const items = chatItems(b);
-      if (!items.length && b.loaded) items.push(botItem("empty", 1, () => empty("sparkles", "说一句话就能派活", "Bot 会找到项目、启动伙伴、盯进度，需要你定的事会出现在这里。")));
+      if (!items.length && b.chatLoaded) items.push(botItem("empty", 1, () => '<div class="empty">' + botAvatar("large", botMood(h), h.id) + "<b>说一句话就能派活</b><p>Bot 会找到项目、启动伙伴、盯进度，需要你定的事会出现在这里。</p></div>"));
       botReconcile(box, items);
       if (botView.focus && b.loaded) {
-        const card = [...box.children].find((el) => el.dataset.key === botView.focus);
-        if (card || ++botView.focusTries > 3) { botView.focus = ""; box.stick = false; card?.scrollIntoView({ block: "center" }); return; }
+        const card = botRows(box).find((el) => el.dataset.key === botView.focus);
+        if (card || ++botView.focusTries > 3) { botView.focus = ""; box.stick = false; card?.scrollIntoView({ block: card.offsetHeight > box.clientHeight - 24 ? "start" : "center" }); return; }
         botView.focusTries ??= 0;
       }
       botToBottom();
@@ -392,11 +529,12 @@ const botPages = {
       const step = t.steps.find((s) => s.status === "running"), passed = t.steps.filter((s) => s.status === "passed").length;
       const progress = t.finalReview ? "全部 " + t.steps.length + " 步做完了" : step ? "第 " + step.index + " 步，共 " + t.steps.length + " 步" : "完成 " + passed + " 步，共 " + t.steps.length + " 步";
       botReconcile($("#botList"), [
+        botItem("state", [t.status, t.merging, t.returns, t.steps.map((s) => s.status), t.finalReview, t.base], () => taskState(t)),
         botItem("goal", t.goal, () => '<div class="botFrom">' + botAvatar("small") + '由 Bot 发出</div><div class="botSaid goal selectable">' + esc(t.goal) + "</div>"),
-        botItem("result", [report, t.status, t.notice, t.merging], () => '<div class="botText selectable"><p>' + botStatus(t) + "</p>" +
-          (report ? formatChat(report.summary) : "<p>伙伴还没有汇报。</p>") + (t.notice ? '<p class="botNotice">' + esc(t.notice) + "</p>" : "") + "</div>"),
+        ...(report || t.notice ? [botItem("result", [report, t.notice], () => '<div class="botText selectable">' +
+          (report ? formatChat(report.summary) : "") + (t.notice ? '<p class="botNotice">' + esc(t.notice) + "</p>" : "") + "</div>")] : []),
         ...(t.steps.length ? [botItem("steps", [t.steps, progress], () => '<section class="botPanel" data-testid="task-steps"><h3>' + progress + "</h3>" +
-          t.steps.map((s) => '<div class="botStep ' + s.status + '"><i>' + (s.status === "passed" ? icon("check") : s.index) + '</i><span class="grow">' + esc(s.text) +
+          t.steps.map((s) => '<div class="botStep ' + s.status + '"><i' + (s.status === "running" ? ' class="botPulse"' : "") + ">" + (s.status === "passed" ? icon("check") : s.index) + '</i><span class="grow">' + esc(s.text) +
             (s.result ? "<small>" + esc(s.result) + "</small>" : "") + "</span></div>").join("") + "</section>")] : []),
         ...(mine.length ? [botItem("mine", mine, () => '<section class="botPanel"><h3>Bot 替你定的</h3>' + mine.map((d) => '<div class="botMine"><span class="grow">' +
           esc(d.answer && d.answer !== d.question ? d.question + " → " + d.answerLabel : d.question) + (d.reason ? "<small>" + esc(d.reason) + "</small>" : "") + "</span>" +
@@ -407,7 +545,10 @@ const botPages = {
         ...talk.map((m) => botItem("m-" + m.id, m, () => botSaid(m))),
         ...(talk.length ? [] : t.messages.map((m) => botItem("u-" + m.at, m, () => '<div class="botSaid selectable">' + esc(m.text) + "</div>"))),
       ]);
-      const waits = t.status === "awaiting_merge" ? "等你合入 " + t.base : t.status === "awaiting_user" ? "等你选" : "", ask = $("#botAsk");
+      // Changes often: only the words change, the state above them keeps moving.
+      const doing = $(".botState small");
+      if (doing && doing.textContent !== botDoing(t)) doing.textContent = botDoing(t);
+      const waits = t.merging ? "" : t.status === "awaiting_merge" ? "等你合入 " + t.base : t.status === "awaiting_user" ? "等你选" : "", ask = $("#botAsk");
       if (ask.dataset.text !== waits) {
         ask.dataset.text = waits;
         mount(ask, waits ? btn('<span class="grow">' + esc(waits) + "</span>去决定" + icon("chevron-right"), () => {
@@ -434,16 +575,21 @@ const botPages = {
     },
   },
   activity: {
-    frame: () => '<header class="botTop activity">' + backButton() + '<div class="botWho">' + botAvatar("large") + "<h1>Bot 的动态</h1></div>" +
+    frame: () => '<header class="botTop activity">' + backButton() + '<div class="botWho">' + botAvatar("large", botMood(botView.host), botView.host.id) + "<h1>Bot 的动态</h1></div>" +
       testid(ib("clock", () => pushBot("schedule"), "定时", "round"), "schedule-open") + "</header>" + botListHTML("botActivity").replace("<div ", '<div data-testid="bot-activity" '),
     paint(h, b) {
-      const row = (title, sub, right, fn) => btn('<span class="grow clip"><b class="clip">' + title + '</b><small class="clip">' + sub + "</small></span>" + right + icon("chevron-right"), fn, "botRow");
-      const doing = (t) => t.steps.find((s) => s.status === "running")?.text;
-      const about = (t) => b.decisions.find((d) => d.taskId === t.id)?.question.split("\n")[0] || t.notice || (t.status === "running" && doing(t)) || lastReport(t)?.summary || t.goal;
+      const row = (face, title, sub, right, fn) => btn(face + '<span class="grow clip"><b class="clip">' + title + '</b><small class="clip">' + sub + "</small></span>" + right + icon("chevron-right"), fn, "botRow");
+      const step = (t) => t.steps.find((s) => s.status === "running")?.text;
+      const about = (t) => b.decisions.find((d) => d.taskId === t.id)?.question.split("\n")[0] || t.notice || (t.status === "running" && (t.doing || step(t))) || lastReport(t)?.summary || t.goal;
+      const part = (name, rows) => rows.length ? [botItem("part-" + name, 1, () => '<h3 class="botSection">' + name + "</h3>"), ...rows] : [];
+      const waits = (t) => botState(t)[1] === "blocked";
+      const tasks = (which) => b.tasks.filter(which).map((t) => botItem("t-" + t.id, [t.title, about(t), botState(t)], () => row(partnerFace(t), esc(t.title), esc(about(t)), botStatus(t), () => pushBot("task", t.id))));
       const items = [
-        ...b.tasks.map((t) => botItem("t-" + t.id, [t.title, about(t), botState(t)], () => row(esc(t.title), esc(about(t)), botStatus(t), () => pushBot("task", t.id)))),
-        ...b.schedules.map((s) => botItem("s-" + s.id, s, () => row(esc(s.title) + icon("clock"), esc(s.last ? s.last.time + "，" + s.last.summary : "还没跑过"),
-          '<span class="sub">' + (s.enabled ? esc(s.when.split(" ")[0]) : "已关") + "</span>", () => pushBot("schedule")))),
+        ...part("等你处理", tasks(waits)),
+        ...part("没结束的", tasks((t) => botLive(t) && !waits(t))),
+        ...part("定时", b.schedules.map((s) => botItem("s-" + s.id, s, () => row('<span class="botClock">' + icon("clock") + "</span>", esc(s.title), esc(s.last ? s.last.time + "，" + s.last.summary : "还没跑过"),
+          '<span class="sub">' + (s.enabled ? esc(s.when.split(" ")[0]) : "已关") + "</span>", () => pushBot("schedule"))))),
+        ...part("结束了的", tasks((t) => !botLive(t))),
       ];
       botReconcile($("#botList"), items.length || !b.loaded ? items : [botItem("empty", 1, () => empty("sparkles", "还没有任务", "回到对话里，说一句话就能派活。"))]);
     },
@@ -462,13 +608,13 @@ const botPages = {
   },
 };
 function overturnSheet(d) {
+  toast("");
   sheet("推翻这个决定", "<p>" + esc(d.question) + '</p><label class="field">改成什么<textarea id="overturnText" data-testid="overturn-text" rows="3" placeholder="写清楚要怎么做"></textarea></label>' +
     tbtn("overturn-send", "推翻，让伙伴重做", async () => {
       const text = $("#overturnText").value.trim();
       if (!text) throw Error("先写改成什么");
       await botAct("decision.overturn", { id: d.id, text });
       dismiss();
-      toast("已推翻，伙伴接着改");
     }, "primary") + btn("取消", dismiss, "plain"));
 }
 function diffHTML(text) {
@@ -478,7 +624,7 @@ function diffHTML(text) {
     const name = (lines.find((l) => l.startsWith("+++ b/"))?.slice(6)) || lines[0].replace(/^diff --git a\/.* b\//, "");
     const body = at < 0 ? '<span class="sub">' + (lines.some((l) => l.startsWith("deleted")) ? "已删除" : "没有可显示的文字改动") + "</span>"
       : lines.slice(at).map((l) => '<span class="' + (l[0] === "+" ? "add" : l[0] === "-" ? "del" : l[0] === "@" ? "hunk" : "") + '">' + (esc(l) || " ") + "</span>").join("");
-    return '<section class="botPanel"><h3 class="selectable">' + esc(name) + '</h3><pre class="selectable">' + body + "</pre></section>";
+    return '<section class="botPanel"><h3 class="selectable">' + esc(name) + " " + diff({ diff: ["+", "-"].map((sign) => lines.slice(Math.max(at, 0)).filter((l) => at >= 0 && l[0] === sign).length) }) + '</h3><pre class="selectable">' + body + "</pre></section>";
   }).join("");
 }
 
@@ -505,13 +651,13 @@ function botHome() {
   if (!owners.length) return "";
   let rows = "";
   const entries = owners.map((h) => {
-    const b = h.bot, waits = botPending(b), first = waits.at(-1);
+    const b = h.bot, waits = botWaits(b), first = waits.at(-1);
     const line = first ? (first.kind === "merge" ? first.t.title + "做好了，等你合入" : first.d.question.split("\n")[0]) : b.last?.text?.split("\n")[0] || (b.loaded ? "说一句话就能派活" : "正在读取…");
     const at = first?.at || b.last?.at;
-    for (const t of b.tasks.filter(botLive)) rows += tbtn("bot-task-row", mark({ kind: "pi", status: botState(t)[1] }) +
+    for (const t of b.tasks.filter(botLive)) rows += tbtn("bot-task-row", partnerFace(t) +
       '<span class="grow clip agentText"><span class="agentHead"><b class="clip">' + esc(t.title) + "</b>" + botStatus(t) + '</span><span class="agentDetail"><small class="clip">' +
-      esc(botBranch(t)) + "</small>" + botDiff(t) + "</span></span>", () => openBot(h, "task", t.id), "row", t.title + " " + botState(t)[0], { "task-id": t.id, status: t.status });
-    return tbtn("bot-entry", botAvatar() + '<span class="grow clip"><b>Bot' + (owners.length > 1 ? " · " + esc(h.name) : "") + '</b><small class="clip">' + esc(line) + "</small></span>" +
+      esc(t.status === "running" && t.doing ? t.doing : botBranch(t)) + "</small>" + botDiff(t) + "</span></span>", () => openBot(h, "task", t.id), "row", t.title + " " + botState(t)[0], { "task-id": t.id, status: t.status });
+    return tbtn("bot-entry", botAvatar("", botMood(h), h.id) + '<span class="grow clip"><b>Bot' + (owners.length > 1 ? " · " + esc(h.name) : "") + '</b><small class="clip">' + esc(line) + "</small></span>" +
       '<span class="botEnd"><small>' + (at ? botClock(at) : "") + "</small>" + (waits.length ? '<em data-testid="bot-badge" aria-label="' + waits.length + ' 件事等你处理">' + waits.length + "</em>" : "") + "</span>",
       () => openBot(h), "botEntry", "Bot");
   }).join("");
