@@ -5,6 +5,10 @@
 .botAvatar.small { width:18px; height:18px; }
 .botAvatar.large { width:72px; height:72px; }
 
+/* Notes appear above the bottom bar, clear of the titles and buttons on top. */
+main:is(.home024,.botPage) ~ #toast { top:auto; bottom:98px; }
+.botCard h2 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:4; overflow:hidden; }
+
 /* Home */
 .botEntry { width:100%; text-align:left; gap:14px; padding:14px 16px; margin-bottom:10px; border-radius:24px; background:var(--card); border:1px solid var(--bot-line); }
 .botEntry .botAvatar { width:48px; height:48px; }
@@ -75,7 +79,7 @@ main.botPage { display:flex; flex-direction:column; padding:0; overflow:hidden; 
 .botPrimary.busy { opacity:.6; pointer-events:none; }
 .botSecondary { flex:none; min-height:46px; padding:0 22px; border-radius:23px; background:#7f7f8838; font-size:15px; }
 .botReply { display:flex; align-items:center; gap:10px; margin-top:10px; }
-.botReply input { flex:1; height:46px; padding:0 6px; font-size:15px; }
+.botReply input { flex:1; height:46px; padding:0 12px; border-radius:23px; font-size:15px; }
 .botOption { width:100%; min-height:58px; margin-top:10px; padding:12px 15px; border-radius:18px; border:1px solid var(--bot-line); text-align:left; }
 .botOption.suggested { border-color:var(--bot-amber); background:var(--bot-amber-soft); }
 .botOption em { flex:none; align-self:flex-start; font-style:normal; font-size:13px; line-height:22px; color:var(--bot-amber); }
@@ -126,3 +130,5 @@ main.botPage { display:flex; flex-direction:column; padding:0; overflow:hidden; 
 .botComposer.nonempty [aria-label="语音"] { display:none; }
 .sheet .danger { background:var(--red); color:#fff; }
 @media (max-width:355px) { .botCard { padding:14px; } .botPair { flex-direction:column-reverse; } }
+.botPage :is(textarea,.botReply input):focus { outline:none; }
+.botComposer:focus-within, .botReply input:focus { border:1px solid var(--blue); }

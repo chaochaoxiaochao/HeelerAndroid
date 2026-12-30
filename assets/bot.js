@@ -337,7 +337,12 @@ function chatItems(b) {
 }
 function botToBottom(force) {
   const box = $("#botList");
-  if (box && (force || box.stick !== false)) box.scrollTop = box.scrollHeight;
+  if (!box || !force && box.stick === false) return;
+  // A card taller than the screen starts at its title: the result comes first.
+  const last = box.lastElementChild, tall = last?.querySelector(".botCard") && last.offsetHeight > box.clientHeight - 24;
+  if (tall && box.tallCard === last.dataset.key) return;
+  box.tallCard = tall ? last.dataset.key : "";
+  box.scrollTop = tall ? last.offsetTop - box.offsetTop - 6 : box.scrollHeight;
 }
 function stopAllSheet() {
   const h = botView.host, live = h.bot.tasks.filter(botLive);
