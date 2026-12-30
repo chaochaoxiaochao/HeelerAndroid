@@ -20,7 +20,7 @@ const botStates = {
   unconfirmed: ["未确认", "idle"], done: ["已完成", "done"], merged: ["已合入", "done"], stopped: ["已停下", "idle"],
 };
 const botLive = (t) => !["done", "merged", "stopped"].includes(t.status);
-const botState = (t) => t.merging ? ["正在合入", "running"] : botStates[t.status] || [t.status, "idle"];
+const botState = (t) => t.merging ? ["正在合入", "running"] : t.decided ? ["处理中", "running"] : botStates[t.status] || [t.status, "idle"];
 const botStatus = (t) => { const [name, tone] = botState(t); return '<span class="botStatus" style="color:' + (tone === "blocked" ? "var(--bot-amber)" : tone === "done" ? "var(--bot-done, var(--st-green))" : "var(--muted)") + '">' + name + "</span>"; };
 const botDiff = (t) => t.diff.files ? '<span class="botDiff">' + diff({ diff: [t.diff.added, t.diff.removed] }) + "</span>" : "";
 const botBranch = (t) => [t.project, t.branch].filter(Boolean).join(" • ");
@@ -39,7 +39,8 @@ const botClock = (at) => {
 
 
 // ---- the face: what it does says what the bot does ----
-const botMoves = () => !matchMedia("(prefers-reduced-motion:reduce)").matches;
+const botCalm = matchMedia("(prefers-reduced-motion:reduce)"), botMoves = () => !botCalm.matches;
+botCalm.addEventListener("change", () => { if (botCalm.matches && botOpen()) for (const move of main.getAnimations({ subtree: true })) if (!(move instanceof CSSAnimation)) move.finish(); });
 const botEase = "cubic-bezier(.22,1,.36,1)";
 function botMood(h) {
   const b = h.bot;
@@ -116,28 +117,40 @@ async function followBot(h) {
     b.following = false;
   }
 }
-async function readBot(h) {
-  const b = h.bot, view = botView?.host === h ? botPage() : null, turn = b.asked = (b.asked || 0) + 1;
+/** One read at a time, so an older answer never replaces a newer one. Whoever asks meanwhile shares the next read. */
+function readBot(h) {
+  const b = h.bot;
+  if (b.reading) return b.nextRead ??= b.reading.catch(() => {}).then(() => { b.nextRead = null; if (h.bot === b) return readBot(h); });
+  return b.reading = readBotOnce(h, b).finally(() => { b.reading = null; });
+}
+async function readBotOnce(h, b) {
+  const view = botView?.host === h ? botPage() : null;
   const page = view?.page === "chat" ? {} : view?.page === "task" ? { task: view.id } : null;
-  const [overview, chat] = await Promise.all([botCall(h, "bot.overview"), page && botCall(h, "chat.list", page)]);
-  // Several reads can be under way. An older answer never replaces a newer one.
-  if (h.bot !== b || turn < (b.answered || 0)) return;
-  b.answered = turn;
+  let failed;
+  const [overview, chat] = await Promise.all([botCall(h, "bot.overview"), page && botCall(h, "chat.list", page).catch((e) => { failed = e; })]);
+  if (h.bot !== b) return;
+  // The user has answered and the computer is still at it: nothing waits here any more.
+  for (const t of overview.tasks) t.decided = t.status === "awaiting_user" && !overview.decisions.some((d) => d.taskId === t.id);
   const finished = b.loaded && overview.tasks.some((t) => botStates[t.status]?.[1] === "done" && botLive(taskOf(b, t.id) || t));
   Object.assign(b, overview, { error: "", loaded: true });
   if (chat) {
     if (page.task) b.taskChat = { id: page.task, ...chat };
     else {
       Object.assign(b, { messages: chat.messages, forwards: chat.forwards, busy: chat.busy, chatLoaded: true });
-      const known = new Set(chat.messages.map((m) => m.text));
-      b.sending = b.sending.filter((m) => m.failed || !known.has(m.text));
+      b.sending = b.sending.filter((m) => m.failed || saidTimes(b, m.text) <= m.before);
     }
   }
-  for (const task of b.tasks) if (task.status !== "awaiting_merge") delete botInputs[h.id + "-merge-" + task.id];
+  const open = new Set(b.tasks.filter((t) => t.status === "awaiting_merge").map((t) => mergeKey(h, t)));
+  for (const key of Object.keys(botInputs)) if (key.startsWith(h.id + "-merge-") && !open.has(key)) delete botInputs[key];
   if (finished) botReact(h, "happy", 1900);
   if (botView?.host === h) paintBot();
   else if (activeView() === "tab" && tab === 0) refresh();
+  if (failed) throw failed;
 }
+/** How often the user has said this, so that a message on its way is told from an earlier one with the same words. */
+const saidTimes = (b, text) => b.messages.filter((m) => m.role === "user" && m.text === text).length;
+// What the user writes about a report is not used for the next one.
+const mergeKey = (h, t) => h.id + "-merge-" + t.id + "-" + (lastReport(t)?.id ?? 0);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) for (const h of hosts) if (h.bot) followBot(h); });
 /** Runs an action on the host, then shows its result without waiting for the next event. */
 async function botAct(method, params) {
@@ -209,7 +222,7 @@ function botReconcile(box, items) {
       }
       const typing = el?.contains(document.activeElement) && document.activeElement.dataset.draft ? document.activeElement : null;
       const focused = typing?.dataset.draft, caret = [typing?.selectionStart, typing?.selectionEnd];
-      if (el) { if (next === el) next = skip(el.nextElementSibling); mount(el, ""); el.replaceWith(fresh); }
+      if (el) { if (next === el) next = fresh; mount(el, ""); el.replaceWith(fresh); }
       else if (!fresh.querySelector(".botSaid:not(.sending),.botTime")) arrived.push(fresh);
       el = fresh;
       const again = focused && el.querySelector('[data-draft="' + CSS.escape(focused) + '"]');
@@ -336,7 +349,7 @@ async function sendToBot() {
   d.value = "";
   d.oninput();
   // The key stays the same on every retry, so the host accepts the message once.
-  const message = { key: uid(), text, at: Date.now() };
+  const b = h.bot, message = { key: uid(), text, at: Date.now(), before: saidTimes(b, text) + b.sending.filter((m) => m.text === text).length };
   if (view.page === "task") {
     try { await botAct("task.message", { id: view.id, text, key: message.key }); }
     catch (e) { if (!d.value) { d.value = text; d.oninput(); } throw e; }
@@ -361,22 +374,22 @@ const botTick = (text) => '<div class="botTick">' + icon("check") + "<span>" + e
 const linkRow = (html, fn, label) => btn('<span class="grow">' + html + "</span>" + icon("chevron-right"), fn, "botLink", label);
 const botFiles = (t) => t.diff.files + " 个文件 " + diff({ diff: [t.diff.added, t.diff.removed] });
 const checkLine = (t) => t.check?.ok ? "检查通过：" + t.check.command : "";
-const reviewLine = (t) => t.finalReview ? "总审通过" : t.review ? "审查做过了" + (t.review.summary ? "：" + t.review.summary : "") : "";
+const reviewLine = (t) => lastReport(t)?.final ? "总审通过" : t.review ? "审查做过了" + (t.review.summary ? "：" + t.review.summary : "") : "";
 const ownDecisions = (t) => t.decisions.filter((d) => d.by === "bot");
 
 function mergeCard(t) {
-  const key = botView.host.id + "-merge-" + t.id, mine = ownDecisions(t).filter((d) => d.status === "answered").length;
+  const key = mergeKey(botView.host, t), seen = lastReport(t) ? { report: lastReport(t).id } : {}, mine = ownDecisions(t).filter((d) => d.status === "answered").length;
   return '<section class="botCard' + (t.merging ? " calm" : "") + '" data-testid="card-merge" data-task-id="' + t.id + '"><h2>' + esc(t.title) + "</h2>" +
     '<p class="botSummary selectable">' + esc(lastReport(t)?.summary || "") + "</p>" +
     [checkLine(t), reviewLine(t)].filter(Boolean).map(botTick).join("") +
     (t.notice ? '<p class="botNotice">' + esc(t.notice) + "</p>" : "") +
     '<div class="botLinks">' + (mine ? linkRow("替你定了 " + mine + " 件事", () => pushBot("task", t.id)) : "") +
     linkRow(botFiles(t), () => pushBot("diff", t.id), "看改动") + "</div>" +
-    (t.merging ? '<div class="botMerging" data-testid="merge-confirm" role="status">' + botDots + "正在合入 " + esc(t.base) + "，合入前会再跑一次检查</div></section>"
-      : tbtn("merge-confirm", "合入 " + esc(t.base), () => botAct("task.merge", { id: t.id }), "botPrimary") +
+    (t.merging ? '<div class="botMerging" data-testid="merge-confirm" role="status">' + botDots + "正在合入 " + esc(t.base) + "</div></section>"
+      : tbtn("merge-confirm", "合入 " + esc(t.base), () => botAct("task.merge", { id: t.id, ...seen }), "botPrimary") +
     '<div class="botReply">' + botDraftInput("sendback-text", key, "哪里不对，告诉它") +
     tbtn("sendback-send", "退回", async () => {
-      await botAct("task.sendBack", { id: t.id, reason: takeBotDraft(key, "先写哪里不对") });
+      await botAct("task.sendBack", { id: t.id, reason: takeBotDraft(key, "先写哪里不对"), ...seen });
       delete botInputs[key];
       toast("已退回，伙伴接着改");
     }, "botSecondary") + "</div></section>");
@@ -424,10 +437,10 @@ const botSaid = (m) => m.role === "user" ? '<div class="botSaid selectable">' + 
   : m.error ? '<p class="botNotice">模型报错：' + esc(m.error) + "</p>" : '<div class="botText botBubble selectable">' + formatChat(m.text) + "</div>";
 /** One line about everything under way, and whether anything moves. */
 function botLine(b) {
-  const works = b.tasks.filter((t) => botState(t)[1] === "running"), waits = botWaits(b).length, rest = b.tasks.filter((t) => t.status === "queued").length;
-  if (works.length === 1 && !waits && !rest) return [works[0].title + "：" + botDoing(works[0]), true];
-  const parts = [works.length && works.length + " 个进行中", waits && waits + " 个等你", rest && rest + " 个排队"].filter(Boolean);
-  return [parts.join(" · ") || (b.tasks.some(botLive) ? "有任务没结束" : "现在没有任务"), !!works.length];
+  const works = b.tasks.filter((t) => botState(t)[1] === "running"), waits = botWaits(b).length, rest = b.tasks.filter((t) => t.status === "queued").length, lost = b.tasks.filter((t) => t.status === "unconfirmed").length;
+  if (works.length === 1 && !waits && !rest && !lost) return [works[0].title + "：" + botDoing(works[0]), true];
+  const parts = [works.length && works.length + " 个进行中", waits && waits + " 个等你", rest && rest + " 个排队", lost && lost + " 个未确认"].filter(Boolean);
+  return [parts.join(" · ") || "现在没有任务", !!works.length];
 }
 const botOutcome = { merged: "已合入 ", stopped: "已停下，分支保留" };
 function chatItems(b) {
@@ -470,21 +483,23 @@ function stopAllSheet() {
     }, "primary danger") + btn("取消", dismiss, "plain"));
 }
 /** What happens with a task now, in a few words. */
-const botDoing = (t) => t.merging ? "合入前再跑一次检查" : {
-  queued: "前面的任务做完就开始", running: t.doing || "伙伴正在干活", reviewing: "伙伴交活了，正在检查和验收", awaiting_user: "有个问题要你定",
-  awaiting_merge: "做好了，看过就能合入", unconfirmed: "伙伴没有汇报，进终端看看", done: "做完了", merged: "已经在 " + t.base + " 里", stopped: "分支保留着",
+const botDoing = (t) => t.merging ? "已经收到，合入后告诉你" : t.decided ? "已经按你说的去做" : {
+  queued: "等空位，轮到就开始", running: t.doing || "伙伴正在干活", reviewing: "伙伴交活了，正在验收", awaiting_user: "有个问题要你定",
+  awaiting_merge: "做好了，看过就能合入", unconfirmed: "没法确认做完了，看下面的说明", done: "做完了", merged: "已经在 " + t.base + " 里", stopped: t.branch ? "分支保留着" : "不会再动它",
 }[t.status] || "";
 /** The head of the task page: the partner's face, its state, and how far the task is. */
 function taskState(t) {
   const [name, tone] = botState(t), over = tone === "done", held = ["stopped", "unconfirmed"].includes(t.status);
   // Large tasks count their own steps, others the way from work to main. A task that changes nothing has no last part.
+  // Without steps a question or a stop does not tell how far it was: then there is no track.
+  const unknown = !t.steps.length && (held || t.status === "awaiting_user");
   const names = t.steps.length ? null : ["干活", "验收", ...(t.branch ? ["合入"] : [])];
-  const now = t.steps.length ? t.steps.findIndex((s) => s.status !== "passed") : { running: 0, awaiting_user: 0, reviewing: 1, awaiting_merge: 2 }[t.status] ?? -1;
+  const now = t.steps.length ? t.steps.findIndex((s) => s.status !== "passed") : { running: 0, reviewing: 1, awaiting_merge: 2 }[t.status] ?? -1;
   const passed = (i) => over || (t.steps.length ? t.steps[i].status === "passed" : i < now);
   const parts = (names || t.steps).map((x, i) => '<span class="' + (passed(i) ? "passed" : i === now && !held && t.status !== "queued" ? tone === "blocked" ? "waits" : "running" : "") + '"><i></i>' + (names ? "<em>" + x + "</em>" : "") + "</span>").join("");
   return '<section class="botState" data-testid="task-state" data-status="' + t.status + '">' + partnerFace(t, "big") +
     '<div class="grow clip"><b class="' + tone + '">' + name + '</b><small class="clip' + (tone === "running" ? " botShine" : "") + '">' + esc(botDoing(t)) + "</small></div>" +
-    '<span class="botSince">' + botClock(t.createdAt) + " 开始" + (t.returns ? "<br>退回过 " + t.returns + " 次" : "") + '</span><div class="botTrack" aria-hidden="true">' + parts + "</div></section>";
+    '<span class="botSince">' + botClock(t.createdAt) + " 派出" + (t.returns ? "<br>退回过 " + t.returns + " 次" : "") + '</span>' + (unknown ? "" : '<div class="botTrack" aria-hidden="true">' + parts + "</div>") + "</section>";
 }
 const botPages = {
   chat: {
@@ -509,8 +524,9 @@ const botPages = {
       botReconcile(box, items);
       if (botView.focus && b.loaded) {
         const card = botRows(box).find((el) => el.dataset.key === botView.focus);
-        if (card || ++botView.focusTries > 3) { botView.focus = ""; box.stick = false; card?.scrollIntoView({ block: card.offsetHeight > box.clientHeight - 24 ? "start" : "center" }); return; }
-        botView.focusTries ??= 0;
+        botView.focusTries = (botView.focusTries || 0) + 1;
+        if (!card && botView.focusTries > 3) toast("这件事已经处理过了");
+        if (card || botView.focusTries > 3) { botView.focus = ""; botView.focusTries = 0; box.stick = false; card?.scrollIntoView({ block: card.offsetHeight > box.clientHeight - 24 ? "start" : "center" }); return; }
       }
       botToBottom();
     },
@@ -525,13 +541,12 @@ const botPages = {
       const title = "<b>" + esc(t.title) + "</b><small>" + esc(botBranch(t)) + "</small>";
       if ($("#botTitle").innerHTML !== title) $("#botTitle").innerHTML = title;
       main.querySelector('[data-testid="task-terminal"]').hidden = !botLive(t) || (t.status === "queued" && !t.partnerSession);
-      const report = lastReport(t), mine = ownDecisions(t), talk = b.taskChat?.id === id ? b.taskChat.messages : [];
+      const report = lastReport(t), stale = report && ["queued", "running"].includes(t.status), mine = ownDecisions(t), talk = b.taskChat?.id === id ? b.taskChat.messages : [];
       const step = t.steps.find((s) => s.status === "running"), passed = t.steps.filter((s) => s.status === "passed").length;
-      const progress = t.finalReview ? "全部 " + t.steps.length + " 步做完了" : step ? "第 " + step.index + " 步，共 " + t.steps.length + " 步" : "完成 " + passed + " 步，共 " + t.steps.length + " 步";
+      const progress = t.finalReview ? t.steps.length + " 步都做完了" + (report?.final ? "" : "，正在总审") : step ? "第 " + step.index + " 步，共 " + t.steps.length + " 步" : "完成 " + passed + " 步，共 " + t.steps.length + " 步";
       botReconcile($("#botList"), [
-        botItem("state", [t.status, t.merging, t.returns, t.steps.map((s) => s.status), t.finalReview, t.base], () => taskState(t)),
-        botItem("goal", t.goal, () => '<div class="botFrom">' + botAvatar("small") + '由 Bot 发出</div><div class="botSaid goal selectable">' + esc(t.goal) + "</div>"),
-        ...(report || t.notice ? [botItem("result", [report, t.notice], () => '<div class="botText selectable">' +
+        botItem("state", [t.status, t.merging, t.returns, t.steps.map((s) => s.status), t.finalReview, t.base, t.decided], () => taskState(t)),
+        ...(report || t.notice ? [botItem("result", [report, t.notice, stale], () => '<div class="botText selectable">' + (stale ? '<div class="botAgo">上次汇报</div>' : "") +
           (report ? formatChat(report.summary) : "") + (t.notice ? '<p class="botNotice">' + esc(t.notice) + "</p>" : "") + "</div>")] : []),
         ...(t.steps.length ? [botItem("steps", [t.steps, progress], () => '<section class="botPanel" data-testid="task-steps"><h3>' + progress + "</h3>" +
           t.steps.map((s) => '<div class="botStep ' + s.status + '"><i' + (s.status === "running" ? ' class="botPulse"' : "") + ">" + (s.status === "passed" ? icon("check") : s.index) + '</i><span class="grow">' + esc(s.text) +
@@ -539,16 +554,18 @@ const botPages = {
         ...(mine.length ? [botItem("mine", mine, () => '<section class="botPanel"><h3>Bot 替你定的</h3>' + mine.map((d) => '<div class="botMine"><span class="grow">' +
           esc(d.answer && d.answer !== d.question ? d.question + " → " + d.answerLabel : d.question) + (d.reason ? "<small>" + esc(d.reason) + "</small>" : "") + "</span>" +
           (d.status === "overturned" ? "<em>已推翻</em>" : botLive(t) ? tbtn("task-overturn", "推翻", () => overturnSheet(d), "blue", "推翻：" + d.question, { "decision-id": d.id }) : "") + "</div>").join("") + "</section>")] : []),
-        ...(t.review || t.finalReview && report ? [botItem("review", [t.review, t.finalReview, report?.summary], () => '<section class="botPanel"><h3>' + (t.finalReview ? "总审" : "审查做过了") + '</h3><p class="selectable">' +
-          esc(t.finalReview ? report.summary : t.review.summary || "另一个 Agent 看过这次改动。") + "</p></section>")] : []),
+        ...(t.review || report?.final ? [botItem("review", [t.review, report?.final, report?.summary], () => '<section class="botPanel"><h3>' + (report?.final ? "总审" : "审查做过了") + '</h3><p class="selectable">' +
+          esc(report?.final ? report.summary : t.review.summary || "另一个 Agent 看过这次改动。") + "</p></section>")] : []),
         ...(t.branch ? [botItem("files", t.diff, () => '<section class="botPanel">' + tbtn("task-diff", '<span class="grow">' + (t.diff.files ? botFiles(t) : "还没有改动") + '</span><span class="blue">看改动</span>' + icon("chevron-right"), () => pushBot("diff", id), "botLink") + "</section>")] : []),
+        botItem("goal", t.goal, () => '<div class="botFrom">' + botAvatar("small") + '由 Bot 发出</div><div class="botSaid goal selectable">' + esc(t.goal) + "</div>"),
         ...talk.map((m) => botItem("m-" + m.id, m, () => botSaid(m))),
-        ...(talk.length ? [] : t.messages.map((m) => botItem("u-" + m.at, m, () => '<div class="botSaid selectable">' + esc(m.text) + "</div>"))),
+        // What the user just wrote shows at once, until the conversation has it.
+        ...(t.messages.filter((m) => !talk.some((x) => x.text.includes(m.text))).map((m) => botItem("u-" + m.at, m, () => '<div class="botSaid selectable">' + esc(m.text) + "</div>"))),
       ]);
       // Changes often: only the words change, the state above them keeps moving.
       const doing = $(".botState small");
       if (doing && doing.textContent !== botDoing(t)) doing.textContent = botDoing(t);
-      const waits = t.merging ? "" : t.status === "awaiting_merge" ? "等你合入 " + t.base : t.status === "awaiting_user" ? "等你选" : "", ask = $("#botAsk");
+      const waits = t.merging || t.decided ? "" : t.status === "awaiting_merge" ? "等你合入 " + t.base : t.status === "awaiting_user" ? "等你选" : "", ask = $("#botAsk");
       if (ask.dataset.text !== waits) {
         ask.dataset.text = waits;
         mount(ask, waits ? btn('<span class="grow">' + esc(waits) + "</span>去决定" + icon("chevron-right"), () => {
@@ -656,7 +673,7 @@ function botHome() {
     const at = first?.at || b.last?.at;
     for (const t of b.tasks.filter(botLive)) rows += tbtn("bot-task-row", partnerFace(t) +
       '<span class="grow clip agentText"><span class="agentHead"><b class="clip">' + esc(t.title) + "</b>" + botStatus(t) + '</span><span class="agentDetail"><small class="clip">' +
-      esc(t.status === "running" && t.doing ? t.doing : botBranch(t)) + "</small>" + botDiff(t) + "</span></span>", () => openBot(h, "task", t.id), "row", t.title + " " + botState(t)[0], { "task-id": t.id, status: t.status });
+      esc(t.status === "running" && t.doing ? t.project + " • " + t.doing : botBranch(t)) + "</small>" + botDiff(t) + "</span></span>", () => openBot(h, "task", t.id), "row", t.title + " " + botState(t)[0], { "task-id": t.id, status: t.status });
     return tbtn("bot-entry", botAvatar("", botMood(h), h.id) + '<span class="grow clip"><b>Bot' + (owners.length > 1 ? " · " + esc(h.name) : "") + '</b><small class="clip">' + esc(line) + "</small></span>" +
       '<span class="botEnd"><small>' + (at ? botClock(at) : "") + "</small>" + (waits.length ? '<em data-testid="bot-badge" aria-label="' + waits.length + ' 件事等你处理">' + waits.length + "</em>" : "") + "</span>",
       () => openBot(h), "botEntry", "Bot");

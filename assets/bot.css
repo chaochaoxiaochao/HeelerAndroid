@@ -107,7 +107,9 @@ main.botPage { display:flex; flex-direction:column; padding:0; overflow:hidden; 
 .botTick { display:flex; gap:12px; padding:5px 0; font-size:15px; line-height:22px; }
 .botTick svg { width:20px; height:20px; color:var(--st-green); stroke-width:2.2; }
 .botTick span { min-width:0; }
-.botNotice { white-space:pre-wrap; padding:10px 12px; border-radius:12px; border:1px solid var(--bot-amber-line); background:var(--bot-amber-soft); font-size:14px; }
+.botNotice { white-space:pre-wrap; padding:10px 12px; border-radius:12px; border:1px solid var(--bot-line); background:var(--card); font-size:14px; }
+.botCard .botNotice { border-color:var(--bot-amber-line); background:var(--bot-amber-soft); }
+.botAgo { color:var(--muted); font-size:13px; }
 .botLinks { margin:8px 0 12px; }
 .botLink { width:100%; min-height:48px; text-align:left; font-size:15px; }
 .botLinks .botLink { border-top:1px solid var(--bot-line); }

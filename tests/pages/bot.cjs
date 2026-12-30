@@ -81,6 +81,7 @@ function installBridge() {
       if (op === "rpc") return ok({read: {text: ""}});
       if (op === "coreRpc") {
         if (f.failed) { f.failed--; return no("connection refused"); }
+        if (f.broken === p.method) return no("cannot read");
         if (f.slow?.[p.method]) { const wait = f.slow[p.method].shift(), old = structuredClone(methods[p.method](p.params)); if (wait) return void setTimeout(() => ok(old), wait); }
         if (p.method === "events.wait") { if (p.params.since !== f.seq || p.params.chat !== f.chat) return ok({}); return void f.waiting.push(() => ok({})); }
         return methods[p.method] ? ok(methods[p.method](p.params)) : no("no method " + p.method);
@@ -180,6 +181,18 @@ function installBridge() {
       await old;
     });
     assert.equal(await p.evaluate(() => hosts[0].bot.tasks[2].title), "更新安装说明 3", "an older answer never wins");
+    // The conversation cannot be read: tasks still follow. An answered question asks for nothing.
+    await p.evaluate(async () => {
+      const f = fixture, kept = f.decisions;
+      f.broken = "chat.list";
+      f.decisions = [];
+      await readBot(hosts[0]).catch(() => {});
+      window.answered = [botStatus(taskOf(hosts[0].bot, 2)), botWaits(hosts[0].bot).length];
+      f.broken = "";
+      f.decisions = kept;
+      await readBot(hosts[0]);
+    });
+    assert.deepEqual(await p.evaluate(() => [/处理中/.test(answered[0]), answered[1]]), [true, 1]);
     console.log("PASS Cards leave without disturbing others; late answers and running merges are told apart");
     await tap(T("choice-always"));
     assert.equal(await p.locator(T("choice-always")).getAttribute("aria-checked"), "true");
@@ -191,7 +204,7 @@ function installBridge() {
     assert.deepEqual((await calls("decision.answer"))[1], {id: 32, option: "deny"});
     await tap(T("merge-confirm"));
     await p.locator(merge).waitFor({state: "detached"});
-    assert.deepEqual(await calls("task.merge"), [{id: 1}]);
+    assert.deepEqual(await calls("task.merge"), [{id: 1, report: 7}]);
     await p.getByText("「优惠券叠加算错」已合入 main").waitFor();
     assert.equal(await face(), "happy");
     await p.waitForFunction(() => document.querySelector(".botTop .botAvatar").dataset.mood === "working");
@@ -252,6 +265,10 @@ function installBridge() {
     await shot("overturn");
     await tap(T("overturn-send"));
     await p.getByText("已推翻", {exact: true}).waitFor();
+    await p.evaluate(() => { fixture.tasks[0].status = "running"; fixture.change(); });
+    await p.getByText("上次汇报").waitFor();
+    await p.evaluate(() => { fixture.tasks[0].status = "awaiting_merge"; fixture.change(); });
+    await p.getByText("上次汇报").waitFor({state: "detached"});
     assert.deepEqual(await calls("decision.overturn"), [{id: 21, text: "向上取整"}]);
     await p.getByText("去决定").click();
     await see(merge);
