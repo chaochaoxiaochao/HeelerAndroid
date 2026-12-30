@@ -16,6 +16,7 @@ WebView + native Android SSH/Herdr client aiming for feature and UX parity with 
 | Unified touch gestures (swipe trays, long-press menus, terminal scroll/select/tap) | `assets/touch.js`, `assets/touch.css` |
 | Settings & iOS-aligned 3-row left/right chip field editor (`AgentRowLayout v2`) | `assets/settings024.js`, `assets/settings024.css` |
 | SSH/Herdr/tmux/Core transport, JSONL transcripts, Herdr plugin sidebar | `assets/remote.js`, `assets/plugins.js`, `assets/core.js` |
+| Bot home entry, conversation cards, task/diff/activity/schedule pages, partner terminals | `assets/bot.js`, `assets/bot.css`, `src/dev/heeler/BotWatch.kt` (notifications) |
 | Android WebView bridge, JSch SSH/SFTP, Photo Picker, Camera, preview, notifications | `src/dev/heeler/Main.java`, `Remote.java`, `TerminalWindow.kt`, `PushService.kt` |
 | Playwright UI & plugin regressions | `tests/pages/*.cjs`, `tests/host-plugin-ui.cjs`, `ci/test.sh` |
 
@@ -41,3 +42,6 @@ Preserve these non-obvious Android WebView / Herdr invariants when modifying nea
 - **Active status rings (`assets/app.js`)**: treat both `"working"` and `"running"` as active spinning states (Demo and Herdr use `"running"`, Core/Pi hooks use `"working"`).
 - **Herdr `markSeen` (`assets/detail.js`)**: after `agent.focus` succeeds on a `done` pane, update local status and `.agentMeta` / `.switcher .active .dot` directly instead of firing an unguarded `inventory()` that races with newer polls (`tests/pages/notification-open.cjs`).
 - **Right jump tab (`assets/detail.js`)**: un-hide `#termFloat .jumpTab` before reading `offsetHeight` in `syncFloat`; seed `sentMessages` from the session transcript in the background and match whitespace-stripped CJK text so narrow wrapped prompts stop accurately on Pi/Herdr TUIs.
+- **Bot terminals (`assets/bot.js`, `assets/app.js`)**: a partner's pane belongs to `h.botHost`, an object that inherits the host and overrides only `socket` and `items`. Compare hosts with `rootHost()` / `knownHost()`, not `===` or `hosts.includes()`, or reconnect and liveness checks drop these terminals. All scripts share one global scope, so a new top-level name in `bot.js` must not exist elsewhere.
+- **Bot pages repaint often (`assets/bot.js`)**: every change on the host repaints. `botReconcile` keeps a row whose data did not change; add new rows through it so typed text and focus survive.
+- **Bot notifications (`BotWatch.kt`)**: they mirror the host's list of waiting items, so reconnecting never repeats one and handling it elsewhere removes it. Keep the project in the title: the bell Android draws after a fresh title takes taps, and a short title alone cannot be tapped.
