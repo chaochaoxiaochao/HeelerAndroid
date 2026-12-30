@@ -42,7 +42,7 @@ const uid = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => n.toString(16).padStart(2, "0")).join("");
 const quote = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 const exec = (h, cmd) => call("exec", { id: h.id, cmd });
-const rpc = (h, method, params = {}) => call("rpc", { id: h.id, method, params });
+const rpc = (h, method, params = {}) => call("rpc", { id: h.id, method, params, ...(h.parent ? { socket: h.socket } : {}) });
 const inDir = (p) => "cd " + quote(p.cwd || p.host.home) + " && ";
 const git = (p, args) => exec(p.host, inDir(p) + "git --no-pager -c core.quotepath=false " + args);
 const herdr = (h) => "export HERDR_SOCKET_PATH=" + quote(h.socket) + "; " + quote(h.herdr || "herdr") + " ";
@@ -104,7 +104,7 @@ function fromSnapshot(host, s) {
     const workspace = v.workspace_id ?? p.workspace_id, tab = tabs.get(v.tab_id ?? p.tab_id);
     return {
       host,
-      key: host.id + ":h:" + p.pane_id,
+      key: host.id + (host.parent ? ":bot:" : ":h:") + p.pane_id,
       backend: "herdr",
       agent: !!a,
       id: p.pane_id,
@@ -335,9 +335,12 @@ async function inventory(h, force = false) {
         tmuxInventoryCommand() +
         " 2>/dev/null || :; fi; if test -S " +
         quote(h.socket) +
-        "; then echo __HERDR__; fi",
+        "; then echo __HERDR__; fi" +
+        (typeof botSocket === "function" ? "; if test -S " + quote(botSocket(h)) + "; then echo __BOT__; fi" : ""),
     );
     h.ms = Date.now() - start;
+    if (typeof noteBot === "function") noteBot(h, tmux.includes("__BOT__\n"));
+    tmux = tmux.replace("__BOT__\n", "");
     const detected = [];
     h.warning = "";
     let items = [];

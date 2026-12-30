@@ -1,0 +1,259 @@
+// The bot pages against a stateful fake of the bot service: cards, task,
+// changes, activity and schedules, plus delivery after a lost connection.
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {withFixturePage} = require("./approval032.cjs");
+const shots = process.argv[2];
+
+function installBridge() {
+  const at = Date.now() - 600000;
+  const task = (id, title, project, branch, status, more = {}) => ({
+    id, title, project, branch, status, goal: title + "。找到原因并修复，补上测试，不改接口。", worktree: "/w/" + id, readonly: false,
+    conversation: "/s/main.jsonl", partnerSession: "/s/p" + id, paneId: "w9:p" + id, returns: 0, steps: [], reports: [], decisions: [],
+    diff: {files: 0, added: 0, removed: 0}, bot: "main", notice: null, merging: false, base: "main", big: false, finalReview: false,
+    check: null, review: null, messages: [], createdAt: at, updatedAt: at, ...more,
+  });
+  const f = window.fixture = {
+    calls: [], failed: 0, seq: 5, chat: 1, waiting: [], bot: true, plain: location.search === "?plain",
+    messages: [
+      {id: "a", role: "user", text: "商城的优惠券叠加算错了，看下", at},
+      {id: "b", role: "assistant", text: "好，在 **shop-api** 里开始查了。", at: at + 1},
+      {id: "c", role: "assistant", text: "修好了，检查和审查都过了，等你合入。", at: at + 9},
+    ],
+    forwards: [{taskId: 4, title: "后台换登录", at: at + 5}],
+    tasks: [
+      task(1, "优惠券叠加算错", "shop-api", "bot/1-fix-coupon", "awaiting_merge", {
+        diff: {files: 3, added: 52, removed: 8}, check: {ok: true, command: "npm test"}, review: {at, summary: "提了 1 个问题：金额可能为负。已修。"},
+        reports: [{id: 7, status: "done", summary: "满减和折扣的计算顺序写反了，和项目规则不一致，已改正。", at: at + 8}],
+        decisions: [
+          {id: 21, taskId: 1, kind: "choice", question: "沿用现有的舍入方式", reason: "项目里其他金额都这样算", options: [], by: "bot", status: "answered", answer: "沿用现有的舍入方式"},
+          {id: 22, taskId: 1, kind: "choice", question: "多补 1 个边界测试", reason: "金额减到 0 时原来没测", options: [], by: "bot", status: "answered", answer: "多补 1 个边界测试"},
+        ],
+      }),
+      task(2, "修登录闪退", "admin", "bot/2-fix-login", "awaiting_user", {diff: {files: 1, added: 14, removed: 6}}),
+      task(3, "更新安装说明", "docs-site", "bot/3-install-guide", "running", {diff: {files: 1, added: 18, removed: 4}}),
+      task(4, "后台换登录", "admin", "bot/4", "running", {big: true, steps: [
+        {index: 1, text: "先搭登录接口", status: "passed", result: "接口好了"}, {index: 2, text: "再换页面", status: "running", result: null}, {index: 3, text: "清理旧代码", status: "pending", result: null}]}),
+      task(5, "推个分支", "admin", "bot/5", "awaiting_user"),
+      task(6, "旧任务", "admin", "bot/6", "merged"),
+    ],
+    decisions: [
+      {id: 31, taskId: 2, kind: "choice", question: "连点登录时，第二次点击怎么处理？", reason: "用户感觉不到变化", by: "user", status: "pending", system: false, recommended: "ignore", createdAt: at + 20,
+        options: [{id: "ignore", label: "忽略第二次", detail: "改动最小，用户感觉不到变化"}, {id: "replace", label: "取消第一次，用第二次", detail: "密码改过再点时更准，但要多改接口"}]},
+      {id: 32, taskId: 5, kind: "confirm", question: "伙伴要推送，允许吗？\ngit push origin HEAD:refs/heads/next", reason: "在 /w/5 执行。允许后由 bot 服务执行一次。", by: "user", status: "pending", system: false, createdAt: at + 30,
+        options: [{id: "allow", label: "允许这一次"}, {id: "deny", label: "不允许"}]},
+    ],
+    schedules: [
+      {id: 1, title: "看 CI", when: "每天 9:00", enabled: true, nextTime: "12月31日 9:00", project: "shop-api", last: {time: "12月30日 9:00", summary: "没有变化，没有调用模型", wokeBot: false}},
+      {id: 2, title: "跟进 PR 评论", when: "每 30 分钟", enabled: false, nextTime: "12月31日 9:00", project: null, last: null},
+    ],
+    change() { f.seq++; for (const wake of f.waiting.splice(0)) wake(); },
+  };
+  const get = (id) => f.tasks.find((t) => t.id === id);
+  const drop = (id) => { f.decisions = f.decisions.filter((d) => d.id !== id); };
+  const methods = {
+    "bot.overview": () => ({tasks: f.tasks, decisions: f.decisions, schedules: f.schedules, ready: true, last: f.messages.at(-1), herdrSession: "bot", seq: f.seq, chat: f.chat}),
+    "chat.list": ({task}) => task ? {messages: [], forwards: [], busy: false} : {messages: f.messages, forwards: f.forwards, busy: false},
+    "chat.send": ({text, key}) => { if (!f.keys?.[key]) { (f.keys ??= {})[key] = 1; f.messages.push({id: key, role: "user", text, at: Date.now()}); } f.chat++; f.change(); return {ok: true}; },
+    "task.merge": ({id}) => { Object.assign(get(id), {status: "merged", updatedAt: Date.now()}); f.change(); return {task: get(id)}; },
+    "task.sendBack": ({id}) => { get(id).status = "running"; f.change(); return {task: get(id)}; },
+    "task.stop": () => { for (const t of f.tasks) if (t.status !== "merged") t.status = "stopped"; f.decisions = []; f.change(); return {ok: true}; },
+    "task.message": ({id, text}) => { get(id).messages.push({text, at: Date.now()}); f.change(); return {ok: true}; },
+    "task.diff": () => ({diff: "diff --git a/coupon.mjs b/coupon.mjs\n--- a/coupon.mjs\n+++ b/coupon.mjs\n@@ -1,2 +1,2 @@\n // rules <b>\n-a * r - o\n+(a - o) * r" + "x".repeat(300) + "\n"}),
+    "decision.answer": ({id}) => { const d = f.decisions.find((x) => x.id === id); drop(id); get(d.taskId).status = "running"; f.change(); return {decision: d}; },
+    "decision.overturn": ({id}) => { const d = get(1).decisions.find((x) => x.id === id); d.status = "overturned"; f.change(); return {decision: d}; },
+    "schedule.toggle": ({id, enabled}) => { const s = f.schedules.find((x) => x.id === id); s.enabled = enabled; f.change(); return {schedule: s}; },
+  };
+  const pane = (id, workspace, terminal, name) => ({
+    snapshot: {workspaces: [{workspace_id: workspace, label: name, tab_count: 1}], tabs: [], panes: [{pane_id: id, workspace_id: workspace, terminal_id: terminal}],
+      agents: [{pane_id: id, workspace_id: workspace, terminal_id: terminal, agent: "pi", name, agent_status: "working", terminal_title: name}]}});
+  window.Android = {
+    call(n, op, raw) {
+      const p = JSON.parse(raw), ok = (value) => setTimeout(() => reply(n, structuredClone(value))), no = (text) => setTimeout(() => reply(n, null, text));
+      if (op !== "coreRpc" || p.method !== "events.wait") f.calls.push([op, p.method || p.cmd || "", p]);
+      if (op === "list") return ok({pub: "test", hosts: [{id: "pc", name: "电脑", addr: "pc", user: "u"}]});
+      if (op === "connect") return ok({home: "/home/u", lastGit: Date.now(), socket: "/home/u/.config/herdr/herdr.sock"});
+      if (op === "exec" && p.cmd.includes("list-panes")) return ok("__HERDR__\n" + (f.bot && !f.plain ? "__BOT__\n" : ""));
+      if (op === "exec") return ok("");
+      if (op === "rpc" && p.method === "session.snapshot") return ok(p.socket ? pane("w9:p3", "w9", "term9", "伙伴") : pane("w1:p1", "w1", "term1", "search-ranking"));
+      if (op === "rpc") return ok({read: {text: ""}});
+      if (op === "coreRpc") {
+        if (f.failed) { f.failed--; return no("connection refused"); }
+        if (p.method === "events.wait") { if (p.params.since !== f.seq || p.params.chat !== f.chat) return ok({}); return void f.waiting.push(() => ok({})); }
+        return methods[p.method] ? ok(methods[p.method](p.params)) : no("no method " + p.method);
+      }
+      return ok(true);
+    },
+  };
+}
+
+(async () => {
+  const T = (id) => `[data-testid="${id}"]`;
+  await withFixturePage(async (p) => {
+    p.setDefaultTimeout(6000);
+    const errors = [];
+    p.on("pageerror", (e) => { errors.push(e.message); console.error("page error:", e.stack); });
+    const see = (sel) => p.locator(sel).first().waitFor();
+    const tap = (sel) => p.locator(sel).first().click();
+    const text = (sel) => p.locator(sel).first().innerText();
+    const calls = (method) => p.evaluate((m) => fixture.calls.filter((c) => c[1] === m).map((c) => c[2].params), method);
+    const shot = async (name) => {
+      const wide = await p.evaluate(() => [document.documentElement, main, document.querySelector("#botList")].filter(Boolean).map((e) => e.scrollWidth - e.clientWidth));
+      assert.ok(wide.every((n) => n <= 0), name + " overflows: " + wide);
+      if (shots) { fs.mkdirSync(shots, {recursive: true}); await p.waitForTimeout(150); await p.screenshot({path: path.join(shots, name + ".png")}); }
+    };
+    const amber = (sel) => p.locator(sel).first().evaluate((e) => getComputedStyle(e).color);
+
+    await p.emulateMedia({colorScheme: "dark"});
+    await p.addInitScript(installBridge);
+    await p.goto("https://heeler.invalid/index.html?plain");
+    await see(T("own-agent-row"));
+    assert.equal(await p.locator(T("bot-entry")).count(), 0);
+    assert.equal(await p.locator(".botSection").count(), 0);
+    console.log("PASS A host without a bot looks as before");
+
+    await p.goto("https://heeler.invalid/index.html");
+    await see(T("bot-task-row"));
+    assert.equal(await text(T("bot-badge")), "3");
+    assert.equal(await p.locator(T("bot-task-row")).count(), 5, "finished tasks leave the home page");
+    assert.match(await text(T("own-agent-row")), /search-ranking/);
+    const status = (id) => `${T("bot-task-row")}[data-task-id="${id}"] .botStatus`;
+    assert.equal(await text(status(1)), "等你合入");
+    assert.equal(await amber(status(1)), await amber(status(2)));
+    assert.notEqual(await amber(status(1)), await amber(status(3)), "only what waits for the user stands out");
+    await shot("home");
+    console.log("PASS Home: entry, count, bot tasks apart from own agents");
+
+    await tap(T("bot-entry"));
+    await see(T("card-merge"));
+    const merge = `${T("card-merge")}[data-task-id="1"]`;
+    const card = await text(merge);
+    for (const part of [/优惠券叠加算错/, /计算顺序写反了/, /检查通过/, /审查做过了/, /替你定了 2 件事/, /3 个文件/, /\+52/, /合入 main/]) assert.match(card, part);
+    assert.ok(card.indexOf("计算顺序") < card.indexOf("检查通过"), "the result comes first");
+    assert.doesNotMatch(await text(merge + " " + T("merge-confirm")), /推送/);
+    assert.match(await text(T("bot-forwarded")), /已转给「后台换登录」/);
+    const confirm = T("card-confirm");
+    assert.match(await text(confirm), /git push origin HEAD:refs\/heads\/next/);
+    assert.equal(await p.locator(confirm + " " + T("merge-confirm")).count(), 0);
+    await p.locator(merge).scrollIntoViewIfNeeded(); await shot("chat-merge");
+    await p.locator(T("card-choice")).scrollIntoViewIfNeeded(); await shot("chat-choice");
+    await p.locator(confirm).scrollIntoViewIfNeeded(); await shot("chat-confirm");
+    console.log("PASS Conversation shows merge, choice, confirm cards and the forward note");
+
+    await p.locator(T("sendback-text")).fill("名字不对");
+    await p.evaluate(() => { fixture.tasks[2].title = "更新安装说明 2"; fixture.messages.push({id: "d", role: "assistant", text: "还有一件事。", at: Date.now()}); fixture.chat++; fixture.change(); });
+    await p.getByText("还有一件事。").waitFor();
+    assert.equal(await p.locator(T("sendback-text")).inputValue(), "名字不对", "a refresh keeps what was typed");
+    assert.equal(await p.evaluate(() => document.activeElement.dataset.testid), "sendback-text", "and the focus");
+    await tap(T("choice-always"));
+    assert.equal(await p.locator(T("choice-always")).getAttribute("aria-checked"), "true");
+    await tap(`${T("choice-option")}[data-option-id="ignore"]`);
+    await p.locator(T("card-choice")).waitFor({state: "detached"});
+    assert.deepEqual(await calls("decision.answer"), [{id: 31, option: "ignore", always: true}]);
+    await tap(T("confirm-deny"));
+    await p.locator(confirm).waitFor({state: "detached"});
+    assert.deepEqual((await calls("decision.answer"))[1], {id: 32, option: "deny"});
+    await tap(T("merge-confirm"));
+    await p.locator(merge).waitFor({state: "detached"});
+    assert.deepEqual(await calls("task.merge"), [{id: 1}]);
+    await p.getByText("「优惠券叠加算错」已合入 main").waitFor();
+    console.log("PASS Choose with a rule, deny a push, merge; typed text survives refreshes");
+
+    await p.evaluate(() => { fixture.failed = 99; });
+    await p.locator(T("bot-composer")).fill("再看下登录");
+    await tap(T("bot-send"));
+    await p.getByText("没发出去，点这里重试").waitFor();
+    await p.evaluate(() => { fixture.failed = 0; });
+    await p.getByText("没发出去，点这里重试").click();
+    await p.getByText("没发出去，点这里重试").waitFor({state: "detached"});
+    const sent = await calls("chat.send");
+    assert.equal(new Set(sent.map((x) => x.key)).size, 1, "a retry keeps its key");
+    await p.waitForTimeout(300);
+    assert.equal(await p.getByText("再看下登录").count(), 1);
+    console.log("PASS A message that failed is retried once");
+
+    await tap(T("back"));
+    await see(T("bot-entry"));
+    await tap(`${T("bot-task-row")}[data-task-id="4"]`);
+    await see(`${T("task-page")}[data-task-id="4"]`);
+    assert.match(await text(T("task-steps")), /第 2 步，共 3 步/);
+    await shot("task-steps");
+    await p.locator(T("task-composer")).fill("按钮放右边");
+    await tap(T("task-send"));
+    await p.getByText("按钮放右边").waitFor();
+    assert.equal((await calls("task.message"))[0].id, 4);
+    await tap(T("back"));
+
+    await p.evaluate(() => { Object.assign(fixture.tasks[0], {status: "awaiting_merge"}); fixture.change(); });
+    await tap(`${T("bot-task-row")}[data-task-id="1"]`);
+    await see(T("task-overturn"));
+    assert.equal(await p.locator(T("task-overturn")).count(), 2);
+    await shot("task");
+    await tap(T("task-diff"));
+    await see(T("task-diff-view") + " .add");
+    assert.match(await text(T("task-diff-view")), /coupon\.mjs/);
+    assert.match(await text(T("task-diff-view")), /rules <b>/);
+    await shot("diff");
+    await tap(T("back"));
+    await tap(`${T("task-overturn")}[data-decision-id="21"]`);
+    await p.locator(T("overturn-text")).fill("向上取整");
+    await shot("overturn");
+    await tap(T("overturn-send"));
+    await p.getByText("已推翻", {exact: true}).waitFor();
+    assert.deepEqual(await calls("decision.overturn"), [{id: 21, text: "向上取整"}]);
+    await p.getByText("去决定").click();
+    await see(merge);
+    console.log("PASS Task page: steps, message, own decisions, overturn, changes, way to the card");
+    await tap(T("back"));
+
+    await tap(`${T("bot-task-row")}[data-task-id="3"]`);
+    await tap(T("task-terminal"));
+    await see(".xterm");
+    const open = await p.evaluate(() => fixture.calls.find((c) => c[0] === "open")[2].cmd);
+    assert.match(open, /sessions\/bot\/herdr\.sock/, "the terminal uses the bot's own Herdr session");
+    await p.evaluate(() => back());
+    await see(`${T("task-page")}[data-task-id="3"]`);
+    await p.evaluate(() => back());
+    await see(T("bot-entry"));
+    console.log("PASS A partner's terminal opens over the same host and returns to its task");
+
+    await tap(T("bot-entry"));
+    await tap(T("bot-activity-open"));
+    await see(T("bot-activity"));
+    const activity = await text(T("bot-activity"));
+    for (const part of [/优惠券叠加算错/, /旧任务/, /看 CI/, /每天/]) assert.match(activity, part);
+    await shot("activity");
+    await tap(T("schedule-open"));
+    const row = `${T("schedule-row")}[data-schedule-id="1"]`;
+    assert.match(await text(row + " " + T("schedule-last")), /9:00.*没有变化/);
+    await shot("schedule");
+    await tap(row + " " + T("schedule-toggle"));
+    await p.locator(row + ' [aria-checked="false"]').waitFor();
+    assert.deepEqual(await calls("schedule.toggle"), [{id: 1, enabled: false}]);
+    await tap(T("back"));
+    await tap(T("back"));
+    console.log("PASS Activity and schedules");
+
+    await tap(T("bot-stop-all"));
+    await shot("stop-all");
+    await tap(T("stop-all-confirm"));
+    await p.locator(T("bot-stop-all")).waitFor({state: "hidden"});
+    assert.deepEqual(await calls("task.stop"), [{all: true}]);
+    console.log("PASS Stop everything asks once, then stops");
+
+    await p.evaluate(() => { Object.assign(fixture.tasks[0], {status: "awaiting_merge"}); fixture.change(); go(0); openAgentNotification({host: "pc", backend: "bot", pane: "merge-1", kind: "bot"}); });
+    await see(merge);
+    await p.emulateMedia({colorScheme: "light"});
+    await p.locator(":root.sLight").waitFor({state: "attached"});
+    await shot("light-chat");
+    await p.setViewportSize({width: 320, height: 568});
+    await shot("small-chat");
+    await p.evaluate(() => { back(); });
+    await see(T("bot-entry"));
+    await shot("light-home");
+    assert.deepEqual(errors, []);
+    console.log("PASS A notification opens its card; light theme and a small screen fit");
+  });
+})().catch((e) => { console.error(e); process.exitCode = 1; });

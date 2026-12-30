@@ -711,7 +711,9 @@ class Main : Activity() {
                     true
                 )
             }
-            "rpc" -> withRemote(id) { it.rpc(p.getString("method"), p.getJSONObject("params")) }
+            "rpc" -> withRemote(id) {
+                it.requestRpc(p.optString("socket").ifEmpty { it.socket }, p.getString("method"), p.getJSONObject("params"), false)
+            }
             "exec" -> withRemote(id) { it.exec(p.getString("cmd")) }
             "open" -> {
                 val owner = remote(id)

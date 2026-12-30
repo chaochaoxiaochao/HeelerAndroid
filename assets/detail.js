@@ -802,7 +802,7 @@ function openPane(p, view, takeover = false, inherited = null) {
   dismiss();
   current = p;
   mode = view;
-  if (p.agent) window.Android?.clearPaneNotice?.(p.host?.id || "", String(p.id || ""), p.key || "");
+  if (p.agent && !p.host.parent) window.Android?.clearPaneNotice?.(p.host?.id || "", String(p.id || ""), p.key || "");
   focusHerdrAgent(p);
   nav.hidden = true;
   main.className = "detail";
@@ -1582,6 +1582,7 @@ function matchesAgentNotification(p, {kind, terminal = "", session = "", identit
 }
 
 async function openAgentNotification(target) {
+  if (target?.backend === "bot") return openBotNotification(target);
   if (afterDirectCommit(() => openAgentNotification(target))) return;
   const unavailable = "通知中的 Agent 已不可用，请检查主机连接或从列表重新选择。";
   if (!hosts.length) return toast(unavailable);
@@ -2142,7 +2143,7 @@ async function chatFilePreview(p, el, link) {
   if (!source || overlay.childElementCount || window.getSelection()?.toString() ||
       !path || chatFilePath(path, true) !== path) return;
   const same = () => el.isConnected && current === p && mode === "chat" && p.host.online &&
-    hosts.includes(p.host) && targetID(p) === source.target && p.cwd === source.cwd &&
+    knownHost(p.host) && targetID(p) === source.target && p.cwd === source.cwd &&
     p.host.items?.some(x => targetID(x) === source.target && x.cwd === source.cwd);
   if (!same()) return toast(staleAgent);
   const cwd = p.cwd?.replace(/\/$/, "");
@@ -3443,12 +3444,12 @@ document.addEventListener("visibilitychange", () => {
   }
   if (bgDetachedPane && current === bgDetachedPane && mode === "terminal" && terminal && !tid) {
     const p = bgDetachedPane;
-    if (p.host?.online && !p.host.probing && hosts.includes(p.host) && liveTerminalRow(p, targetID(p))) {
+    if (p.host?.online && !p.host.probing && knownHost(p.host) && liveTerminalRow(p, targetID(p))) {
       bgDetachedPane = null;
       terminal.pendingClear = true;
       reach = { live: true, oldest: false };
       attachTerminal(p, terminal, true).catch(showError);
-    } else if (p.host && hosts.includes(p.host)) {
+    } else if (p.host && knownHost(p.host)) {
       // Wait for native onForeground() probe/reconnect instead of racing a dead socket.
       resumeTarget = p;
       resumeTakeover = true;
@@ -3906,7 +3907,7 @@ window.addEventListener("message", (event) => {
 // place once the host answers; a plain SSH shell would come back empty.
 let resumeTarget = null, resumeTakeover = false, droppedTid = "", attachedAt = 0, quickDrops = 0, resumeTimer = 0, dropBannerTimer = 0;
 function noteHostDrop(h) {
-  if (current?.host === h && tid) droppedTid = tid;
+  if (rootHost(current?.host) === h && tid) droppedTid = tid;
   if (h?.id) {
     markHostAttachesDropped(h.id);
     invalidateHostCaches(h.id, true);
@@ -3951,7 +3952,7 @@ function ended(id, reason, sessionLost) {
     return terminal.writeln("\r\n[会话已结束，请返回列表]");
   }
   if (terminal?.previewHold?.length) flushHeldPreview(terminal, true);
-  if (demo || !h || p.backend === "ssh" || h.paused || !hosts.includes(h))
+  if (demo || !h || p.backend === "ssh" || h.paused || !knownHost(h))
     return terminal.writeln("\r\n[" + reason + "]");
   // Back off when the host keeps refusing, and stop before it becomes a loop.
   quickDrops = Date.now() - attachedAt < 10000 ? quickDrops + 1 : 0;
@@ -3996,7 +3997,7 @@ function ended(id, reason, sessionLost) {
         resumeTerminal(h);
         return;
       }
-      reconnect(h);
+      reconnect(rootHost(h));
     }, delay);
   };
   // herdr keeps the client of a lost connection until TCP gives up, and
@@ -4015,12 +4016,12 @@ function ended(id, reason, sessionLost) {
 }
 function onHostProbeAlive(h) {
   if (!h?.online) return;
-  if (bgDetachedPane && current === bgDetachedPane && bgDetachedPane.host === h && mode === "terminal" && terminal && !tid) {
+  if (bgDetachedPane && current === bgDetachedPane && rootHost(bgDetachedPane.host) === rootHost(h) && mode === "terminal" && terminal && !tid) {
     const p = bgDetachedPane;
     bgDetachedPane = null;
     resumeTarget = null;
     resumeTakeover = false;
-    if (hosts.includes(h) && liveTerminalRow(p, targetID(p))) {
+    if (knownHost(h) && liveTerminalRow(p, targetID(p))) {
       terminal.pendingClear = true;
       reach = { live: true, oldest: false };
       attachTerminal(p, terminal, true).catch(showError);
@@ -4031,7 +4032,7 @@ function onHostProbeAlive(h) {
 }
 function resumeTerminal(h) {
   const p = resumeTarget;
-  if (!p || p !== current || p.host !== h || tid || !terminal) return;
+  if (!p || p !== current || rootHost(p.host) !== rootHost(h) || tid || !terminal) return;
   if (bgDetachedPane === p) bgDetachedPane = null;
   resumeTarget = null;
   clearTimeout(dropBannerTimer);

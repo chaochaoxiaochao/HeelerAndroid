@@ -54,12 +54,12 @@ function setPin(p,on) {
 }
 const pinMark = p => isPinned(p) ? '<span class="pinMark">' + icon("pin") + '</span>' : "";
 function liveRow(p,identity) {
-  return hosts.includes(p.host) && p.host.online && targetID(p) === identity &&
+  return knownHost(p.host) && p.host.online && targetID(p) === identity &&
     p.host.items?.find(other => targetID(other) === identity);
 }
 function liveTerminalRow(p,identity) {
   if (p?.agent) return liveRow(p,identity);
-  if (!p || !hosts.includes(p.host) || !p.host.online || targetID(p) !== identity) return null;
+  if (!p || !knownHost(p.host) || !p.host.online || targetID(p) !== identity) return null;
   const tid = terminalIdentity(p);
   return p.host.items?.find(other => terminalIdentity(other) === tid);
 }
