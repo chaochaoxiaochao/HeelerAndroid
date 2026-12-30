@@ -121,8 +121,8 @@ main.botPage { display:flex; flex-direction:column; padding:0; overflow:hidden; 
 .botComposer { flex:none; display:flex; align-items:flex-end; gap:8px; margin:4px 12px 12px; padding:7px; border-radius:30px; background:var(--card); border:1px solid var(--bot-line); }
 .botComposer textarea { flex:1; height:24px; max-height:120px; margin:9px 2px; line-height:24px; resize:none; }
 .botComposer .round { flex:none; width:42px; height:42px; min-width:42px; box-shadow:none; background:#7f7f8838; border:0; }
-.botComposer .send { display:none; background:var(--blue); color:#fff; }
-.botComposer.nonempty .send { display:inline-flex; }
+.botComposer .botGo { display:none; background:var(--blue); color:#fff; }
+.botComposer.nonempty .botGo { display:inline-flex; }
 .botComposer.nonempty [aria-label="语音"] { display:none; }
 .sheet .danger { background:var(--red); color:#fff; }
 @media (max-width:355px) { .botCard { padding:14px; } .botPair { flex-direction:column-reverse; } }

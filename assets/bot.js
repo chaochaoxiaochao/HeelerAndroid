@@ -189,7 +189,7 @@ const botComposer = (page) => {
   const [input, send, hint] = botComposers[page];
   return '<div class="botComposer">' + ib("plus", attachToBot, "添加附件", "round") +
     '<textarea id="botDraft" data-testid="' + input + '" rows="1" placeholder="' + hint + '"></textarea>' +
-    ib("mic", dictateToBot, "语音", "round") + tbtn(send, icon("arrow-up"), sendToBot, "round send", "发送") + "</div>";
+    ib("mic", dictateToBot, "语音", "round") + tbtn(send, icon("arrow-up"), sendToBot, "round botGo", "发送") + "</div>";
 };
 function bindComposer(h, view) {
   const d = $("#botDraft");
@@ -482,6 +482,7 @@ async function botPanes(h) {
   h.botHost ??= Object.create(h, { parent: { value: h }, items: { value: [], writable: true }, socket: { value: "", writable: true } });
   h.botHost.socket = h.home + "/.config/herdr/sessions/" + h.bot.herdrSession + "/herdr.sock";
   h.botHost.items = fromSnapshot(h.botHost, (await rpc(h.botHost, "session.snapshot")).snapshot);
+  for (const pane of h.botHost.items) pane.name = h.bot.tasks.find((t) => t.paneId === pane.id)?.title || pane.name;
   return h.botHost.items;
 }
 async function openBotTerminal(h, id) {

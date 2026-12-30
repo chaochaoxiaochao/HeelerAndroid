@@ -172,6 +172,9 @@ function installBridge() {
     assert.equal(new Set(sent.map((x) => x.key)).size, 1, "a retry keeps its key");
     await p.waitForTimeout(300);
     assert.equal(await p.getByText("再看下登录").count(), 1);
+    await p.locator(T("bot-composer")).fill("第二句");
+    await tap(T("bot-send"));
+    await p.locator(".botSaid", {hasText: "第二句"}).waitFor();
     console.log("PASS A message that failed is retried once");
 
     await tap(T("back"));

@@ -819,7 +819,7 @@ function openPane(p, view, takeover = false, inherited = null) {
   mount(
     main,
     '<div class="caption">' +
-      ib("chevron-left", leave, "返回", "round") +
+      ib("chevron-left", leave, "返回", "round").replace("<button ", '<button data-testid="back" ') +
       btn(
         '<span class="clip"><b>' +
           esc(p.name) +
@@ -951,7 +951,7 @@ function liveStatus(p) {
   return '<div class="agentMeta">' + liveStatusControls(p) + '</div>';
 }
 function liveStatusControls(p) {
-  return btn(dot(p) + esc(agentStatusTitle(p.status) || "状态未知"), leave, "agentState", "返回") +
+  return btn(dot(p) + esc(agentStatusTitle(p.status) || "状态未知"), leave, "agentState", "返回").replace("<button ", '<button data-testid="back" ') +
     changeSummary(p) + '<span class="agentLatency">' + esc(p.host.ms ?? "—") + ' ms</span>';
 }
 function workspaceOverview(p) {

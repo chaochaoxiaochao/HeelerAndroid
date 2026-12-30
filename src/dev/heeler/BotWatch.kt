@@ -22,7 +22,8 @@ internal class BotWatch(private val remote: Remote) {
             for (i in 0 until tasks.length()) {
                 val task = tasks.getJSONObject(i)
                 val id = task.getLong("id")
-                val title = task.getString("title").ifBlank { "任务 #$id" }
+                // Name the project too. It also keeps a short title clear of the bell Android draws after it, which takes taps.
+                val title = "${task.getString("title").ifBlank { "任务 #$id" }} · ${task.optString("project")}"
                 titles[id] = title
                 if (task.getString("status") != "awaiting_merge") continue
                 val reports = task.getJSONArray("reports")
