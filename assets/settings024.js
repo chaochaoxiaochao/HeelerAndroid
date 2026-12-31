@@ -136,7 +136,7 @@ function settingsHome() {
         ),
     ) +
     settingGroup(
-      settingRow("版本", null, { symbol: "circle-help", value: "0.2.19-bot.2" }) +
+      settingRow("检查更新", () => openUpdate(), { symbol: "circle-help", value: "0.3.0-bot.0" }) +
         settingRow("电脑端设置", setupGuide, { symbol: "book-open" }) +
         settingRow(
           "Heeler · GitHub",
@@ -920,7 +920,7 @@ function syncSystemBars() {
   if (!window.Android?.systemBars) return;
   const color = main.classList.contains("detail")
     ? theme().background
-    : getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+    : getComputedStyle(main).getPropertyValue("--bg").trim();
   window.Android.systemBars(color.replace(/^#(.)(.)(.)$/, "#$1$1$2$2$3$3"));
 }
 function updateColorMode() {

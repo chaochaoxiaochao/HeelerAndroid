@@ -401,6 +401,28 @@ class Remote @JvmOverloads @Throws(Exception::class) constructor(
         }
     }
 
+    /** Copies one file of the host into `out`. */
+    @Throws(Exception::class)
+    fun download(path: String, out: OutputStream, progress: Progress) {
+        val s = session.openChannel("sftp") as ChannelSftp
+        try {
+            s.connect(10000)
+            s.get(path).use { input ->
+                val buffer = ByteArray(65536)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n == -1) break
+                    out.write(buffer, 0, n)
+                    total += n
+                    progress.sent(total)
+                }
+            }
+        } finally {
+            s.disconnect()
+        }
+    }
+
     @Throws(Exception::class)
     fun upload(input: InputStream, name: String): String =
         upload(input, name, Progress {}, BooleanSupplier { false })

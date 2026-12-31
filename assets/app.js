@@ -645,6 +645,7 @@ function agents() {
     }
   }
   const bots = typeof botHome === "function" && !query ? botHome() : "";
+  if (typeof updateRow === "function" && !query) html = updateRow() + html;
   if (bots) html = bots + (html && hosts.some((h) => h.bot) ? '<h3 class="botSection">我开的</h3>' : "") + html;
   // A Host still connecting or failing is not a known-empty inventory.
   mount($("#rows"), html || (!query && hostsPending() ? "" : empty("sparkles", query?"未找到匹配的 Agent":"暂无 Agent",

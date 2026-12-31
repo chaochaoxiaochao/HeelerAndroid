@@ -113,7 +113,7 @@ class Preview(private val context: Activity, path: String, bytes: ByteArray, dar
                 return true
             }
         }
-        val image = images[name.substringAfterLast('.', "").lowercase()]
+        val image = imageType(name)
         val colors = if (dark) "background:#000;color:#eee" else "background:#fff;color:#111"
         val head = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
         val page = when {
@@ -126,6 +126,8 @@ class Preview(private val context: Activity, path: String, bytes: ByteArray, dar
 
     companion object {
         private val images = mapOf("png" to "image/png", "jpg" to "image/jpeg", "jpeg" to "image/jpeg", "gif" to "image/gif", "webp" to "image/webp", "svg" to "image/svg+xml")
+
+        fun imageType(name: String) = images[name.substringAfterLast('.', "").lowercase()]
 
         /** Hands an address to the user's browser. */
         fun openLink(context: Activity, link: Uri) {

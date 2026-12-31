@@ -1,113 +1,112 @@
-// The bot pages against a stateful fake of the bot service: cards, task,
-// changes, activity and schedules, plus delivery after a lost connection.
+// The bot pages against a stateful fake of the bot service. It follows docs/protocol.md of pi-bot: every request with a key
+// has one effect, and the page only shows what the service says. RESULT gets the cases, each set after its assertions held.
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const {withFixturePage} = require("./approval032.cjs");
+const { withFixturePage } = require("./approval032.cjs");
 const shots = process.argv[2];
+const cases = {};
+const save = () => { if (process.env.RESULT) fs.writeFileSync(process.env.RESULT, JSON.stringify({ cases })); };
+save();
+async function show(name, work) { await work(); cases[name] = true; save(); console.log("PASS " + name); }
 
 function installBridge() {
-  const at = Date.now() - 600000;
-  const task = (id, title, project, branch, status, more = {}) => ({
-    id, title, project, branch, status, goal: title + "。找到原因并修复，补上测试，不改接口。", worktree: "/w/" + id, readonly: false,
-    conversation: "/s/main.jsonl", partnerSession: "/s/p" + id, paneId: "w9:p" + id, returns: 0, steps: [], reports: [], decisions: [],
-    diff: {files: 0, added: 0, removed: 0}, bot: "main", notice: null, merging: false, base: "main", big: false, finalReview: false,
-    check: null, review: null, messages: [], files: [], repos: [], createdAt: at, updatedAt: at, ...more,
-  });
-  // What the service says about each state. The page shows it and works out nothing.
-  const looks = {
-    running: ["进行中", "blue", "working", "伙伴正在干活"], awaiting_user: ["等你选", "amber", "look", "有个问题要你定"], awaiting_merge: ["等你合入", "amber", "look", "做好了，看过就能合入"],
-    merged: ["已合入", "green", "happy", "已经在 main 里"], stopped: ["已停下", "grey", "sleep", "做过的改动都留着"], done: ["已完成", "green", "happy", "做完了"], trouble: ["出问题了", "red", "trouble", "不确定做没做完"],
-  };
-  const seen = (t) => {
-    const [name, tone, face, words] = t.merging ? ["正在合入", "blue", "working", "收到，合好了告诉你"] : looks[t.status], live = !["merged", "stopped", "done"].includes(t.status);
-    return {...t, view: {name, tone, face, live, words: t.status === "running" && t.doing || words, notes: t.notes || [], card: t.status === "awaiting_merge", stale: t.status === "running" && t.reports.length > 0, terminal: live,
-      outcome: {merged: "已合入 main", stopped: "已停下", done: "做完了"}[t.status] || null, track: t.steps.map((s) => ({name: null, state: s.status === "pending" ? "" : s.status})), progress: t.steps.length ? "第 2 步，共 3 步" : null}};
-  };
+  const query = new URLSearchParams(location.search), now = Date.now(), GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  const plan = (names, at, state = "now") => names.map((name, i) => ({ name, state: i < at ? "done" : i === at ? state : "" }));
+  const steps = { 1: ["找页面", "改颜色", "测试", "合入"], 2: ["看日志", "找原因", "给结论"], 3: ["画", "合成", "交付"] };
+  const task = (id, title, project, status, words, more = {}) => ({ id, title, project, status, words, at: 1, goal: title + "的要求", base: "main", readonly: id === 2, paneId: "w9:p" + id, clock: { worked: 60000 * id, since: status === "running" ? now - 5000 : null }, context: 10 * id, session: null, merging: false, ...more });
   const f = window.fixture = {
-    calls: [], failed: 0, seq: 5, chat: 1, waiting: [], bot: location.search !== "?install", plain: location.search === "?plain", install: [],
-    messages: [
-      {id: "a", role: "user", text: "商城的优惠券叠加算错了，看下", at},
-      {id: "b", role: "assistant", text: "好，在 **shop-api** 里开始查了。", at: at + 1},
-      {id: "c", role: "assistant", text: "修好了，检查和审查都过了，等你合入。", at: at + 9},
-    ],
-    forwards: [{taskId: 4, title: "后台换登录", at: at + 5}],
-    tasks: [
-      task(1, "优惠券叠加算错", "shop-api", "bot/1-fix-coupon", "awaiting_merge", {
-        notes: ["没审查"], diff: {files: 3, added: 52, removed: 8}, check: {ok: true, command: "npm test"}, review: {at, summary: "提了 1 个问题：金额可能为负。已修。"},
-        reports: [{id: 7, status: "done", summary: "满减和折扣的计算顺序写反了，和项目规则不一致，已改正。", at: at + 8}],
-        decisions: [
-          {id: 21, taskId: 1, kind: "choice", question: "沿用现有的舍入方式", reason: "项目里其他金额都这样算", options: [], by: "bot", status: "answered", answer: "沿用现有的舍入方式"},
-          {id: 22, taskId: 1, kind: "choice", question: "多补 1 个边界测试", reason: "金额减到 0 时原来没测", options: [], by: "bot", status: "answered", answer: "多补 1 个边界测试"},
-        ],
-      }),
-      task(2, "修登录闪退", "admin", "bot/2-fix-login", "awaiting_user", {diff: {files: 1, added: 14, removed: 6}}),
-      task(3, "更新安装说明", "docs-site", "bot/3-install-guide", "running", {doing: "正在改 install.md", diff: {files: 1, added: 18, removed: 4}}),
-      task(4, "后台换登录", "admin", "bot/4", "running", {big: true, steps: [
-        {index: 1, text: "先搭登录接口", status: "passed", result: "接口好了"}, {index: 2, text: "再换页面", status: "running", result: null}, {index: 3, text: "清理旧代码", status: "pending", result: null}]}),
-      task(5, "推个分支", "admin", "bot/5", "awaiting_user"),
-      task(6, "旧任务", "admin", "bot/6", "merged"),
-      task(7, "番茄钟", null, null, "done", {files: [{path: "/home/u/.pi/agent/pi-bot/files/tomato/番茄 钟.html"}], reports: [{id: 9, status: "done", summary: "做好了", at: at + 4}]}),
-    ],
-    decisions: [
-      {id: 31, taskId: 2, kind: "choice", question: "连点登录时，第二次点击怎么处理？", reason: "用户感觉不到变化", by: "user", status: "pending", system: false, recommended: "ignore", createdAt: at + 20,
-        options: [{id: "ignore", label: "忽略第二次", detail: "改动最小，用户感觉不到变化"}, {id: "replace", label: "取消第一次，用第二次", detail: "密码改过再点时更准，但要多改接口"}]},
-      {id: 32, taskId: 5, kind: "confirm", question: "伙伴要推送，允许吗？\ngit push origin HEAD:refs/heads/next", reason: "在 /w/5 执行。允许后由 bot 服务执行一次。", by: "user", status: "pending", system: false, createdAt: at + 30,
-        options: [{id: "allow", label: "允许这一次"}, {id: "deny", label: "不允许"}]},
-    ],
-    persona: {"SOUL.md": "# 你是谁\n", "USER.md": "- 用两格缩进\n", "AGENTS.md": ""},
-    schedules: [
-      {id: 1, title: "看 CI", when: "每天 9:00", enabled: true, nextTime: "12月31日 9:00", project: "shop-api", last: {time: "12月30日 9:00", summary: "没有变化", wokeBot: false}},
-      {id: 2, title: "跟进 PR 评论", when: "每 30 分钟", enabled: false, nextTime: "12月31日 9:00", project: null, last: null},
-    ],
-    change() { f.seq++; for (const wake of f.waiting.splice(0)) wake(); },
+    calls: [], failed: 0, dropped: 0, seq: 5, chat: 1, waiting: [], bot: query.get("s") !== "install", plain: query.get("s") === "plain", install: [], busy: false, answering: false, protocol: 3, keys: {}, sent: {}, n: 100, compacted: 0,
+    tasks: [task(1, "深色模式", "HeelerAndroid", "running", "在改颜色"), task(2, "CI 为什么红", "pi-toolkit", "running", "在看日志"), task(3, "鹈鹕动图", null, "running", "在画第 6 帧"), task(4, "旧网页", null, "done", "做好了")],
+    decisions: [], cards: [], routes: [{ message: 1, taskId: 1, how: "new" }, { message: 1, taskId: 2, how: "new" }, { message: 1, taskId: 3, how: "new" }],
+    messages: [{ id: "a", role: "user", text: "给 Heeler 加深色模式，CI 红了也查下，再把鹈鹕做成动图", at: now - 600000, message: 1, key: "k1" }, { id: "b", role: "assistant", text: "好，三件一起做，有要你定的再问你。", at: now - 599000 }],
+    log: { 1: [{ id: "s1", kind: "event", text: "新会话，读了项目规矩", at: 1 }, { id: "s2", kind: "user", text: "给 Heeler 加深色模式", at: 2 }, { id: "s3", kind: "agent", text: "开始了。", at: 3 }] },
+    helpers: [{ name: "查页面", status: "completed", paneId: null, step: 0 }, { name: "查主题", status: "running", paneId: "w9:p8", step: 1 }],
+    schedules: [{ id: 1, title: "看 CI", when: "每天 9:00", enabled: true, nextTime: "1月1日 9:00", project: "pi-toolkit", last: { time: "12月31日 9:00", summary: "没有变化" } }, { id: 2, title: "总结这周", when: "每周五 17:00", enabled: false, nextTime: "1月8日 17:00", project: null, last: null }],
+    projects: { HeelerAndroid: { memory: ["签名文件不进 Git"], rules: ["改界面要在模拟器上截图看过", "合入前跑 ci/test.sh"] }, "pi-toolkit": { memory: [], rules: [] } },
+    persona: { "SOUL.md": "# 你是谁\n", "USER.md": "- 叫我老马\n- 结论先说\n", "AGENTS.md": "" }, tone: "短句",
+    change() { f.seq++; f.chat++; for (const wake of f.waiting.splice(0)) wake(); },
+    get: (id) => f.tasks.find((t) => t.id === +id), id: () => ++f.n,
+    ask(taskId, question, reason, options, more = {}) { const t = f.get(taskId); if (t) Object.assign(t, { status: "awaiting_user", words: "在等你回话", clock: { worked: 65000 * taskId, since: null } }); const d = { id: f.id(), taskId: taskId || null, title: t?.title ?? null, project: t?.project ?? null, kind: "choice", type: null, question, reason, options: options.map(([label, detail, id], i) => ({ id: id || "option-" + (i + 1), label, detail })), recommended: taskId ? "option-1" : null, status: "pending", answer: null, createdAt: Date.now(), answeredAt: null, closed: false, change: false, execute: null, ...more }; f.decisions.push(d); return d; },
+    settle(d, option, text) { const o = d.options.find((x) => x.id === option); Object.assign(d, { status: "answered", answer: option || text, answerLabel: o?.label || text, answeredAt: Date.now(), change: d.kind === "choice" && !d.type }); return o; },
+    card(taskId, more) { const t = f.get(taskId), c = { id: f.id(), taskId, title: t.title, project: t.project, base: "main", kind: "done", headline: "做好了", summary: "", points: [], code: null, next: null, deviations: null, notes: [], notice: null, check: null, review: null, diff: { files: 0, added: 0, removed: 0 }, repos: [], files: [], clock: { worked: t.clock.worked + 1000 }, at: Date.now(), outcome: null, merging: false, readonly: t.readonly, ...more }; Object.assign(t, c.kind === "merge" ? { status: "awaiting_merge", words: "做好了，等你合入" } : { status: "done", words: c.headline }, { clock: { worked: c.clock.worked, since: null } }); f.cards.push(c); return c; },
   };
-  const get = (id) => f.tasks.find((t) => t.id === id);
-  const drop = (id) => { f.decisions = f.decisions.filter((d) => d.id !== id); };
+  const stopped = (t) => { if (["done", "merged", "stopped"].includes(t.status)) return; Object.assign(t, { status: "stopped", words: "停下了，改动留着", clock: { worked: 90000, since: null } }); for (const d of f.decisions) if (d.taskId === t.id && d.status === "pending") Object.assign(d, { status: "answered", answer: "x", answerLabel: "已停下，不用选了", closed: true, answeredAt: Date.now() }); };
+  const tone = { running: "blue", awaiting_user: "amber", awaiting_merge: "amber", queued: "grey", stopped: "grey", done: "green", merged: "green" };
+  const seen = (t) => { const over = ["done", "merged", "stopped"].includes(t.status), names = steps[t.id] || ["开始", "在做", "交付"]; return { ...t, view: { name: t.status, tone: tone[t.status], live: !over, words: t.words, terminal: !over && t.status !== "queued", plan: plan(names, t.status === "queued" ? -1 : ["done", "merged"].includes(t.status) ? 9 : t.status === "awaiting_merge" ? names.length - 1 : t.at, ["awaiting_user", "awaiting_merge"].includes(t.status) ? "wait" : over ? "" : "now") } }; };
+  const log = (id, kind, text) => (f.log[id] ??= []).push({ id: "s" + f.id(), kind, text, at: Date.now() });
+  const wish = (id, text) => { let t = f.get(id); if (["done", "merged", "stopped"].includes(t.status)) { t = { ...t, id: f.id(), status: "running", words: "接着改", at: 0, clock: { worked: 0, since: Date.now() } }; f.log[t.id] = [...f.log[id] || []]; f.tasks = f.tasks.map((x) => x.id === +id ? t : x); f.moved = { from: +id, to: t.id }; log(t.id, "event", "接着上次的会话"); } log(t.id, "user", text); (f.sent[t.title] ??= []).push(text); return t; };
+  // What the real bot decides with a model, here with a few words.
+  const said = (text, project, key) => {
+    const message = f.id(), reply = (words) => setTimeout(() => { f.messages.push({ id: "r" + f.id(), role: "assistant", text: words, at: Date.now() }); f.change(); }, 30);
+    f.messages.push({ id: "m" + message, role: "user", text, at: Date.now(), message, key });
+    if (/^停/.test(text)) return f.ask(0, "停哪件？", "停下的改动会留着，随时能接着做。", [...f.tasks.filter((t) => seen(t).view.live).map((t) => [t.title, t.words, "task-" + t.id]), ["全部停下", "改动都留着", "all"]], { type: "stop" });
+    if (/^(合入|推送|可以)/.test(text)) return reply("合入和推送要你点卡片，打字不算。");
+    if (/^以后/.test(text)) { const name = /Heeler/.test(text) ? "HeelerAndroid" : null; if (name) f.projects[name].memory.push(text); else f.persona["USER.md"] += "- " + text + "\n"; return f.decisions.push({ id: f.id(), taskId: null, kind: "memory", question: text, options: [], status: "answered", project: name, createdAt: Date.now() }); }
+    if (/背景/.test(text)) { wish(1, text); f.routes.push({ message, taskId: 1, how: "continue" }); return reply("好，加上。"); }
+    if (/番茄|启动慢/.test(text)) { const id = f.id(); f.tasks.unshift(task(id, text.slice(0, 6), project || null, "queued", "排队中", { made: message })); f.routes.push({ message, taskId: id, how: "new" }); return reply("好，做完一件就开始。"); }
+    reply("在呢。");
+  };
+  const once = (work) => (p) => { if (p.key && f.keys[p.key]) return { ok: true }; const result = work(p); if (p.key) f.keys[p.key] = 1; f.change(); return result || { ok: true }; };
+  const lines = () => f.persona["USER.md"].split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
   const methods = {
+    "bot.main": () => ({ protocol: f.protocol }),
     "bot.overview": () => {
-      if (f.old) return {tasks: f.tasks, decisions: f.decisions, schedules: f.schedules, ready: true, seq: f.seq, chat: f.chat};
-      const tasks = f.tasks.map(seen), waiting = [...tasks.filter((t) => t.view.card && !t.merging).map((t) => ({key: "m" + t.id, target: "merge-" + t.id, taskId: t.id, at: t.updatedAt, title: t.title, text: "等你合入 main"})), ...f.decisions.map((d) => ({key: "d" + d.id, target: "decision-" + d.id, taskId: d.taskId, at: d.createdAt, title: "x", text: "等你选"}))];
-      const works = tasks.filter((t) => t.view.tone === "blue").length;
-      return {tasks, decisions: f.decisions, waiting, line: [waiting.length && waiting.length + " 个等你", works && works + " 个进行中"].filter(Boolean).join(" · ") || "现在没有任务", mood: waiting.length ? "look" : works ? "working" : "idle", schedules: f.schedules, ready: true, last: f.messages.at(-1), herdrSession: "bot", seq: f.seq, chat: f.chat};
+      if (f.protocol !== 3) return { protocol: f.protocol, version: "0.2.0", tasks: [{ odd: true }] };
+      const tasks = f.tasks.map(seen), live = tasks.filter((t) => t.view.live), waiting = [...f.cards.filter((c) => c.kind === "merge" && !c.outcome && !c.merging).map((c) => ({ key: "card:" + c.id, target: "card-" + c.id, taskId: c.taskId, at: c.at, title: c.title, text: "等你合入" })), ...f.decisions.filter((d) => d.status === "pending").map((d) => ({ key: "decision:" + d.id, target: "decision-" + d.id, taskId: d.taskId, at: d.createdAt, title: d.title || "Bot", text: d.question }))].sort((a, b) => a.at - b.at);
+      return { protocol: 3, version: "0.3.0", now: Date.now(), tasks, decisions: f.decisions, cards: f.cards, waiting, line: live.length ? live.length + " 件在做" : "现在没在做事", mood: f.busy ? "think" : waiting.length ? "ask" : live.length ? "busy" : "idle", busy: f.busy, answering: f.answering, last: null, schedules: f.schedules,
+        projects: Object.keys(f.projects).map((name) => ({ name, dir: "/home/u/" + name, tasks: f.tasks.filter((t) => t.project === name).length })), herdrSession: "bot", seq: f.seq, chat: f.chat };
     },
-    "persona.list": () => ({files: Object.entries(f.persona).map(([name, text]) => ({name, text}))}),
-    "persona.save": ({name, text}) => { f.persona[name] = text; return {file: {name, text}}; },
-    "chat.list": ({task}) => task ? {messages: [], forwards: [], busy: false} : {messages: f.messages, forwards: f.forwards, busy: false},
-    "chat.send": ({text, key}) => { if (!f.keys?.[key]) { (f.keys ??= {})[key] = 1; f.messages.push({id: key, role: "user", text, at: Date.now()}); } f.chat++; f.change(); return {ok: true}; },
-    "chat.retry": () => { f.messages = f.messages.filter((m) => !m.error); f.chat++; f.change(); return {ok: true}; },
-    "task.merge": ({id}) => { Object.assign(get(id), {status: "merged", updatedAt: Date.now()}); f.change(); return {task: get(id)}; },
-    "task.sendBack": ({id}) => { get(id).status = "running"; f.change(); return {task: get(id)}; },
-    "task.stop": () => { for (const t of f.tasks) if (t.status !== "merged") t.status = "stopped"; f.decisions = []; f.change(); return {ok: true}; },
-    "task.delete": ({id}) => { f.tasks = f.tasks.filter((t) => t.id !== id); f.change(); return {ok: true}; },
-    "schedule.delete": ({id}) => { f.schedules = f.schedules.filter((s) => s.id !== id); f.change(); return {ok: true}; },
-    "task.message": ({id, text}) => { get(id).messages.push({text, at: Date.now()}); f.change(); return {ok: true}; },
-    "task.diff": () => ({diff: "diff --git a/coupon.mjs b/coupon.mjs\n--- a/coupon.mjs\n+++ b/coupon.mjs\n@@ -1,2 +1,2 @@\n // rules <b>\n-a * r - o\n+(a - o) * r" + "x".repeat(300) + "\n"}),
-    "decision.answer": ({id}) => { const d = f.decisions.find((x) => x.id === id); drop(id); get(d.taskId).status = "running"; f.change(); return {decision: d}; },
-    "decision.overturn": ({id}) => { const d = get(1).decisions.find((x) => x.id === id); d.status = "overturned"; f.change(); return {decision: d}; },
-    "schedule.toggle": ({id, enabled}) => { const s = f.schedules.find((x) => x.id === id); s.enabled = enabled; f.change(); return {schedule: s}; },
+    "chat.list": ({ task: id }) => { if (id) { if (f.moved?.from === id) id = f.moved.to; return { task: id, log: [...f.log[id] || [], ...f.decisions.filter((d) => d.taskId === id && d.kind === "choice").map((d) => ({ id: "d" + d.id, kind: "ask", at: d.createdAt, decision: d })), ...f.cards.filter((c) => c.taskId === id).map((c) => ({ id: "r" + c.id, kind: "result", at: c.at, card: c }))].sort((a, b) => a.at - b.at), helpers: id === 1 ? f.helpers : [] }; } return { messages: f.messages, routes: f.routes.map((r) => ({ ...r, title: f.get(r.taskId)?.title || "旧的", project: f.get(r.taskId)?.project })), busy: f.busy }; },
+    "chat.send": once(({ text, project, key }) => { said(text, project, key); }),
+    "chat.stop": once(() => { f.answering = f.busy = false; }),
+    "chat.retry": once(({ id }) => { delete f.messages.find((m) => m.id === id).error; }),
+    "chat.move": once(({ message, task: to, from }) => { const text = f.messages.find((m) => m.message === message).text, old = f.get(from); f.routes = f.routes.filter((r) => r.message !== message || r.taskId !== from); f.sent[old.title] = (f.sent[old.title] || []).filter((x) => x !== text); if (old.made === message) stopped(old); if (to) { wish(to, text); f.routes.push({ message, taskId: to, how: "continue" }); } }),
+    "task.message": once(({ id, text }) => { wish(id, text); }),
+    "task.merge": once(({ id, report }) => { const c = f.cards.find((x) => x.id === report); c.outcome = "merged"; f.merges = (f.merges || 0) + 1; Object.assign(f.get(id), { status: "merged", words: "已合入，还没推送" }); f.decisions.push({ ...f.ask(0, "推送到远端吗？", "已在你电脑的 main 上，远端还没有。", []), kind: "push", taskId: id, title: c.title, project: c.project, id: f.id() }); f.decisions.splice(-2, 1); }),
+    "task.sendBack": once(({ id, reason, report }) => { f.cards.find((x) => x.id === report).outcome = "again"; Object.assign(f.get(id), { status: "running", words: "接着改" }); log(id, "user", reason); }),
+    "task.stop": once(({ id, all }) => { for (const t of f.tasks) if (all || t.id === id) stopped(t); }),
+    "task.session": once(({ id, action }) => { const t = f.get(id); if (action === "new") { t.context = 2; log(id, "event", "新会话，带上了之前的摘要"); } else { t.context = 5; log(id, "event", "整理过上下文"); } }),
+    "task.delete": once(({ id }) => { f.tasks = f.tasks.filter((t) => t.id !== id); }),
+    "task.diff": () => ({ diff: "diff --git a/style.css b/style.css\n--- a/style.css\n+++ b/style.css\n@@ -1,2 +1,2 @@\n // rules <b>\n-#fff\n+var(--bg)" + "x".repeat(300) + "\n" }),
+    "decision.answer": once(({ id, option, text }) => { const d = f.decisions.find((x) => x.id === id), t = f.get(d.taskId); f.settle(d, option, text); if (d.kind === "push") { d.execute = option === "allow" ? "done" : "denied"; if (option === "allow") { f.pushes = (f.pushes || 0) + 1; t.words = "已合入并推送"; } } else if (d.type === "stop") { for (const x of f.tasks) if (option === "all" || option === "task-" + x.id) stopped(x); } else if (t) { Object.assign(t, { status: "running", words: "按你选的接着做" }); (f.sent[t.title] ??= []).push(d.answerLabel); } }),
+    "decision.change": once(({ id, option, text }) => { const d = f.decisions.find((x) => x.id === id); f.settle(d, option, text); (f.sent[d.title] ??= []).push("改成" + d.answerLabel); }),
+    "memory.undo": once(({ id }) => { const d = f.decisions.find((x) => x.id === id); d.status = "undone"; if (d.project) f.projects[d.project].memory = f.projects[d.project].memory.filter((x) => x !== d.question); else f.persona["USER.md"] = f.persona["USER.md"].replace("- " + d.question + "\n", ""); }),
+    "memory.forget": once(({ text, project }) => { if (project) f.projects[project].memory = f.projects[project].memory.filter((x) => x !== text); else f.persona["USER.md"] = f.persona["USER.md"].replace("- " + text + "\n", ""); }),
+    "project.get": ({ name }) => ({ name, dir: "/home/u/" + name, ...f.projects[name] }),
+    "bot.context": () => ({ percent: f.compacted ? 9 : 30, summary: f.compacted ? "三件事在做" : null }),
+    "bot.compact": once(() => { f.compacted++; f.messages.push({ id: "c" + f.id(), role: "event", text: "整理了前面的对话，记录都在上面", at: Date.now() }); return { done: true, before: 30, percent: 9, summary: "三件事在做" }; }),
+    "persona.list": () => ({ files: Object.entries(f.persona).map(([name, text]) => ({ name, text })), tone: f.tone, memory: lines() }),
+    "persona.save": ({ name, text }) => { f.persona[name] = text; return { file: { name, text } }; },
+    "persona.tone": ({ name }) => { f.tone = name; return { tone: name }; },
+    "schedule.toggle": once(({ id, enabled }) => { f.schedules.find((s) => s.id === id).enabled = enabled; }),
+    "schedule.delete": once(({ id }) => { f.schedules = f.schedules.filter((s) => s.id !== id); }),
   };
-  const pane = (id, workspace, terminal, name) => ({
-    snapshot: {workspaces: [{workspace_id: workspace, label: name, tab_count: 1}], tabs: [], panes: [{pane_id: id, workspace_id: workspace, terminal_id: terminal}],
-      agents: [{pane_id: id, workspace_id: workspace, terminal_id: terminal, agent: "pi", name, agent_status: "working", terminal_title: name}]}});
+  const pane = (id, workspace, terminal, name) => ({ workspaces: [{ workspace_id: workspace, label: name, tab_count: 1 }], tabs: [], panes: [{ pane_id: id, workspace_id: workspace, terminal_id: terminal }], agents: [{ pane_id: id, workspace_id: workspace, terminal_id: terminal, agent: "pi", name, agent_status: "working", terminal_title: name }] });
+  const join = (all) => ({ snapshot: Object.fromEntries(["workspaces", "tabs", "panes", "agents"].map((key) => [key, all.flatMap((x) => x[key])])) });
   window.Android = {
     call(n, op, raw) {
       const p = JSON.parse(raw), ok = (value) => setTimeout(() => reply(n, structuredClone(value))), no = (text) => setTimeout(() => reply(n, null, text));
       if (op !== "coreRpc" || p.method !== "events.wait") f.calls.push([op, p.method || p.cmd || "", p]);
-      if (op === "list") return ok({pub: "test", hosts: [{id: "pc", name: "电脑", addr: "pc", user: "u"}]});
-      if (op === "connect") return ok({home: "/home/u", lastGit: Date.now(), socket: "/home/u/.config/herdr/herdr.sock"});
+      if (op === "list") return ok({ pub: "test", hosts: [{ id: "pc", name: "电脑", addr: "pc", user: "u" }] });
+      if (op === "connect") return ok({ home: "/home/u", lastGit: Date.now(), socket: "/home/u/.config/herdr/herdr.sock" });
       if (op === "exec" && p.cmd.includes("list-panes")) return ok("__HERDR__\n" + (f.plain ? "" : f.bot ? "__BOT__\n" : "__NOBOT__\n"));
-      if (op === "exec" && p.cmd.includes("pi-bot-install/log")) { const log = f.install.shift(); if (log?.includes("__DONE__")) f.bot = true; return log === undefined ? no("lost") : ok(log); }
+      if (op === "exec" && p.cmd.includes("pi-bot-install/log")) { const text = f.install.shift(); if (text?.includes("__DONE__")) { f.bot = true; f.protocol = f.after ?? 3; } return text === undefined ? no("lost") : ok(text); }
       if (op === "exec") return ok("");
-      if (op === "rpc" && p.method === "session.snapshot") return ok(p.socket ? pane("w9:p3", "w9", "term9", "伙伴") : pane("w1:p1", "w1", "term1", "search-ranking"));
-      if (op === "rpc") return ok({read: {text: ""}});
+      if (op === "rpc" && p.method === "session.snapshot") return ok(p.socket ? join([1, 2, 3, 8].map((i) => pane("w9:p" + i, "w9", "term" + i, "p" + i))) : join([pane("w1:p1", "w1", "term0", "search-ranking")]));
+      if (op === "rpc") return ok({ read: { text: "" } });
+      if (op === "picture") return ok(GIF);
       if (op === "coreRpc") {
         if (f.failed) { f.failed--; return no("connection refused"); }
         if (f.broken === p.method) return no("cannot read");
         if (f.slow?.[p.method]) { const wait = f.slow[p.method].shift(), old = structuredClone(methods[p.method](p.params)); if (wait) return void setTimeout(() => ok(old), wait); }
         if (p.method === "events.wait") { if (p.params.since !== f.seq || p.params.chat !== f.chat) return ok({}); return void f.waiting.push(() => ok({})); }
-        return methods[p.method] ? ok(methods[p.method](p.params)) : no("no method " + p.method);
+        if (!methods[p.method]) return no("no method " + p.method);
+        const result = methods[p.method](p.params);
+        // The host did it, and the answer got lost on the way.
+        if (f.dropped && p.params.key) { f.dropped--; return no("connection lost"); }
+        return ok(result);
       }
       return ok(true);
     },
@@ -120,325 +119,528 @@ function installBridge() {
     p.setDefaultTimeout(6000);
     const errors = [];
     p.on("pageerror", (e) => { errors.push(e.message); console.error("page error:", e.stack); });
-    const see = (sel) => p.locator(sel).first().waitFor();
-    const tap = (sel) => p.locator(sel).first().click();
-    const text = (sel) => p.locator(sel).first().innerText();
+    const see = (sel) => p.locator(sel).first().waitFor(), gone = (sel) => p.locator(sel).first().waitFor({ state: "detached" });
+    const tap = (sel) => p.locator(sel).first().click(), text = (sel) => p.locator(sel).first().innerText(), count = (sel) => p.locator(sel).count();
     const calls = (method) => p.evaluate((m) => fixture.calls.filter((c) => c[1] === m).map((c) => c[2].params), method);
+    const words = (value) => p.getByText(value).first().waitFor(), run = (work, value) => p.evaluate(work, value);
     const shot = async (name) => {
-      const wide = await p.evaluate(() => [document.documentElement, main, document.querySelector("#botList")].filter(Boolean).map((e) => e.scrollWidth - e.clientWidth));
-      assert.ok(wide.every((n) => n <= 0), name + " overflows: " + wide);
-      if (shots) { fs.mkdirSync(shots, {recursive: true}); await p.waitForTimeout(150); await p.screenshot({path: path.join(shots, name + ".png")}); }
+      const wide = await run(() => [document.documentElement, main, document.querySelector("#botList"), document.querySelector(".sheet")].filter(Boolean).map((e) => e.scrollWidth - e.clientWidth));
+      const past = await run(() => [...document.querySelectorAll("main *, .sheet *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 5).map((e) => e.tagName + "." + e.className + "#" + e.id + " " + Math.round(e.getBoundingClientRect().left) + "-" + Math.round(e.getBoundingClientRect().right)));
+      assert.ok(wide.every((n) => n <= 0), name + " overflows: " + wide + " " + past.join(" | "));
+      if (shots) { fs.mkdirSync(shots, { recursive: true }); await p.waitForTimeout(150); await p.screenshot({ path: path.join(shots, name + ".png") }); }
     };
-    const amber = (sel) => p.locator(sel).first().evaluate((e) => getComputedStyle(e).color);
+    const say = async (value) => { await p.locator(T("bot-composer")).fill(value); await tap(T("bot-send")); };
+    const open = async (query = "") => { await p.goto("https://heeler.invalid/index.html" + query); };
+    const fresh = async () => { await run(() => localStorage.clear()); await open(); await see(T("bot-entry")); await tap(T("bot-entry")); await see(T("live-card")); };
+    const card = (title, id = "card-choice") => `${T(id)}:has(.botAbout[aria-label="${title}"])`;
+    // The terminal is on screen a moment before it connects.
+    const opened = async (n) => { await p.waitForFunction((k) => fixture.calls.filter((c) => c[0] === "open").length >= k, n); return run((k) => fixture.calls.filter((c) => c[0] === "open")[k - 1][2].cmd, n); };
+    const three = () => run(() => { const f = fixture;
+      f.ask(1, "默认跟随系统，还是默认浅色？", "12 个页面改好了 7 个，写开关前要先定。", [["跟随系统", "手机切深色，App 跟着变"], ["默认浅色", "要自己去开"]]);
+      f.ask(2, "能重跑一次 CI 吗？", "只红过一次，重跑能确认是不是必现。", [["跑这一次", "约 4 分钟"], ["先别跑", "按时区问题下结论"]]);
+      f.ask(3, "要动图还是视频？", "GIF 放不了声音。", [["就要动图", "微信里能直接发"], ["改成视频", "文件大约 3 MB"]]); f.change(); });
+    const done = () => run(() => { const f = fixture;
+      f.card(2, { headline: "找到了：测试写死了年份", summary: "跨年那天就会失败，和代码改动无关。", code: { file: "tests/when.test.mjs:42", text: "- assert.equal(year, 2026)\n+ assert.equal(year, now.getUTCFullYear())" }, next: "修一下 CI 的测试" });
+      f.card(3, { headline: "动图做好了", summary: "踏板、车轮、围巾会动。", files: [{ path: "/home/u/files/鹈鹕.gif" }, { path: "/home/u/files/原图.html" }] });
+      f.card(1, { kind: "merge", headline: "深色模式改好了", points: ["12 个页面支持深色", "设置里多了一个开关"], check: { ok: true, command: "npm test" }, notes: ["没找人审查"], diff: { files: 12, added: 186, removed: 74 } }); f.change(); });
 
-    await p.emulateMedia({colorScheme: "dark"});
+    await p.emulateMedia({ colorScheme: "dark" });
     await p.addInitScript(installBridge);
-    await p.goto("https://heeler.invalid/index.html?plain");
+    await open("?s=plain");
     await see(T("own-agent-row"));
-    assert.equal(await p.locator(T("bot-entry")).count(), 0);
-    assert.equal(await p.locator(".botSection").count(), 0);
-    console.log("PASS A host without a bot looks as before");
-
-    await p.goto("https://heeler.invalid/index.html?install");
+    assert.equal(await count(T("bot-entry")) + await count(".botSection"), 0, "a computer without a bot looks as before");
+    await open("?s=install");
     await see(T("bot-offer"));
-    assert.match(await text(T("own-agent-row")), /search-ranking/, "own agents stay on the page");
-    await shot("install-offer");
     await tap(T("bot-offer"));
-    await shot("install-ask");
-    assert.equal(await p.evaluate(() => fixture.calls.filter((c) => c[1].includes("pi-bot-install")).length), 0, "nothing runs before the user agrees");
-    await p.evaluate(() => { fixture.install = ["缺少 git。装好后再试\n__FAILED__\n"]; });
+    assert.equal(await run(() => fixture.calls.filter((c) => c[1].includes("pi-bot-install")).length), 0, "nothing runs before the user agrees");
+    await run(() => { fixture.install = ["缺少 git。装好后再试\n__FAILED__\n"]; });
     await tap(T("bot-install"));
-    await p.getByText("没有装好").waitFor();
+    await words("没有装好");
     assert.match(await text(".botLog"), /缺少 git/);
-    assert.doesNotMatch(await text(".botLog"), /__FAILED__/);
-    await p.evaluate(() => { fixture.install = ["Installing npm:@maxiaochao/pi-bot...\n", "Installed\n已安装并启动\n__DONE__\n"]; });
+    await run(() => { fixture.install = ["Installing npm:@maxiaochao/pi-bot...\n", "Installed\n已安装并启动\n__DONE__\n"]; });
     await p.getByText("再试一次").click();
-    await p.getByText("Installing npm").waitFor();
-    await shot("install-running");
-    await p.locator(T("card-merge")).first().waitFor({timeout: 10000});
+    await words("Installing npm");
+    await see(T("live-card"));
     console.log("PASS A computer without the bot gets it with one tap");
-    await p.evaluate(() => localStorage.clear());
 
-    await p.goto("https://heeler.invalid/index.html");
-    await see(T("bot-task-row"));
-    assert.equal(await text(T("bot-badge")), "3");
-    assert.equal(await p.locator(T("bot-task-row")).count(), 5, "finished tasks leave the home page");
-    assert.match(await text(T("own-agent-row")), /search-ranking/);
-    assert.match(await text(T("bot-entry")), /3 个等你 · 2 个进行中/);
-    const status = (id) => `${T("bot-task-row")}[data-task-id="${id}"] .botStatus`;
-    assert.equal(await text(status(1)), "等你合入");
-    assert.equal(await amber(status(1)), await amber(status(2)));
-    assert.notEqual(await amber(status(1)), await amber(status(3)), "only what waits for the user stands out");
-    await shot("home");
-    console.log("PASS Home: entry, count, bot tasks apart from own agents");
-
-    await tap(T("bot-entry"));
-    await see(T("card-merge"));
-    const merge = `${T("card-merge")}[data-task-id="1"]`;
-    const card = await text(merge);
-    for (const part of [/优惠券叠加算错/, /计算顺序写反了/, /检查通过/, /审查做过了/, /替你定了 2 件事/, /没审查/, /3 个文件/, /\+52/, /合入 main/]) assert.match(card, part);
-    assert.ok(card.indexOf("计算顺序") < card.indexOf("检查通过"), "the result comes first");
-    assert.doesNotMatch(await text(merge + " " + T("merge-confirm")), /推送/);
-    assert.match(await text(T("bot-forwarded")), /已转给「后台换登录」/);
-    const confirm = T("card-confirm");
-    assert.match(await text(confirm), /git push origin HEAD:refs\/heads\/next/);
-    assert.equal(await p.locator(confirm + " " + T("merge-confirm")).count(), 0);
-    await p.locator(merge).scrollIntoViewIfNeeded(); await shot("chat-merge");
-    await p.locator(T("card-choice")).scrollIntoViewIfNeeded(); await shot("chat-choice");
-    await p.locator(confirm).scrollIntoViewIfNeeded(); await shot("chat-confirm");
-    console.log("PASS Conversation shows merge, choice, confirm cards and the forward note");
-
-    await p.locator(T("sendback-text")).fill("名字不对");
-    await p.evaluate(() => { fixture.tasks[2].title = "更新安装说明 2"; fixture.messages.push({id: "d", role: "assistant", text: "还有一件事。", at: Date.now()}); fixture.chat++; fixture.change(); });
-    await p.getByText("还有一件事。").waitFor();
-    assert.equal(await p.locator(T("sendback-text")).inputValue(), "名字不对", "a refresh keeps what was typed");
-    assert.equal(await p.evaluate(() => document.activeElement.dataset.testid), "sendback-text", "and the focus");
-    // A card above goes away while the user types in the one below.
-    const face = () => p.locator(".botTop .botAvatar").getAttribute("data-mood");
-    assert.equal(await face(), "look", "the bot looks at what waits");
-    const choice = T("card-choice") + " " + T("choice-text");
-    await p.locator(choice).fill("都不要");
-    await p.locator(choice).evaluate((e) => { e.setSelectionRange(1, 1); window.typed = e; });
-    await p.evaluate(() => { window.kept = fixture.tasks[0].status; fixture.tasks[0].status = "running"; fixture.change(); });
-    await p.locator(merge).waitFor({state: "detached"});
-    assert.deepEqual(await p.evaluate(() => [document.activeElement === typed, typed.value, typed.selectionStart]), [true, "都不要", 1], "typing goes on when another card leaves");
-    await p.evaluate(() => { fixture.tasks[0].status = kept; fixture.change(); });
-    await see(merge);
-    // A card that is back before it has folded away exists once.
-    await p.evaluate(() => { const b = hosts[0].bot, t = b.tasks[0]; t.status = "running"; paintBot(); t.status = "awaiting_merge"; paintBot(); });
-    assert.equal(await p.locator(merge).count(), 1);
-    // A merge that is under way asks for nothing.
-    await p.evaluate(() => { fixture.tasks[0].merging = true; fixture.change(); });
-    await p.locator(merge + ".calm").waitFor();
-    assert.equal(await p.locator(merge + " button" + T("merge-confirm")).count(), 0);
-    assert.match(await text("#botBar"), /2 个等你 · 3 个进行中/);
-    await shot("chat-merging");
-    await p.evaluate(() => { fixture.tasks[0].merging = false; fixture.change(); });
-    await see(merge + " button" + T("merge-confirm"));
-    // An answer that was asked for earlier arrives later.
-    await p.evaluate(async () => {
-      const h = hosts[0];
-      fixture.slow = {"bot.overview": [250]};
-      const old = readBot(h);
-      fixture.tasks[2].title = "更新安装说明 3";
-      await readBot(h);
-      await old;
+    await fresh();
+    await show("chat-cards", async () => {
+      assert.equal(await count(T("live-row")), 3);
+      assert.match(await text(T("live-row")), /深色模式[\s\S]*HeelerAndroid[\s\S]*在改颜色/);
+      assert.equal(await count(".botPage .botFace"), 2, "one face in the title, one next to the line; tasks have none");
+      assert.equal(await count(`${T("live-card")} .botFace, .botCard .botFace`), 0);
+      await shot("chat-live");
+      await done();
+      await see(T("card-merge"));
+      const merge = await text(T("card-merge")), found = await text(card("CI 为什么红", "card-done")), gif = await text(card("鹈鹕动图", "card-done"));
+      for (const part of [/深色模式改好了/, /12 个页面支持深色/, /检查通过 · 没找人审查/, /12 个文件 \+186 -74|12 个文件\s*\+186\s*[-−]74/, /合入 main/]) assert.match(merge, part);
+      for (const part of [/写死了年份/, /when\.test\.mjs:42/, /- assert\.equal\(year, 2026\)/, /让它改/]) assert.match(found, part);
+      assert.match(gif, /原图\.html/);
+      await see(T("bot-picture") + " img");
+      assert.doesNotMatch(gif, /鹈鹕\.gif/, "a picture that is shown is not listed again");
+      await shot("chat-done");
+      await p.locator(card("CI 为什么红", "card-done")).scrollIntoViewIfNeeded(); await shot("chat-found");
+      await tap(T("card-merge") + " " + T("task-diff"));
+      await see(T("task-diff-view") + " .add");
+      assert.match(await text(T("task-diff-view")), /rules <b>/);
+      await shot("diff");
+      await tap(T("back"));
+      await tap(T("card-next"));
+      await words("修一下 CI 的测试");
+      assert.equal((await calls("chat.send")).at(-1).text, "修一下 CI 的测试");
+      await tap(T("bot-file"));
+      await run(() => { fixture.messages.push({ id: "l", role: "assistant", at: Date.now(), text: "看 https://example.invalid/a?b=1&c=2。还有 [文档](https://example.invalid/doc) <img src=x onerror=alert(1)> [坏](javascript:alert(1))" }); fixture.change(); });
+      const links = T("bot-chat") + " a[href]";
+      await see(links);
+      assert.deepEqual(await p.locator(links).evaluateAll((all) => all.map((a) => a.getAttribute("href"))), ["https://example.invalid/a?b=1&c=2", "https://example.invalid/doc"]);
+      assert.equal(await count(".botBubble img"), 0, "markup in a message stays text");
+      await tap(links);
+      assert.deepEqual(await run(() => fixture.calls.filter((c) => ["link", "preview"].includes(c[0])).map((c) => c[2].url || c[2].path)), ["/home/u/files/原图.html", "https://example.invalid/a?b=1&c=2"]);
     });
-    assert.equal(await p.evaluate(() => hosts[0].bot.tasks[2].title), "更新安装说明 3", "an older answer never wins");
-    // The conversation cannot be read: tasks still follow.
-    await p.evaluate(async () => {
-      fixture.broken = "chat.list";
-      fixture.tasks[2].title = "更新安装说明 4";
-      await readBot(hosts[0]).catch(() => {});
-      window.follows = hosts[0].bot.tasks[2].title;
-      fixture.broken = "";
-      await readBot(hosts[0]);
+
+    await fresh();
+    await show("three-asks", async () => {
+      await three();
+      await see(card("鹈鹕动图"));
+      assert.equal(await count(T("card-choice")), 3);
+      assert.match(await text(card("深色模式")), /HeelerAndroid[\s\S]*等你选[\s\S]*默认跟随系统[\s\S]*12 个页面改好了 7 个[\s\S]*跟随系统[\s\S]*建议[\s\S]*App 跟着变/);
+      assert.match(await text(T("bot-say")), /3 件在等你回话/);
+      await shot("asks");
+      const visible = (sel) => p.locator(sel).evaluate((e) => { const a = e.getBoundingClientRect(), b = document.querySelector("#botList").getBoundingClientRect(); return a.top >= b.top - 2 && a.top < b.bottom - 60; });
+      await tap(T("bot-say"));
+      assert.ok(await visible(card("深色模式")), "a tap goes to the first that waits");
+      await tap(card("鹈鹕动图") + ' [data-option-id="option-2"]');
+      await see(card("鹈鹕动图") + " " + T("answered"));
+      assert.deepEqual(await run(() => fixture.sent), { 鹈鹕动图: ["改成视频"] }, "only its own task hears it");
+      await say("可以");
+      await words("要你点卡片");
+      assert.equal(await run(() => fixture.decisions.filter((d) => d.status === "pending").length), 2, "OK answers nothing");
     });
-    assert.equal(await p.evaluate(() => follows), "更新安装说明 4");
-    console.log("PASS Cards leave without disturbing others; late answers and running merges are told apart");
-    await tap(T("choice-always"));
-    assert.equal(await p.locator(T("choice-always")).getAttribute("aria-checked"), "true");
-    await tap(`${T("choice-option")}[data-option-id="ignore"]`);
-    await p.locator(T("card-choice")).waitFor({state: "detached"});
-    assert.deepEqual(await calls("decision.answer"), [{id: 31, option: "ignore", always: true}]);
-    await tap(T("confirm-deny"));
-    await p.locator(confirm).waitFor({state: "detached"});
-    assert.deepEqual((await calls("decision.answer"))[1], {id: 32, option: "deny"});
-    await tap(T("merge-confirm"));
-    await p.locator(merge).waitFor({state: "detached"});
-    assert.deepEqual(await calls("task.merge"), [{id: 1, report: 7}]);
-    await p.getByText("「优惠券叠加算错」已合入 main").waitFor();
-    assert.equal(await face(), "happy");
-    await p.waitForFunction(() => document.querySelector(".botTop .botAvatar").dataset.mood === "working");
-    console.log("PASS Choose with a rule, deny a push, merge; typed text survives refreshes");
+    await show("answered-stays", async () => {
+      const answered = await text(card("鹈鹕动图"));
+      for (const part of [/要动图还是视频/, /GIF 放不了声音/, /你选了\s*改成视频/]) assert.match(answered, part);
+      assert.equal(await count(card("鹈鹕动图") + " " + T("choice-option")), 0);
+      await p.locator(card("鹈鹕动图")).scrollIntoViewIfNeeded(); await shot("answered");
+    });
+    await show("change-answer", async () => {
+      await tap(card("鹈鹕动图") + " " + T("choice-change"));
+      await tap(card("鹈鹕动图") + ' [data-option-id="option-1"]');
+      await p.locator(card("鹈鹕动图") + " " + T("answered"), { hasText: "就要动图" }).waitFor();
+      assert.equal((await calls("decision.change")).length, 1);
+      assert.deepEqual(await run(() => fixture.sent.鹈鹕动图), ["改成视频", "改成就要动图"]);
+      await tap(card("深色模式") + " " + T("choice-other"));
+      await p.locator(T("words-text")).fill("按时间自动");
+      await tap(T("words-send"));
+      await p.locator(card("深色模式") + " " + T("answered"), { hasText: "按时间自动" }).waitFor();
+    });
 
-    await p.evaluate(() => { fixture.failed = 99; });
-    await p.locator(T("bot-composer")).fill("再看下登录");
-    await tap(T("bot-send"));
-    await p.getByText("没发出去，点这里重试").waitFor();
-    await p.evaluate(() => { fixture.failed = 0; });
-    await p.getByText("没发出去，点这里重试").click();
-    await p.getByText("没发出去，点这里重试").waitFor({state: "detached"});
-    const sent = await calls("chat.send");
-    assert.equal(new Set(sent.map((x) => x.key)).size, 1, "a retry keeps its key");
-    await p.waitForTimeout(300);
-    assert.equal(await p.getByText("再看下登录").count(), 1);
-    await p.locator(T("bot-composer")).fill("第二句");
-    await tap(T("bot-send"));
-    await p.locator(".botSaid", {hasText: "第二句"}).waitFor();
-    console.log("PASS A message that failed is retried once");
+    await fresh();
+    await show("route-label", async () => {
+      await say("背景再深一点");
+      await see(T("route-label"));
+      assert.equal(await text(T("route-label")), "↩ 深色模式 · 接着做 · HeelerAndroid");
+      await say("帮我做一个番茄钟");
+      await p.locator(T("route-label")).nth(1).waitFor();
+      assert.equal(await p.locator(T("route-label")).nth(1).innerText(), "↩ 帮我做一个番 · 新的事");
+      await words("做完一件就开始");
+      await shot("routes");
+    });
+    await show("move-route", async () => {
+      await tap(T("route-change") + '[aria-label="改这句的归属"]');
+      assert.equal(await count(T("move-to") + '[data-task-id="1"]'), 0, "not where it is already");
+      await shot("move");
+      await tap(T("move-to") + '[data-task-id="3"]');
+      await p.locator(T("route-label"), { hasText: "鹈鹕动图 · 接着做" }).waitFor();
+      assert.deepEqual(await run(() => fixture.sent), { 深色模式: [], 鹈鹕动图: ["背景再深一点"] });
+      assert.equal((await calls("chat.move")).length, 1);
+    });
+    await show("stop-which", async () => {
+      await say("停一下");
+      const which = `${T("card-choice")}[data-type="stop"]`;
+      await see(which);
+      assert.match(await text(which), /停哪件[\s\S]*深色模式[\s\S]*CI 为什么红[\s\S]*鹈鹕动图[\s\S]*全部停下/);
+      assert.equal(await run(() => fixture.tasks.filter((t) => t.status === "stopped").length), 0);
+      await p.locator(which).scrollIntoViewIfNeeded(); await shot("stop-which");
+      await tap(which + ' [data-option-id="task-2"]');
+      await see(which + " " + T("answered"));
+      assert.deepEqual(await run(() => fixture.tasks.filter((t) => t.status === "stopped").map((t) => t.id)), [2]);
+      await run(() => { fixture.busy = fixture.answering = true; fixture.change(); });
+      await tap(T("bot-hush"));
+      await p.locator(T("bot-hush")).waitFor({ state: "hidden" });
+      assert.deepEqual(await run(() => fixture.tasks.filter((t) => t.status === "stopped").map((t) => t.id)), [2], "cutting an answer short stops no task");
+    });
 
-    await tap(T("back"));
-    await see(T("bot-entry"));
-    await tap(`${T("bot-task-row")}[data-task-id="4"]`);
-    await see(`${T("task-page")}[data-task-id="4"]`);
-    assert.match(await text(T("task-steps")), /第 2 步，共 3 步/);
-    assert.match(await text(T("task-state")), /进行中/);
-    await shot("task-steps");
-    await tap(T("back"));
-    await tap(`${T("bot-task-row")}[data-task-id="3"]`);
-    assert.match(await text(T("task-state")), /正在改 install\.md/);
-    const state = await p.locator(T("task-state")).elementHandle();
-    await p.evaluate(() => { fixture.tasks[2].doing = "正在跑 npm test"; fixture.change(); });
-    await p.getByText("正在跑 npm test").waitFor();
-    assert.ok(await state.evaluate((e) => e.isConnected), "only the words change");
-    await shot("task-running");
-    await tap(T("back"));
-    await tap(`${T("bot-task-row")}[data-task-id="4"]`);
-    await p.locator(T("task-composer")).fill("按钮放右边");
-    await tap(T("task-send"));
-    await p.getByText("按钮放右边").waitFor();
-    assert.equal((await calls("task.message"))[0].id, 4);
-    await tap(T("back"));
+    await fresh();
+    await show("typed-merge-refused", async () => {
+      await done();
+      await see(T("merge-confirm"));
+      for (const value of ["合入", "可以", "推送"]) await say(value);
+      await p.locator(".botBubble", { hasText: "打字不算" }).nth(2).waitFor();
+      assert.equal(await count(T("merge-confirm")), 1, "the card still waits");
+      assert.equal(await run(() => (fixture.merges || 0) + (fixture.pushes || 0)), 0);
+      assert.equal((await calls("task.merge")).length, 0);
+    });
+    await show("merge-then-push", async () => {
+      await tap(T("merge-confirm"));
+      await see(T("push-allow"));
+      assert.match(await text(T("card-merge")), /已合入 main/);
+      assert.match(await text(T("card-push")), /深色模式[\s\S]*推送到远端吗[\s\S]*远端还没有/);
+      assert.equal(await run(() => fixture.pushes), undefined, "a merge pushes nothing");
+      await shot("push");
+      await tap(T("push-allow"));
+      await p.locator(T("card-push"), { hasText: "已推送" }).waitFor();
+      assert.deepEqual(await run(() => [fixture.merges, fixture.pushes]), [1, 1]);
+    });
 
-    await p.evaluate(() => { Object.assign(fixture.tasks[0], {status: "awaiting_merge"}); fixture.change(); });
-    await tap(`${T("bot-task-row")}[data-task-id="1"]`);
-    await see(T("task-overturn"));
-    assert.equal(await p.locator(T("task-overturn")).count(), 2);
-    await shot("task");
-    await tap(T("task-diff"));
-    await see(T("task-diff-view") + " .add");
-    assert.match(await text(T("task-diff-view")), /coupon\.mjs/);
-    assert.match(await text(T("task-diff-view")), /rules <b>/);
-    await shot("diff");
-    await tap(T("back"));
-    await tap(`${T("task-overturn")}[data-decision-id="21"]`);
-    await p.locator(T("overturn-text")).fill("向上取整");
-    await shot("overturn");
-    await tap(T("overturn-send"));
-    await p.getByText("已推翻", {exact: true}).waitFor();
-    await p.evaluate(() => { fixture.tasks[0].status = "running"; fixture.change(); });
-    await p.getByText("上次汇报").waitFor();
-    await p.evaluate(() => { fixture.tasks[0].status = "awaiting_merge"; fixture.change(); });
-    await p.getByText("上次汇报").waitFor({state: "detached"});
-    assert.deepEqual(await calls("decision.overturn"), [{id: 21, text: "向上取整"}]);
-    await p.getByText("去决定").click();
-    await see(merge);
-    console.log("PASS Task page: steps, message, own decisions, overturn, changes, way to the card");
-    await tap(T("back"));
+    await fresh();
+    await show("work-sheet", async () => {
+      await tap(T("work-open"));
+      await see(T("work-sheet"));
+      assert.equal(await count(T("work-sheet") + " .botJob"), 3);
+      assert.match(await text(T("work-sheet")), /HeelerAndroid[\s\S]*深色模式[\s\S]*找页面\s*改颜色\s*测试\s*合入[\s\S]*pi-toolkit[\s\S]*CI 为什么红[\s\S]*不属于项目[\s\S]*鹈鹕动图/);
+      assert.deepEqual(await p.locator('.botJob[data-task-id="1"] .botPlan span').evaluateAll((all) => all.map((e) => e.className)), ["done", "now", "", ""]);
+      assert.equal(await count(T("work-sheet") + " .botFace"), 0);
+      await shot("work");
+      await tap(T("bot-stop-all"));
+      await tap(".sheet .plain");
+      assert.equal((await calls("task.stop")).length, 0, "stopping everything asks once more");
+    });
+    await show("terminal", async () => {
+      await tap(T("work-open"));
+      await tap('.botJob[data-task-id="2"] ' + T("task-terminal"));
+      await see(".xterm");
+      assert.match(await opened(1), /sessions\/bot\/herdr\.sock.*attach 'w9:p2'/, "the terminal of this task, in the bot's own Herdr session");
+      await run(() => back());
+      await see(T("bot-chat"));
+    });
+    await show("task-page", async () => {
+      await tap(T("live-row") + '[data-task-id="1"]');
+      await words("新会话，读了项目规矩");
+      assert.match(await text(T("task-steps")), /找页面[\s\S]*改颜色/);
+      assert.equal(await count(".botPage .botFace"), 0, "a task has no face");
+      await shot("task");
+      await say("字大一点");
+      await p.locator(T("task-page") + " .botSaid", { hasText: "字大一点" }).waitFor();
+      assert.deepEqual((await calls("task.message")).map(({ id, text }) => [id, text]), [[1, "字大一点"]]);
+      await tap(T("task-steps"));
+      assert.match(await text(T("steps-sheet")), /找页面[\s\S]*帮手 查页面\s*做完了[\s\S]*帮手 查主题/);
+      await shot("steps");
+      await tap(T("helper-terminal"));
+      await see(".xterm");
+      assert.match(await opened(2), /attach 'w9:p8'/, "the helper's own terminal");
+      await run(() => back());
+      await see(T("task-page"));
+      await tap(T("task-stop"));
+      await tap(T("stop-confirm"));
+      await gone(T("task-stop"));
+      assert.deepEqual((await calls("task.stop")).map(({ id }) => id), [1]);
+      await say("接着改大一点");
+      await words("接着上次的会话");
+      assert.equal(await run(() => fixture.tasks.filter((t) => t.title === "深色模式").length), 1, "it goes on as the same thing");
+    });
+    await show("sessions", async () => {
+      await tap(T("task-session"));
+      assert.match(await text(".sheet"), /接着用[\s\S]*整理一下[\s\S]*开新会话/);
+      await shot("session");
+      await tap(T("session-compact"));
+      await words("整理过上下文");
+      await tap(T("task-session"));
+      await tap(T("session-new"));
+      await words("新会话，带上了之前的摘要");
+      assert.match(await text(T("task-page")), /给 Heeler 加深色模式/, "what was said stays");
+      assert.match(await text(T("task-session")), /上下文 2%/);
+      assert.deepEqual((await calls("task.session")).map(({ action }) => action), ["compact", "new"]);
+    });
 
-    await tap(`${T("bot-task-row")}[data-task-id="3"]`);
-    await tap(T("task-terminal"));
-    await see(".xterm");
-    const open = await p.evaluate(() => fixture.calls.find((c) => c[0] === "open")[2].cmd);
-    assert.match(open, /sessions\/bot\/herdr\.sock/, "the terminal uses the bot's own Herdr session");
-    await p.evaluate(() => back());
-    await see(`${T("task-page")}[data-task-id="3"]`);
-    await p.evaluate(() => back());
-    await see(T("bot-entry"));
-    console.log("PASS A partner's terminal opens over the same host and returns to its task");
+    await fresh();
+    await show("timers", async () => {
+      const time = () => text(T("live-row") + '[data-task-id="1"] time'), first = await time();
+      assert.match(first, /^1 分 \d+ 秒$/);
+      await p.waitForTimeout(1300);
+      assert.notEqual(await time(), first, "it runs while somebody works");
+      await run(() => { fixture.ask(1, "?", "", [["a", ""], ["b", ""]]); fixture.change(); });
+      await p.locator(T("live-row") + '[data-task-id="1"] time').waitFor({ state: "detached" });
+      const still = await text(T("live-row") + '[data-task-id="1"]');
+      await p.waitForTimeout(1300);
+      assert.equal(await text(T("live-row") + '[data-task-id="1"]'), still, "and stands still while it waits for the user");
+      await run(() => { fixture.card(3, {}); fixture.change(); });
+      await see(card("鹈鹕动图", "card-done"));
+      assert.match(await text(card("鹈鹕动图", "card-done")), /用了 3 分 1 秒/);
+    });
 
-    await tap(T("bot-entry"));
-    const actSvg = await p.locator(T("bot-activity-open") + " svg").innerHTML();
-    await tap(T("bot-activity-open"));
-    await see(T("bot-activity"));
-    const schedSvg = await p.locator(T("schedule-open") + " svg").innerHTML();
-    assert.notEqual(actSvg, schedSvg, "activity and schedule buttons use distinct icons");
-    const activity = await text(T("bot-activity"));
-    for (const part of [/优惠券叠加算错/, /旧任务/, /看 CI/, /每天/]) assert.match(activity, part);
-    await shot("activity");
-    // Swipe left on a finished task to delete its ledger record.
-    const doneRow = p.locator('[data-bot-del-task="6"] > button');
-    await doneRow.scrollIntoViewIfNeeded();
-    const doneBox = await doneRow.boundingBox();
-    await p.mouse.move(doneBox.x + doneBox.width - 24, doneBox.y + doneBox.height / 2);
-    await p.mouse.down();
-    await p.mouse.move(doneBox.x + doneBox.width - 140, doneBox.y + doneBox.height / 2, {steps: 6});
-    await p.mouse.up();
-    await p.locator('[data-bot-del-task="6"] .swipeTray button').click();
-    await p.getByText("删除任务记录？").waitFor();
-    await p.locator('#overlay button', {hasText: "删除"}).click();
-    await doneRow.waitFor({state: "detached"});
-    assert.deepEqual(await calls("task.delete"), [{id: 6}]);
-    await tap(T("schedule-open"));
-    const row = `${T("schedule-row")}[data-schedule-id="1"]`;
-    assert.match(await text(row + " " + T("schedule-last")), /9:00.*没有变化/);
-    await shot("schedule");
-    await tap(row + " " + T("schedule-toggle"));
-    await p.locator(row + ' [aria-checked="false"]').waitFor();
-    assert.deepEqual(await calls("schedule.toggle"), [{id: 1, enabled: false}]);
-    // Swipe left on a schedule panel to delete it.
-    const sched2 = p.locator(`${T("schedule-row")}[data-schedule-id="2"]`);
-    await sched2.scrollIntoViewIfNeeded();
-    const sBox = await sched2.boundingBox();
-    await p.mouse.move(sBox.x + sBox.width - 24, sBox.y + sBox.height / 2);
-    await p.mouse.down();
-    await p.mouse.move(sBox.x + sBox.width - 140, sBox.y + sBox.height / 2, {steps: 6});
-    await p.mouse.up();
-    await p.locator('[data-bot-del-schedule="2"] .swipeTray button').click();
-    await p.getByText("删除定时？").waitFor();
-    await p.locator('#overlay button', {hasText: "删除"}).click();
-    await sched2.waitFor({state: "detached"});
-    assert.deepEqual(await calls("schedule.delete"), [{id: 2}]);
-    await tap(T("back"));
-    await tap(T("back"));
-    console.log("PASS Activity and schedules (distinct icons + swipe delete)");
+    await fresh();
+    await show("projects", async () => {
+      await tap(T("projects-open"));
+      await see(T("project-row"));
+      assert.match(await text(T("projects-page")), /HeelerAndroid[\s\S]*1 件事[\s\S]*pi-toolkit[\s\S]*不属于项目的[\s\S]*鹈鹕动图[\s\S]*不是另一个 Bot/);
+      assert.equal(await count(".botPage .botFace"), 0, "a project has no face");
+      await shot("projects");
+      const old = p.locator('[data-bot-del-task="4"] > button'), box = await old.boundingBox();
+      await p.mouse.move(box.x + box.width - 24, box.y + box.height / 2); await p.mouse.down(); await p.mouse.move(box.x + box.width - 140, box.y + box.height / 2, { steps: 6 }); await p.mouse.up();
+      await p.locator('[data-bot-del-task="4"] .swipeTray button').click();
+      await p.locator("#overlay button", { hasText: "删除" }).click();
+      await old.waitFor({ state: "detached" });
+      assert.deepEqual((await calls("task.delete")).map(({ id }) => id), [4]);
+      await tap(T("project-row") + '[data-name="HeelerAndroid"]');
+      await words("签名文件不进 Git");
+      const page = await text(T("project-page"));
+      for (const part of [/Herdr workspace/, /深色模式/, /合入前跑 ci\/test\.sh/]) assert.match(page, part);
+      assert.doesNotMatch(page, /鹈鹕|CI 为什么红/);
+      await shot("project");
+      await tap(T("memory-forget"));
+      await p.getByText("签名文件不进 Git").waitFor({ state: "detached" });
+      await tap(T("project-scope"));
+      assert.match(await text(T("scope")), /在 HeelerAndroid 里说/);
+      await say("查一下启动慢");
+      await p.locator(T("route-label"), { hasText: "新的事 · HeelerAndroid" }).waitFor();
+      assert.equal((await calls("chat.send")).at(-1).project, "HeelerAndroid");
+      assert.equal(await count(T("scope")), 0, "for one sentence only");
+      await say("以后 Heeler 的按钮都用圆角");
+      await see(T("card-memory"));
+      assert.match(await text(T("card-memory")), /只在 HeelerAndroid 里用/);
+      await tap(T("memory-undo"));
+      await words("没有记");
+      assert.deepEqual(await run(() => fixture.projects.HeelerAndroid.memory), []);
+    });
+    await show("schedules", async () => {
+      await tap(T("schedule-open"));
+      const row = (id) => `${T("schedule-row")}[data-schedule-id="${id}"]`;
+      await see(row(1));
+      assert.match(await text(row(1)), /看 CI[\s\S]*每天 9:00 · pi-toolkit[\s\S]*没有变化/);
+      await shot("schedules");
+      await tap(row(1) + " " + T("schedule-toggle"));
+      await p.locator(row(1) + ' [aria-checked="false"]').waitFor();
+      assert.deepEqual((await calls("schedule.toggle")).map(({ id, enabled }) => [id, enabled]), [[1, false]]);
+      const box = await p.locator(row(2)).boundingBox();
+      await p.mouse.move(box.x + box.width - 80, box.y + 12); await p.mouse.down(); await p.mouse.move(box.x + box.width - 200, box.y + 12, { steps: 6 }); await p.mouse.up();
+      await p.locator('[data-bot-del-schedule="2"] .swipeTray button').click();
+      await p.locator("#overlay button", { hasText: "删除" }).click();
+      await gone(row(2));
+      await tap(T("back"));
+    });
+    await show("persona", async () => {
+      await tap(T("bot-about"));
+      await words("结论先说");
+      await shot("bot");
+      await p.locator(T("bot-tone"), { hasText: "活泼" }).click();
+      await p.locator(T("bot-tone") + ".on", { hasText: "活泼" }).waitFor();
+      assert.equal(await run(() => fixture.tone), "活泼");
+      await p.locator('[aria-label="删掉：叫我老马"]').click();
+      await p.getByText("叫我老马").waitFor({ state: "detached" });
+      await tap(T("persona-open"));
+      await tap(T("persona-file") + '[data-name="SOUL.md"]');
+      await p.locator(T("persona-text")).fill("短一点");
+      await shot("persona-file");
+      await tap(T("back"));
+      await words("还没保存");
+      await p.getByText("不保存").click();
+      await tap(T("persona-file") + '[data-name="SOUL.md"]');
+      assert.equal(await p.locator(T("persona-text")).inputValue(), "# 你是谁\n", "not saved means not saved");
+      await p.locator(T("persona-text")).fill("短一点");
+      await tap(T("persona-save"));
+      await see(T("persona-file"));
+      assert.deepEqual(await calls("persona.save"), [{ name: "SOUL.md", text: "短一点", before: "# 你是谁\n" }]);
+      await tap(T("back"));
+    });
+    await show("context", async () => {
+      await see(T("bot-context"));
+      assert.match(await text(T("bot-context")), /约 30%/);
+      await tap(T("bot-summary"));
+      await words("还没整理过");
+      await run(() => dismiss());
+      await tap(T("bot-compact"));
+      await words("30% → 9%");
+      await run(() => dismiss());
+      await p.locator(T("bot-context"), { hasText: "约 9%" }).waitFor();
+      await tap(T("bot-summary"));
+      await words("三件事在做");
+      await run(() => dismiss());
+      await tap(T("back"));
+      await words("整理了前面的对话，记录都在上面");
+      await words("三件一起做");
+    });
 
-    await p.evaluate(() => { fixture.messages.push({id: "e", role: "assistant", text: "", error: "额度用完了，15:29 恢复", at: Date.now()}); fixture.chat++; fixture.change(); });
-    await p.getByText("模型现在用不了").waitFor();
-    await shot("model-error");
-    await tap(T("bot-retry"));
-    await p.getByText("模型现在用不了").waitFor({state: "detached"});
-    console.log("PASS A model error can be tried again without typing it again");
+    await fresh();
+    await show("face-states", async () => {
+      await p.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
+      const now = '.botNow .botFace', look = async () => { await p.waitForTimeout(700); return run((sel) => { const e = document.querySelector(sel), eye = new DOMMatrix(getComputedStyle(e.children[0]).transform), dot = getComputedStyle(e, "::after"); return { mood: e.dataset.mood, color: getComputedStyle(e).backgroundColor, y: Math.sign(Math.round(eye.f)), tall: eye.d, wide: eye.a, dot: dot.content !== "none" && dot.backgroundColor }; }, now); };
+      const set = (work) => run(work), blue = "rgb(35, 145, 255)";
+      let f = await look();
+      assert.deepEqual([f.mood, f.color, f.dot], ["busy", blue, false]);
+      assert.ok(f.y > 0, "at work it looks down");
+      await set(() => { fixture.busy = true; fixture.change(); }); f = await look();
+      assert.deepEqual([f.mood, f.color, f.y], ["think", blue, -1]);
+      await set(() => { fixture.busy = false; fixture.ask(1, "?", "", [["a", ""], ["b", ""]]); fixture.change(); }); f = await look();
+      assert.deepEqual([f.mood, f.color, f.dot], ["ask", blue, "rgb(255, 184, 77)"]);
+      await set(() => { fixture.decisions = []; fixture.tasks = fixture.tasks.filter((t) => t.id === 4); fixture.routes = []; fixture.change(); }); f = await look();
+      assert.deepEqual([f.mood, f.color, f.dot], ["idle", blue, false]);
+      // An open eye shuts for a moment, and a repaint in between does not start anything again.
+      const lids = await run(async (sel) => { let low = 9, end = performance.now() + 5200, odd = 0, before = 0; while (performance.now() < end) { const e = document.querySelector(sel), m = new DOMMatrix(e.children[0].style.transform); low = Math.min(low, m.d); if (before && Math.abs(m.e - before) > 2) odd++; before = m.e; if (Math.random() < .1) { fixture.change(); paintBot(); } await new Promise(requestAnimationFrame); } return [low, odd]; }, now);
+      assert.ok(lids[0] < .4, "it blinks: " + lids[0]);
+      assert.equal(lids[1], 0, "the eyes never jump");
+      await set(() => { hosts[0].online = false; paintBot(); }); f = await look();
+      assert.deepEqual([f.mood, f.color], ["off", "rgb(91, 100, 112)"]);
+      await words("连接断开了");
+      await set(() => { hosts[0].online = true; followBot(hosts[0]); paintBot(); });
+      await tap(T("bot-about"));
+      for (const pose of ["idle", "think", "busy", "ask", "happy", "off"]) { await tap(`${T("bot-pose")}[data-pose="${pose}"]`); await p.locator(`.botBig .botFace[data-mood="${pose}"]`).waitFor(); }
+      await tap(T("back"));
+    });
+    await fresh();
+    await show("one-hop", async () => {
+      const peak = (ms) => run(async (span) => { let top = 0, end = performance.now() + span; while (performance.now() < end) { const e = document.querySelector(".botNow .botFace"); top = Math.min(top, new DOMMatrix(getComputedStyle(e).transform).f); await new Promise(requestAnimationFrame); } return top; }, ms);
+      assert.equal(await peak(900), 0, "work alone never hops");
+      const hop = peak(1400);
+      await run(() => { fixture.card(3, {}); fixture.change(); });
+      assert.ok(await hop < -3, "it hops when something is done");
+      await p.waitForFunction(() => document.querySelector(".botNow .botFace").dataset.mood === "busy");
+      assert.equal(await peak(1500), 0, "once");
+      const quiet = peak(900);
+      await p.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+      await run(() => { fixture.card(2, {}); fixture.change(); });
+      await quiet;
+      assert.equal(await peak(900), 0, "not at all when the phone asks for less motion");
+    });
 
-    // Addresses go to the browser, files open in a window of their own; markup in a message stays text.
-    await p.evaluate(() => { fixture.messages.push({id: "l", role: "assistant", at: Date.now(), text: "看 https://example.invalid/a?b=1&c=2。还有 [文档](https://example.invalid/doc)，`https://example.invalid/code` <img src=x onerror=alert(1)> javascript:alert(1)"}); fixture.chat++; fixture.change(); });
-    const links = T("bot-chat") + " a[href]";
-    await see(links);
-    assert.deepEqual(await p.locator(links).evaluateAll((all) => all.map((a) => [a.getAttribute("href"), a.textContent])), [["https://example.invalid/a?b=1&c=2", "https://example.invalid/a?b=1&c=2"], ["https://example.invalid/doc", "文档"], ["https://example.invalid/code", "https://example.invalid/code"]]);
-    assert.equal(await p.locator(T("bot-chat") + " img").count(), 0);
-    await tap(links);
-    await tap(T("bot-file"));
-    const native = await p.evaluate(() => fixture.calls.filter((c) => ["link", "preview"].includes(c[0])).map((c) => [c[0], c[2].url || c[2].path]));
-    assert.deepEqual(native, [["link", "https://example.invalid/a?b=1&c=2"], ["preview", "/home/u/.pi/agent/pi-bot/files/tomato/番茄 钟.html"]]);
-    await shot("links-and-files");
-    console.log("PASS Links and files open outside the page; markup stays text");
+    await fresh();
+    await show("offline-draft", async () => {
+      await run(() => { fixture.failed = 9999; });
+      await say("再看下登录");
+      await words("没发出去，点这里重试");
+      await open();
+      await see(T("bot-entry"));
+      await tap(T("bot-entry"));
+      await words("没发出去，点这里重试");
+      await p.locator(".botSaid", { hasText: "再看下登录" }).waitFor();
+      assert.equal((await calls("chat.send")).length, 0, "after a restart it waits for the user");
+      await tap(T("bot-resend"));
+      await gone(T("bot-resend"));
+      assert.equal(await p.locator(".botSaid", { hasText: "再看下登录" }).count(), 1);
+      // It is kept until the host has it, and not longer.
+      await p.waitForFunction(() => localStorage["botUnsent.pc"] === undefined);
+      assert.deepEqual((await calls("chat.send")).map((x) => x.text), ["再看下登录"]);
+      await run(() => { fixture.failed = 9999; });
+      await say("算了");
+      await words("没发出去，点这里重试");
+      await run(() => { fixture.failed = 0; });
+      await p.getByText("不发了").click();
+      await p.locator(".botSaid", { hasText: "算了" }).waitFor({ state: "detached" });
+    });
+    await show("retry-key", async () => {
+      // The host took it, only the answer got lost.
+      await run(() => { fixture.dropped = 1; });
+      await say("背景再深一点");
+      await p.locator(T("route-label"), { hasText: "深色模式" }).waitFor();
+      if (await count(T("bot-resend"))) await tap(T("bot-resend"));
+      await gone(T("bot-resend"));
+      await p.waitForTimeout(200);
+      const own = async (method, pick) => (await calls(method)).filter(pick);
+      const chat = await own("chat.send", (x) => x.text === "背景再深一点");
+      assert.equal(new Set(chat.map((x) => x.key)).size, 1);
+      assert.equal(await run(() => fixture.sent.深色模式.length), 1);
+      await tap(T("live-row") + '[data-task-id="1"]');
+      await words("新会话，读了项目规矩");
+      await run(() => { fixture.dropped = 1; });
+      await say("字大一点");
+      await tap(T("bot-resend"));
+      await gone(T("bot-resend"));
+      const task = await calls("task.message");
+      assert.deepEqual([task.length, new Set(task.map((x) => x.key)).size], [2, 1]);
+      assert.deepEqual(await run(() => fixture.sent.深色模式), ["背景再深一点", "字大一点"]);
+      await tap(T("back"));
+      await three();
+      await see(card("深色模式"));
+      await run(() => { fixture.slow = { "bot.overview": [900] }; fixture.dropped = 1; });
+      await tap(card("深色模式") + ' [data-option-id="option-1"]');
+      await p.waitForTimeout(100);
+      if (await count(card("深色模式") + ' [data-option-id="option-1"]')) await tap(card("深色模式") + ' [data-option-id="option-1"]');
+      await see(card("深色模式") + " " + T("answered"));
+      const keys = await calls("decision.answer");
+      assert.deepEqual([keys.length >= 2, new Set(keys.map((x) => x.key)).size], [true, 1]);
+      assert.equal((await run(() => fixture.sent.深色模式)).filter((x) => x === "跟随系统").length, 1);
+      await tap(T("work-open")); await tap(T("bot-stop-all"));
+      await run(() => { fixture.dropped = 1; });
+      await tap(T("stop-all-confirm"));
+      await p.waitForTimeout(100);
+      await tap(T("stop-all-confirm"));
+      await words("都停下了");
+      const stops = await calls("task.stop");
+      assert.deepEqual([stops.length, new Set(stops.map((x) => x.key)).size], [2, 1]);
+      await run(() => { Object.assign(fixture.messages.find((m) => m.message === 1), { error: "模型额度用完了。" }); fixture.change(); });
+      await say("在吗");
+      await words("在呢");
+      assert.match(await text(T("unanswered")), /没处理成：模型额度用完了/, "still there after a later answer");
+      await tap(T("bot-retry"));
+      await gone(T("unanswered"));
+      assert.deepEqual((await calls("chat.retry")).map(({ id }) => id), ["a"]);
+    });
 
-    await tap(T("bot-activity-open"));
-    await tap(T("persona-open"));
-    await p.getByText("这些只管 Bot，写代码的伙伴仍看项目里的 AGENTS.md").waitFor();
-    await tap(T("persona-file") + '[data-name="SOUL.md"]');
-    await p.locator(T("persona-text")).fill("短一点");
-    const wide = await p.locator(T("persona-text")).evaluate((e) => [e.getBoundingClientRect().right, innerWidth]);
-    assert.ok(wide[0] < wide[1], "the editor fits the screen");
-    await shot("persona");
-    await tap(T("back"));
-    await p.getByText("还没保存").waitFor();
-    await p.getByText("不保存").click();
-    await tap(T("persona-file") + '[data-name="SOUL.md"]');
-    assert.equal(await p.locator(T("persona-text")).inputValue(), "# 你是谁\n", "not saved means not saved");
-    await p.locator(T("persona-text")).fill("短一点");
-    await tap(T("persona-save"));
-    await see(T("persona-file"));
-    assert.deepEqual(await calls("persona.save"), [{name: "SOUL.md", text: "短一点", before: "# 你是谁\n"}]);
-    await tap(T("back"));
-    await tap(T("back"));
-    console.log("PASS The bot's files can be read and changed; nothing typed is lost by accident");
+    await fresh();
+    await p.locator(T("bot-composer")).fill("写到一半");
+    await run(() => { fixture.messages.push({ id: "z", role: "assistant", text: "还有一件事。", at: Date.now() }); fixture.change(); });
+    await words("还有一件事。");
+    assert.equal(await p.locator(T("bot-composer")).inputValue(), "写到一半", "a refresh keeps what was typed");
+    await run(async () => { const h = hosts[0]; fixture.slow = { "bot.overview": [250] }; const old = readBot(h); fixture.tasks[0].words = "新的"; await readBot(h); await old; });
+    assert.equal(await run(() => hosts[0].bot.tasks[0].words), "新的", "an older answer never wins");
+    await three();
+    await see(card("鹈鹕动图"));
+    const target = await run(() => "decision-" + fixture.decisions[1].id);
+    await run((pane) => { go(0); openAgentNotification({ host: "pc", backend: "bot", pane, kind: "bot" }); }, target);
+    await see(card("CI 为什么红"));
+    assert.ok(await run((key) => { const a = document.querySelector(`[data-key="${key}"]`).getBoundingClientRect(), b = document.querySelector("#botList").getBoundingClientRect(); return a.top >= b.top && a.top < b.bottom - 60; }, target));
+    console.log("PASS A notification opens its card; refreshes disturb nobody");
 
-    await tap(T("bot-stop-all"));
-    await shot("stop-all");
-    await tap(T("stop-all-confirm"));
-    await p.locator(T("bot-stop-all")).waitFor({state: "hidden"});
-    assert.deepEqual(await calls("task.stop"), [{all: true}]);
-    console.log("PASS Stop everything asks once, then stops");
+    await show("version-mismatch", async () => {
+      for (const [protocol, words, mismatch] of [[undefined, /电脑上的 Bot 要更新/, "computer"], [4, /先更新这个 App/, "app"]]) {
+        await run((value) => { go(0); fixture.protocol = value ?? 2; fixture.change(); }, protocol);
+        await see(`${T("bot-entry")}[data-mismatch="${mismatch}"]`);
+        assert.match(await text(T("bot-entry")), words);
+        const asked = () => run(() => fixture.calls.filter((c) => c[1] === "bot.overview").length), once = await asked();
+        await p.waitForTimeout(700);
+        assert.ok(await asked() - once <= 1, "another version is not asked over and over");
+        const before = await run(() => fixture.calls.length);
+        await tap(T("bot-entry"));
+        if (mismatch === "computer") {
+          await see(T("bot-install"));
+          assert.deepEqual(await run((from) => fixture.calls.slice(from).filter((c) => c[0] === "coreRpc" && !["bot.overview", "bot.main"].includes(c[1])).map((c) => c[1]), before), [], "it asks an old service for nothing else");
+          await run(() => { fixture.after = 2; fixture.install = ["__DONE__\n"]; });
+          await tap(T("bot-install"));
+          await words_("还是对不上");
+          await run(() => { fixture.after = 3; fixture.install = ["__DONE__\n"]; });
+          await p.getByText("再试一次").click();
+          await see(T("bot-chat"));
+        } else assert.match(await text(".sheet"), /检查更新|没查到|有新版|最新/);
+        await run(() => dismiss());
+      }
+      async function words_(value) { await p.getByText(value).first().waitFor({ timeout: 10000 }); }
+    });
 
-    await p.evaluate(() => { Object.assign(fixture.tasks[0], {status: "awaiting_merge"}); fixture.change(); go(0); openAgentNotification({host: "pc", backend: "bot", pane: "merge-1", kind: "bot"}); });
-    await see(merge);
-    await p.emulateMedia({colorScheme: "light", reducedMotion: "reduce"});
-    await p.locator(":root.sLight").waitFor({state: "attached"});
-    await shot("light-chat");
-    await p.setViewportSize({width: 320, height: 568});
-    await shot("small-chat");
-    await p.evaluate(() => { back(); });
-    await see(T("bot-entry"));
-    await shot("light-home");
-    // A computer that still runs 0.1.0.
-    await p.evaluate(() => { fixture.old = true; fixture.change(); });
-    await p.getByText("Bot 要更新").waitFor();
-    assert.equal(await p.locator(T("bot-task-row")).count(), 0);
-    await tap(T("bot-entry"));
-    await see(T("bot-install"));
+    await run(() => { fixture.protocol = 3; });
+    await fresh();
+    await show("width-320", async () => {
+      await p.setViewportSize({ width: 320, height: 568 });
+      await three(); await see(card("鹈鹕动图")); await shot("small-asks");
+      await done(); await see(T("card-merge")); await shot("small-done");
+      for (const c of await p.locator(".botCard").all()) { await c.scrollIntoViewIfNeeded(); const over = await c.evaluate((e) => [...e.querySelectorAll("button,h2,p,span,b")].filter((x) => x.getBoundingClientRect().right > innerWidth + 1).length); assert.equal(over, 0); }
+      await tap(T("work-open")); await shot("small-work"); await run(() => dismiss());
+      for (const [name, args] of [["task", ["task", 1]], ["projects", ["projects"]], ["project", ["project", "HeelerAndroid"]], ["schedules", ["schedules"]], ["bot", ["bot"]], ["persona", ["persona"]]]) { await run((a) => pushBot(...a), args); await p.waitForTimeout(250); await shot("small-" + name); await tap(T("back")); }
+    });
+    await show("light", async () => {
+      await p.setViewportSize({ width: 390, height: 844 });
+      await p.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+      await p.locator(":root.sLight").waitFor({ state: "attached" });
+      await p.waitForTimeout(300);
+      const low = await run(() => {
+        const rgb = (v) => { const m = v.match(/[\d.]+/g).map(Number); return m.length < 4 ? [...m, 1] : m; }, lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+        const behind = (e) => { for (; e; e = e.parentElement) { const c = rgb(getComputedStyle(e).backgroundColor); if (c[3] === 1) return c; } return [255, 255, 255]; };
+        return [...document.querySelectorAll(".botPage *")].filter((e) => e.offsetParent && [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())).map((e) => { const a = lum(rgb(getComputedStyle(e).color).slice(0, 3)), b = lum(behind(e).slice(0, 3)); return [e.textContent.slice(0, 20), +((Math.max(a, b) + .05) / (Math.min(a, b) + .05)).toFixed(2)]; }).filter(([, ratio]) => ratio < 4.4);
+      });
+      assert.deepEqual(low, [], "every text is readable on white");
+      await shot("light-done");
+      await run(() => { go(0); });
+      await see(T("bot-entry"));
+      await shot("light-home");
+    });
     assert.deepEqual(errors, []);
-    console.log("PASS A notification opens its card; light theme and a small screen fit");
   });
 })().catch((e) => { console.error(e); process.exitCode = 1; });

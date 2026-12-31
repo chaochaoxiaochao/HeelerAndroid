@@ -169,6 +169,8 @@ class Main : Activity() {
     @JvmField @Volatile var closed: Boolean = false
     private val terminalWindow = TerminalWindow(this)
     private var picker: Int = 0
+    private val updater by lazy { Updater(this) { stage, done, total -> emit("updateProgress", stage, done, total) } }
+    private var updateReply: Int = 0
     private var pending: JSONObject? = null
     private var cameraPhotoRequest: Int = 0
     private var cameraPhotoPending: JSONObject? = null
@@ -304,6 +306,8 @@ class Main : Activity() {
             return
         }
         ConnLog.init(this)
+        // An update that a crash cut off starts over.
+        if (bundle == null) Updater.clean(this)
         AgentStatus.ensureChannels(this)
         PushService.resumeEnabled(this)
         if (bundle == null && AgentNotification.isTap(intent)) pendingAgentTap = intent
@@ -715,6 +719,28 @@ class Main : Activity() {
                 it.requestRpc(p.optString("socket").ifEmpty { it.socket }, p.getString("method"), p.getJSONObject("params"), false)
             }
             "exec" -> withRemote(id) { it.exec(p.getString("cmd")) }
+            "picture" -> {
+                val path = p.getString("path")
+                val type = Preview.imageType(path) ?: throw IOException("这不是图片")
+                val bytes = withRemote(id) { it.read(path) }
+                if (bytes.size > 6 * 1024 * 1024) throw IOException("图片太大")
+                "data:$type;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            }
+            "updateInfo" -> updater.info()
+            "updateList" -> if (id.isEmpty()) updater.releases(null) else withRemote(id) { updater.releases(it) }
+            "updateFetch" -> {
+                val url = p.getString("url")
+                val sums = p.getString("sums")
+                if (id.isEmpty()) updater.fetch(null, null, url, sums) else updater.fetch(remote(id), id, url, sums)
+            }
+            "updateCancel" -> {
+                updater.cancel()
+                true
+            }
+            "updateClean" -> {
+                if (id.isEmpty()) Updater.clean(this) else withRemote(id) { updater.cleanComputer(it) }
+                true
+            }
             "preview" -> {
                 val path = p.getString("path")
                 val bytes = withRemote(id) { it.read(path) }
@@ -1173,6 +1199,20 @@ class Main : Activity() {
                     runOnUiThread { requestNotifications(n) }
                     return
                 }
+                "updateInstall" -> {
+                    runOnUiThread {
+                        if (updateReply != 0) fail(n, IOException("正在安装"))
+                        else {
+                            updateReply = n
+                            if (updater.allowed()) installUpdate() else try {
+                                updater.askPermission()
+                            } catch (e: Exception) {
+                                endUpdate(e.message ?: e.toString())
+                            }
+                        }
+                    }
+                    return
+                }
                 "scan" -> {
                     runOnUiThread { startScan(n) }
                     return
@@ -1272,8 +1312,30 @@ class Main : Activity() {
         }
     }
 
+    private fun installUpdate() {
+        pool.execute {
+            try {
+                updater.install { runOnUiThread { endUpdate(it) } }
+            } catch (e: Exception) {
+                runOnUiThread { endUpdate(e.message ?: e.toString()) }
+            }
+        }
+    }
+
+    private fun endUpdate(how: String) {
+        val n = updateReply
+        updateReply = 0
+        Updater.clean(this)
+        if (n != 0) emit("reply", n, how, null)
+    }
+
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (code == Updater.PERMISSION_REQUEST) {
+            // The settings page gives no result: what counts is the switch.
+            if (updateReply != 0) { if (updater.allowed()) installUpdate() else endUpdate("没有打开“允许安装应用”，没有安装") }
+            return
+        }
         val n = picker
         picker = 0
         val p = pending

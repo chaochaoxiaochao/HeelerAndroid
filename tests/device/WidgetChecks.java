@@ -47,13 +47,13 @@ final class WidgetChecks {
     if (idleCard.extras.getBoolean("android.requestPromotedOngoing", false))
       throw new AssertionError("Idle card must not claim Super Island promotion");
     java.util.List<AgentStatus.LiveAgent> botLive = BotWatch.live("h1", new JSONObject(
-        "{\"waiting\":[],\"busy\":false,\"tasks\":[" +
-        "{\"title\":\"鹈鹕骑车\",\"view\":{\"live\":true,\"tone\":\"amber\",\"name\":\"等你合入\"}}," +
-        "{\"title\":\"登录改造\",\"view\":{\"live\":true,\"tone\":\"blue\",\"name\":\"进行中\"},\"steps\":[{\"status\":\"passed\"},{\"status\":\"running\"},{\"status\":\"pending\"}]}," +
+        "{\"protocol\":3,\"waiting\":[],\"busy\":false,\"tasks\":[" +
+        "{\"title\":\"鹈鹕骑车\",\"view\":{\"live\":true,\"tone\":\"amber\",\"name\":\"等你点\"}}," +
+        "{\"title\":\"登录改造\",\"view\":{\"live\":true,\"tone\":\"blue\",\"name\":\"在做\",\"plan\":[{\"state\":\"done\"},{\"state\":\"now\"},{\"state\":\"\"}]}}," +
         "{\"title\":\"旧任务\",\"view\":{\"live\":false,\"tone\":\"green\",\"name\":\"已完成\"}}]}"));
     if (botLive.size() != 2
         || !botLive.get(0).getStatus().equals("blocked")
-        || !botLive.get(0).getLabel().equals("Bot · 鹈鹕骑车（等你合入）")
+        || !botLive.get(0).getLabel().equals("Bot · 鹈鹕骑车（等你点）")
         || !botLive.get(1).getStatus().equals("working")
         || !botLive.get(1).getLabel().equals("Bot · 登录改造（1/3）"))
       throw new AssertionError("BotWatch.live task mapping: " + botLive);
@@ -62,10 +62,10 @@ final class WidgetChecks {
     String botBig = String.valueOf(botCard.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT));
     if (!botCard.extras.getBoolean("android.requestPromotedOngoing", false)
         || !"1待回".equals(botCard.extras.getString("android.shortCriticalText"))
-        || !botBig.contains("! 待确认  Bot · 鹈鹕骑车（等你合入）")
+        || !botBig.contains("! 待确认  Bot · 鹈鹕骑车（等你点）")
         || !botBig.contains("• 运行中  Bot · 登录改造（1/3）"))
       throw new AssertionError("Bot Super Island / lockscreen notification fields");
-    java.util.List<AgentStatus.LiveAgent> botBusy = BotWatch.live("h1", new JSONObject("{\"waiting\":[],\"busy\":true,\"tasks\":[]}"));
+    java.util.List<AgentStatus.LiveAgent> botBusy = BotWatch.live("h1", new JSONObject("{\"protocol\":3,\"waiting\":[],\"busy\":true,\"tasks\":[]}"));
     if (botBusy.size() != 1 || !botBusy.get(0).getLabel().equals("Bot · 正在回复"))
       throw new AssertionError("BotWatch.live busy state");
     runner.pass("Android public multi-line live Agent card and Live Update promotion");

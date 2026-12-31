@@ -53,8 +53,9 @@ android {
         applicationId 'dev.heeler'
         minSdk 28
         targetSdk 35
-        versionCode 22
-        versionName '0.2.19-bot.2'
+        // The update tests build a newer and an older app from the same source.
+        versionCode((project.findProperty('heelerVersionCode') ?: '22') as int)
+        versionName '0.3.0-bot.0'
         testInstrumentationRunner 'dev.heeler.DeviceChecks'
     }
     kotlinOptions { jvmTarget = '11' }
@@ -63,6 +64,8 @@ android {
         targetCompatibility JavaVersion.VERSION_11
     }
     sourceSets {
+        // Lets the update tests serve a release from this computer. Not part of a release build.
+        debug { manifest.srcFile 'tests/device/debug/AndroidManifest.xml'; res.srcDirs = ['tests/device/debug/res'] }
         androidTest.java.srcDirs = ['tests/device']
         main {
             manifest.srcFile 'AndroidManifest.xml'

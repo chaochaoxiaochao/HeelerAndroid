@@ -12,10 +12,12 @@ internal class BotWatch(private val remote: Remote) {
 
     companion object {
         private const val MAX_LINE = 256 * 1024
+        /** The same number as BOT_PROTOCOL in bot.js. A service with another one is only offered an update. */
+        private const val PROTOCOL = 3
 
         /** What the service says waits for the user, the same list the app shows as cards. */
         @JvmStatic fun waiting(overview: JSONObject): List<Waiting> {
-            // A service from before 0.2 has no such list; the app asks to update it.
+            if (overview.optInt("protocol") != PROTOCOL) return emptyList()
             val rows = overview.optJSONArray("waiting") ?: return emptyList()
             return List(rows.length()) { rows.getJSONObject(it) }
                 .map { Waiting(it.getString("key"), it.getString("target"), it.getString("title"), it.getString("text")) }
@@ -23,7 +25,7 @@ internal class BotWatch(private val remote: Remote) {
 
         /** Active Bot tasks (or the Bot replying) mapped from `task.view` for the live lockscreen card and Super Island. */
         @JvmStatic fun live(hostId: String, overview: JSONObject): List<AgentStatus.LiveAgent> {
-            if (overview.optJSONArray("waiting") == null) return emptyList()
+            if (overview.optInt("protocol") != PROTOCOL) return emptyList()
             val tasks = overview.optJSONArray("tasks")
             val out = ArrayList<AgentStatus.LiveAgent>()
             if (tasks != null) {
@@ -36,19 +38,14 @@ internal class BotWatch(private val remote: Remote) {
                         "blue", "grey" -> "working"
                         else -> continue
                     }
-                    val title = t.optString("title").trim().ifEmpty { "任务" }
+                    val title = t.optString("title").trim().ifEmpty { "一件事" }
                     val stateName = view.optString("name").trim()
-                    val steps = t.optJSONArray("steps")
-                    val stepTag = if (steps != null && steps.length() > 1) {
-                        var done = 0
-                        for (j in 0 until steps.length()) {
-                            val s = steps.optJSONObject(j)?.optString("status")
-                            if (s == "passed" || s == "done") done++
-                        }
-                        "$done/${steps.length()}"
-                    } else ""
+                    val plan = view.optJSONArray("plan")
+                    val count = plan?.length() ?: 0
+                    val done = (0 until count).count { plan!!.optJSONObject(it)?.optString("state") == "done" }
+                    val stepTag = if (count > 1) "$done/$count" else ""
                     val extras = buildList {
-                        if (stateName.isNotEmpty() && stateName != "进行中") add(stateName)
+                        if (stateName.isNotEmpty() && stateName != "在做") add(stateName)
                         if (stepTag.isNotEmpty()) add(stepTag)
                     }
                     val label = if (extras.isEmpty()) "Bot · $title" else "Bot · $title（${extras.joinToString(" · ")}）"

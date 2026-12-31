@@ -1,81 +1,90 @@
 "use strict";
-// The bot of a host: home entry, conversation, task, activity and schedule
-// pages. Everything shown comes from the bot service on that host, names, colours
-// and faces of the tasks too (`task.view`); buttons call the service directly and
-// never go through a model.
+// The bot of a host: one conversation, and from there tasks, projects, schedules and the bot itself. Everything shown
+// comes from the bot service on that host; buttons call the service directly and never go through a model.
+const BOT_PROTOCOL = 3;
 const botSocket = (h) => (h.home || "") + "/.pi/agent/pi-bot/bot.sock";
 const botCall = (h, method, params = {}) => call("coreRpc", { id: h.id, socket: botSocket(h), method, params });
-// {host, stack: [{page, id}]}. It stays set while a partner's terminal is open, so leaving the terminal returns here.
+// {host, stack: [{page, id}]}. It stays set while a terminal is open, so leaving the terminal returns here.
 let botView = null;
 const botOpen = () => !!botView;
 const botPage = () => botView?.stack.at(-1);
 const testid = (html, id, data = {}) => html.replace(/^<(\w+) /, (_, tag) => "<" + tag + ' data-testid="' + id + '" ' +
   Object.entries(data).map(([key, value]) => "data-" + key + '="' + esc(value) + '" ').join(""));
 const tbtn = (id, content, fn, cls = "", label = "", data) => testid(btn(content, fn, cls, label), id, data);
-const botAvatar = (size = "", mood = "idle", host = "") => '<span class="botAvatar ' + size + '" data-mood="' + mood + '" data-face="' + esc(host) + '" aria-hidden="true"><i><u></u></i><i><u></u></i></span>';
-
-const botStatus = (t) => '<span class="botStatus tone-' + t.view.tone + '">' + esc(t.view.name) + "</span>";
-const botDiff = (t) => t.diff.files ? '<span class="botDiff">' + diff({ diff: [t.diff.added, t.diff.removed] }) + "</span>" : "";
-const botBranch = (t) => [t.project, t.branch].filter(Boolean).join(" • ");
-const lastReport = (t) => t.reports.at(-1);
-/** The cards of the conversation. One that is being merged stays, but `b.waiting` does not count it any more. */
-const botPending = (b) => [
-  ...b.decisions.map((d) => ({ kind: "decision", id: d.id, at: d.createdAt, d })),
-  ...b.tasks.filter((t) => t.view.card).map((t) => ({ kind: "merge", id: t.id, at: lastReport(t)?.at || t.updatedAt, t })),
-].sort((a, b) => a.at - b.at);
 const taskOf = (b, id) => b.tasks.find((t) => t.id === id);
 const botClock = (at) => {
   const d = new Date(at), today = new Date().toDateString() === d.toDateString();
   return today ? d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0") : (d.getMonth() + 1) + "/" + d.getDate();
 };
+/** One key per thing the user does, kept until the host has it: tapping again after a lost connection does nothing twice. */
+const botKeys = new Map();
+async function botDo(method, params, name = JSON.stringify(params)) {
+  const mark = botView.host.id + method + name, key = botKeys.get(mark) ?? uid();
+  botKeys.set(mark, key);
+  const result = await botAct(method, { ...params, key });
+  botKeys.delete(mark);
+  return result;
+}
 
+// ---- time ----
+const botDur = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(s / 60);
+  return s < 60 ? s + " 秒" : m < 60 ? m + " 分 " + (s % 60) + " 秒" : Math.floor(m / 60) + " 小时 " + (m % 60) + " 分";
+};
+/** The time a task was worked on. It runs while somebody works and stands still while it waits for the user. */
+const botTimer = (t) => t.clock.since ? '<time data-since="' + (t.clock.since - t.clock.worked - (botView?.host.bot.skew || 0)) + '">' + botDur(Date.now() + (botView?.host.bot.skew || 0) - t.clock.since + t.clock.worked) + "</time>"
+  : t.status === "queued" ? "排队中" : t.clock.worked >= 1000 ? (t.view.live ? "" : "用了 ") + botDur(t.clock.worked) : "";
+setInterval(() => { if (!document.hidden) for (const el of document.querySelectorAll("time[data-since]")) { const text = botDur(Date.now() - el.dataset.since); if (el.textContent !== text) el.textContent = text; } }, 1000);
 
-// ---- the face: what it does says what the bot does ----
+// ---- the face: one bot, one face. Tasks have none ----
 const botCalm = matchMedia("(prefers-reduced-motion:reduce)"), botMoves = () => !botCalm.matches;
-botCalm.addEventListener("change", () => { if (botCalm.matches && botOpen()) for (const move of main.getAnimations({ subtree: true })) if (!(move instanceof CSSAnimation)) move.finish(); });
 const botEase = "cubic-bezier(.22,1,.36,1)";
-/** The face, by what matters most: the connection, what just happened, the bot at work, the user typing, then the tasks as the service sees them. */
+/** Where the eyes rest: x, y, height, width. */
+const botPoses = { idle: [.05, -.03, 1, 1], think: [0, -.12, .95, 1], busy: [0, .08, .8, 1], ask: [0, 0, 1.12, 1.05], happy: [0, .02, .3, 1.6], off: [0, .05, .16, 1.5] };
+const botFace = (size, host) => '<span class="botFace" ' + (host ? 'data-host="' + esc(host.id) + '" data-mood="' + botMood(host) + '" ' : "") + 'style="--s:' + size + 'px" aria-hidden="true"><i></i><i></i></span>';
+/** By what matters most: no connection, just done, thinking, waiting for the user, at work, at rest. */
 function botMood(h) {
   const b = h.bot;
+  if (botView?.host === h && botPage()?.pose) return botPage().pose;
   if (!h.online || b.error) return "off";
-  if (b.react) return b.react;
-  if (b.mood === "thinking" || b.sending.some((m) => !m.failed)) return "thinking";
-  if (botView?.host === h && $(".botComposer.nonempty")) return "listen";
-  return b.mood || "idle";
+  if (b.glad > Date.now()) return "happy";
+  if (b.mood === "think" || b.sending.some((m) => !m.failed)) return "think";
+  return b.mood in botPoses ? b.mood : "idle";
 }
-/** A short reaction; afterwards the face shows the state again. */
-function botReact(h, mood, ms) {
-  const b = h.bot;
-  clearTimeout(b.reacting);
-  b.react = mood;
-  b.reacting = setTimeout(() => { b.react = ""; paintFace(h); }, ms);
+function botCheer(h) {
+  h.bot.glad = Date.now() + 1500;
   paintFace(h);
+  setTimeout(() => paintFace(h), 1520);
 }
-/** Every face of this host's bot that is on screen: home, page header, empty conversation. */
 function paintFace(h) {
   if (!h.bot) return;
   const mood = botMood(h);
-  for (const face of main.querySelectorAll('.botAvatar[data-face="' + CSS.escape(h.id) + '"]')) if (face.dataset.mood !== mood) turnFace(face, mood);
+  for (const face of main.querySelectorAll('.botFace[data-host="' + CSS.escape(h.id) + '"]')) if (face.dataset.mood !== mood) face.dataset.mood = mood;
+  botLook();
 }
-function turnFace(face, mood) {
-  face.dataset.mood = mood;
-  delete face.dataset.look;
-  if (!botMoves()) return;
-  if (mood === "sent") face.animate([{}, { transform: "translateY(-9%)" }, {}], { duration: 300, easing: "ease-in-out" });
-  if (mood === "happy") face.animate([{}, { transform: "translateY(-10%) scale(1.09)" }, {}], { duration: 440, easing: "ease-in-out" });
+// One clock moves the eyes of the face on screen, so a repaint never starts a movement again.
+const botEyes = [0, 0, 1, 1];
+let botLooking = 0, botHop = 0, botWas = "";
+function botLook() { if (!botLooking) botLooking = requestAnimationFrame(lookStep); }
+function lookStep(t) {
+  botLooking = 0;
+  const face = !document.hidden && main.querySelector(".botFace[data-host]");
+  if (!face) return;
+  const mood = face.dataset.mood, still = botCalm.matches, rest = botPoses[mood] || botPoses.idle, to = [...rest];
+  if (mood === "happy" && botWas !== "happy") botHop = t;
+  botWas = mood;
+  if (!still && mood === "think") to[0] = .1 * Math.sin(t / 480);
+  if (!still && mood === "busy") to[0] = .06 * Math.sin(t / 1300);
+  let moving = !still && (mood === "think" || mood === "busy");
+  for (let i = 0; i < 4; i++) { const way = to[i] - botEyes[i]; botEyes[i] += way * (still ? 1 : .14); if (Math.abs(way) > .002) moving = true; }
+  const jump = (t - botHop) / 420, hops = botHop && jump < 1 && !still, blink = t % 4700, shuts = !still && ["idle", "busy", "ask"].includes(mood) && blink < 150;
+  const size = face.offsetWidth, lid = shuts ? Math.abs(blink - 75) / 75 : 1;
+  face.style.transform = hops ? "translateY(" + (-.22 * size * Math.sin(Math.PI * jump)).toFixed(2) + "px)" : "";
+  for (const eye of face.children) eye.style.transform = "translate(" + (botEyes[0] * size).toFixed(2) + "px," + (botEyes[1] * size).toFixed(2) + "px) scale(" + botEyes[3].toFixed(3) + "," + Math.max(.08, botEyes[2] * lid).toFixed(3) + ")";
+  // A face at rest costs no frames until its next blink.
+  if (moving || hops || shuts) botLook();
+  else if (!still) { botLooking = -1; setTimeout(() => { botLooking = 0; botLook(); }, Math.min(400, 4700 - blink)); }
 }
-const partnerFace = (t, size = "") => botAvatar("partner " + size + " tone-" + t.view.tone, t.view.face);
-// Blinks and glances. Timed here, not as endless CSS animations, so that a resting face costs no frames.
-setInterval(() => {
-  if (document.hidden || !botMoves()) return;
-  for (const face of document.querySelectorAll('.botAvatar:is([data-mood="idle"],[data-mood="look"],[data-mood="listen"],[data-mood="working"],[data-mood="trouble"])')) {
-    const dice = Math.random(), works = face.dataset.mood === "working";
-    if (dice < .22) for (const eye of face.querySelectorAll("u")) eye.animate([{}, { transform: "scaleY(.08)" }, {}], { duration: 190, easing: "ease-in-out" });
-    else if (works) face.dataset.look = (+(face.dataset.look || 0) + 1 + Math.floor(Math.random() * 2)) % 3;
-    else if (dice < .32) face.dataset.look = Math.floor(Math.random() * 3);
-    else if (dice > .8) delete face.dataset.look;
-  }
-}, 900);
 
 // ---- data ----
 function noteBot(h, present) {
@@ -84,9 +93,18 @@ function noteBot(h, present) {
     if (h.bot && ++h.bot.misses > 2 && botView?.host !== h) h.bot = null;
     return;
   }
-  h.bot ??= { tasks: [], decisions: [], waiting: [], schedules: [], messages: [], forwards: [], sending: [], seq: -1, chat: -1, loaded: false };
+  h.bot ??= { tasks: [], decisions: [], cards: [], waiting: [], schedules: [], projects: [], messages: [], routes: [], sending: botUnsent(h), seq: -1, chat: -1, loaded: false };
   h.bot.misses = 0;
   followBot(h);
+}
+/** What was written and never confirmed by the host stays on the phone, also when the app ends. It goes out again when the user taps it. */
+function botUnsent(h) {
+  try { return JSON.parse(localStorage["botUnsent." + h.id] || "[]").map((m) => ({ ...m, failed: true })); } catch { return []; }
+}
+function keepUnsent(h) {
+  const list = h.bot.sending.filter((m) => !m.arrived).map(({ key, text, task, project, at }) => ({ key, text, task, project, at }));
+  if (list.length) localStorage["botUnsent." + h.id] = JSON.stringify(list);
+  else localStorage.removeItem("botUnsent." + h.id);
 }
 // One request at a time: read what changed, then wait on the host for the next change.
 async function followBot(h) {
@@ -96,6 +114,8 @@ async function followBot(h) {
   try {
     while (h.bot === b && h.online && hosts.includes(h) && !document.hidden) {
       await readBot(h);
+      // Another version is only asked again with the next look at the host, until it is updated.
+      if (b.mismatch) break;
       await botCall(h, "events.wait", { since: b.seq, chat: b.chat });
     }
   } catch (e) {
@@ -117,34 +137,37 @@ async function readBotOnce(h, b) {
   let failed;
   const [overview, chat] = await Promise.all([botCall(h, "bot.overview"), page && botCall(h, "chat.list", page).catch((e) => { failed = e; })]);
   if (h.bot !== b) return;
-  // A service from before 0.2 does not say how its tasks look. Only an update helps, and it is one tap away.
-  b.old = !overview.waiting;
-  if (b.old) { Object.assign(overview, { tasks: [], decisions: [], waiting: [], schedules: [], mood: "sleep" }); chat && Object.assign(chat, { messages: [], forwards: [], busy: false }); }
-  const finished = b.loaded && overview.tasks.some((t) => t.view.face === "happy" && taskOf(b, t.id)?.view.live);
-  Object.assign(b, overview, { error: "", loaded: true });
+  const before = b.mismatch;
+  b.mismatch = overview.protocol === BOT_PROTOCOL ? "" : (overview.protocol || 0) > BOT_PROTOCOL ? "app" : "computer";
+  if (b.mismatch) {
+    Object.assign(b, { version: overview.version, error: "", loaded: true, tasks: [], decisions: [], cards: [], waiting: [], schedules: [], projects: [], messages: [], routes: [], mood: "off" });
+    window.Android?.setBotLive?.(h.id, "");
+    if (botView?.host === h) { botView = null; render(); } else if (b.mismatch !== before && activeView() === "tab" && tab === 0) refresh();
+    return;
+  }
+  const known = new Set(b.cards.map((c) => c.id)), pushed = (list) => list.filter((d) => d.kind === "push" && d.execute === "done").length;
+  const finished = b.loaded && (overview.cards.some((c) => !known.has(c.id)) || pushed(overview.decisions) > pushed(b.decisions));
+  Object.assign(b, overview, { error: "", loaded: true, skew: overview.now - Date.now() });
   if (typeof window.Android?.setBotLive === "function") {
-    const payload = b.old ? "" : JSON.stringify({ waiting: overview.waiting, tasks: overview.tasks, busy: !!overview.busy });
+    const payload = JSON.stringify({ protocol: overview.protocol, waiting: overview.waiting, tasks: overview.tasks, busy: !!overview.busy });
     if (payload !== b.liveKey) { b.liveKey = payload; window.Android.setBotLive(h.id, payload); }
   }
-  if (chat) {
-    if (page.task) b.taskChat = { id: page.task, ...chat };
-    else {
-      Object.assign(b, { messages: chat.messages, forwards: chat.forwards, busy: chat.busy, chatLoaded: true });
-      b.sending = b.sending.filter((m) => m.failed || saidTimes(b, m.text) <= m.before);
-    }
+  if (chat && page.task) {
+    b.taskChat = chat;
+    // A task that went on has a new number; the page follows it.
+    if (view.id !== chat.task) view.id = chat.task;
+  } else if (chat) {
+    const there = new Set(chat.messages.map((m) => m.key));
+    Object.assign(b, { messages: chat.messages, routes: chat.routes, chatLoaded: true });
+    b.sending = b.sending.filter((m) => !there.has(m.key));
+    keepUnsent(h);
   }
-  const open = new Set(b.tasks.filter((t) => t.view.card).map((t) => mergeKey(h, t)));
-  for (const key of Object.keys(botInputs)) if (key.startsWith(h.id + "-merge-") && !open.has(key)) delete botInputs[key];
-  if (finished) botReact(h, "happy", 1900);
+  if (finished) botCheer(h);
   if (botView?.host === h) paintBot();
   else if (activeView() === "tab" && tab === 0) refresh();
   if (failed) throw failed;
 }
-/** How often the user has said this, so that a message on its way is told from an earlier one with the same words. */
-const saidTimes = (b, text) => b.messages.filter((m) => m.role === "user" && m.text === text).length;
-// What the user writes about a report is not used for the next one.
-const mergeKey = (h, t) => h.id + "-merge-" + t.id + "-" + (lastReport(t)?.id ?? 0);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) for (const h of hosts) if (h.bot) followBot(h); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { botLook(); for (const h of hosts) if (h.bot) followBot(h); } });
 /** Runs an action on the host, then shows its result without waiting for the next event. */
 async function botAct(method, params) {
   const h = botView.host;
@@ -157,8 +180,7 @@ async function botAct(method, params) {
 function openBot(h, page = "chat", id) {
   if (current) stopDetail();
   dismiss();
-  botView = { host: h, stack: page === "chat" ? [{ page }] : [{ page: "chat" }, { page, id }] };
-  if (page === "task") botView.stack.shift();
+  botView = { host: h, stack: [{ page, id }] };
   showBot();
 }
 function pushBot(page, id) {
@@ -218,7 +240,7 @@ function botReconcile(box, items) {
       const typing = el?.contains(document.activeElement) && document.activeElement.dataset.draft ? document.activeElement : null;
       const focused = typing?.dataset.draft, caret = [typing?.selectionStart, typing?.selectionEnd];
       if (el) { if (next === el) next = fresh; mount(el, ""); el.replaceWith(fresh); }
-      else if (!fresh.querySelector(".botSaid:not(.sending),.botTime")) arrived.push(fresh);
+      else if (!fresh.querySelector(".botSaid:not(.sending),.botEv")) arrived.push(fresh);
       el = fresh;
       const again = focused && el.querySelector('[data-draft="' + CSS.escape(focused) + '"]');
       if (again) { again.focus({ preventScroll: true }); again.setSelectionRange(...caret); }
@@ -245,12 +267,6 @@ function botLeave(el, moves) {
 }
 const botRows = (box) => [...box.children].filter((el) => !el.leaving);
 const botItem = (key, data, html) => ({ key, sig: JSON.stringify(data), html });
-const botDraftInput = (id, key, placeholder) => '<input data-testid="' + id + '" data-draft="' + key + '" placeholder="' + placeholder + '" enterkeyhint="send">';
-const takeBotDraft = (key, empty) => {
-  const text = (botInputs[key] || "").trim();
-  if (!text) throw Error(empty);
-  return text;
-};
 
 function paintBot() {
   if (current || !botView) return;
@@ -269,25 +285,18 @@ function paintBot() {
   if (b.loaded && $("#botList") && (view.page === "chat" ? b.chatLoaded : view.page !== "task" || b.taskChat?.id === view.id)) $("#botList").settled = true;
   paintFace(h);
   const note = $("#botNote");
-  const text = !h.online ? "连接断开了，正在重连。电脑上的任务不受影响。" : b.error ? "电脑上的 Bot 没有回应，正在重试。" : "";
+  const text = !h.online ? "连接断开了，正在重连。电脑上的活照常做。" : b.error ? "电脑上的 Bot 没有回应，正在重试。" : "";
   if (note && note.textContent !== text) note.textContent = text;
   if (note) note.hidden = !text;
 }
 const backButton = () => testid(ib("chevron-left", back, "返回", "round"), "back");
-const botListHTML = (cls = "") => '<p id="botNote" role="status" hidden></p><div id="botList" class="' + cls + '"></div>';
+const botListHTML = (id, cls = "", data = "") => '<p id="botNote" role="status" hidden></p><div id="botList" class="' + cls + '" data-testid="' + id + '" ' + data + "></div>";
+const botHead = (title, more = "") => '<header class="botTop">' + backButton() + "<h1>" + esc(title) + "</h1>" + more + "</header>";
 
 // ---- composer ----
-const botComposers = {
-  chat: ["bot-composer", "bot-send", "跟 Bot 说要做什么"],
-  task: ["task-composer", "task-send", "直接给这个任务发消息"],
-  schedule: ["schedule-composer", "schedule-send", "说一句就能新建定时"],
-};
-const botComposer = (page) => {
-  const [input, send, hint] = botComposers[page];
-  return '<div class="botComposer">' + ib("plus", attachToBot, "添加附件", "round") +
-    '<textarea id="botDraft" data-testid="' + input + '" rows="1" placeholder="' + hint + '"></textarea>' +
-    ib("mic", dictateToBot, "语音", "round") + tbtn(send, icon("arrow-up"), sendToBot, "round botGo", "发送") + "</div>";
-};
+const botComposer = (hint) => '<div class="botComposer">' + ib("plus", attachToBot, "添加附件", "round") +
+  '<textarea id="botDraft" data-testid="bot-composer" rows="1" placeholder="' + hint + '"></textarea>' +
+  ib("mic", dictateToBot, "语音", "round") + tbtn("bot-hush", '<i class="botSquare"></i>', () => botAct("chat.stop"), "round", "停止回答") + tbtn("bot-send", icon("arrow-up"), sendToBot, "round botGo", "发送") + "</div>";
 const sayKey = () => "say-" + botView.host.id + "-" + botPage().page + (botPage().id ?? "");
 function bindComposer(h) {
   const d = $("#botDraft");
@@ -299,7 +308,6 @@ function bindComposer(h) {
     d.style.height = "24px";
     d.style.height = Math.min(120, d.scrollHeight) + "px";
     d.closest(".botComposer").classList.toggle("nonempty", !!d.value.trim());
-    if (h.bot) paintFace(h);
   };
   d.oninput();
 }
@@ -339,50 +347,72 @@ function attachToBot() {
     cell("paperclip", "上传文件", pick("upload"), arrow, "SFTP · 最多 64 MiB")));
 }
 async function sendToBot() {
-  const d = $("#botDraft"), text = d.value.trim(), h = botView.host, view = botPage();
+  const d = $("#botDraft"), text = d.value.trim(), view = botPage();
   if (!text) return;
   d.value = "";
   d.oninput();
-  // The key stays the same on every retry, so the host accepts the message once.
-  const b = h.bot, message = { key: uid(), text, at: Date.now(), before: saidTimes(b, text) + b.sending.filter((m) => m.text === text).length };
-  if (view.page === "task") {
-    try { await botAct("task.message", { id: view.id, text, key: message.key }); }
-    catch (e) { if (!d.value) { d.value = text; d.oninput(); } throw e; }
-    return;
-  }
+  await sayToBot(text, view.page === "task" ? { task: view.id } : {});
+}
+/** The key stays the same on every try, so the host takes the words once. */
+async function sayToBot(text, { task } = {}) {
+  const h = botView.host, message = { key: uid(), text, task, at: Date.now(), ...(!task && botView.scope ? { project: botView.scope } : {}) };
   h.bot.sending.push(message);
-  botReact(h, "sent", 460);
-  if (view.page === "schedule") { botView.stack = [{ page: "chat" }]; showBot(); } else paintBot();
+  keepUnsent(h);
+  if (!task) botView.scope = "";
+  paintBot();
   botToBottom(true);
   await deliverToBot(h, message);
 }
 async function deliverToBot(h, message) {
   message.failed = false;
   paintBot();
-  try { await botCall(h, "chat.send", { text: message.text, key: message.key }); readBot(h).catch(() => {}); }
-  catch { message.failed = true; paintBot(); }
+  try {
+    await (message.task ? botCall(h, "task.message", { id: message.task, text: message.text, key: message.key })
+      : botCall(h, "chat.send", { text: message.text, key: message.key, ...(message.project ? { project: message.project } : {}) }));
+    message.arrived = true;
+    keepUnsent(h);
+    await readBot(h).catch(() => {});
+    if (message.task) h.bot.sending = h.bot.sending.filter((m) => m !== message);
+  } catch (e) { message.failed = e.message || String(e); }
+  paintBot();
 }
+function dropUnsent(h, message) {
+  h.bot.sending = h.bot.sending.filter((m) => m !== message);
+  keepUnsent(h);
+  paintBot();
+}
+const sendingItems = (h, task) => h.bot.sending.filter((m) => m.task === task).map((m) => ({ at: Infinity, row: botItem("k-" + m.key, [m.text, m.failed], () => '<div class="botSaid sending">' + esc(m.text) + "</div>" +
+  (m.failed ? '<div class="botFailed">' + tbtn("bot-resend", "没发出去，点这里重试", () => deliverToBot(h, m), "red") + btn("不发了", () => dropUnsent(h, m), "sub") + "</div>" : "")) }));
 
 // ---- cards ----
-const botDots = '<span class="botTyping"><i></i><i></i><i></i></span>';
-const botTick = (text) => '<div class="botTick">' + icon("check") + "<span>" + esc(text) + "</span></div>";
-const linkRow = (html, fn, label) => btn('<span class="grow">' + html + "</span>" + icon("chevron-right"), fn, "botLink", label);
-const botChanges = (t) => !t.diff.files && t.repos?.length ? t.repos.length + " 个仓库有改动" : t.diff.files + " 个文件 " + diff({ diff: [t.diff.added, t.diff.removed] });
-const checkLine = (t) => t.check?.ok ? "检查通过：" + t.check.command + (t.check.replaces ? "（换掉了 " + t.check.replaces + "）" : t.check.added ? "（新加的，合入后一直用）" : "") : "";
-/** What nobody has checked. Said on the card, without a tick. */
-const uncheckedLine = (t) => t.view.notes.length ? '<p class="botReason">' + esc(t.view.notes.join(" · ")) + "</p>" : "";
-const fileKinds = { html: "网页", htm: "网页", svg: "图片", png: "图片", jpg: "图片", jpeg: "图片", gif: "图片", webp: "图片" };
-/** What a task made for the user to look at. */
-const fileRows = (t) => t.files.map((f) => {
-  const name = f.path.split("/").pop(), kind = fileKinds[name.split(".").pop().toLowerCase()] || "文件";
-  return tbtn("bot-file", icon(kind === "图片" ? "image" : "files") + '<span class="grow clip"><b class="clip">' + esc(name) + "</b><small>" + kind + " · 点开看</small></span>" + icon("chevron-right"),
-    () => openBotFile(botView.host, f.path), "botFile", "打开 " + name, { path: f.path });
-}).join("");
+const botPlan = (t) => '<span class="botPlan">' + t.view.plan.map((s) => '<span class="' + s.state + '">' + esc(s.name) + "</span>").join("") + "</span>";
+const botBar = (t) => '<span class="botBar">' + t.view.plan.map((s) => '<i class="' + s.state + '"></i>').join("") + "</span>";
+const terminalButton = (h, t) => t.view.terminal ? tbtn("task-terminal", ">_", () => openBotTerminal(h, t.id), "round mono", t.title + " 的终端") : "";
+const fileKinds = { html: "网页", htm: "网页", svg: "图片", png: "图片", jpg: "图片", jpeg: "图片", gif: "动图", webp: "图片" };
+const fileKind = (path) => fileKinds[path.split(".").pop().toLowerCase()] || "文件";
+const isPicture = (path) => ["图片", "动图"].includes(fileKind(path));
 async function openBotFile(h, path) {
   toast("正在打开…");
   await call("preview", { id: h.id, path, dark: !document.documentElement.classList.contains("sLight") });
   toast("");
 }
+/** What a task made for the user to look at: the first picture is shown, the rest are rows. */
+const botPictures = new Map();
+function pictureHTML(h, path) {
+  const mark = h.id + path, src = botPictures.get(mark), name = path.split("/").pop();
+  if (src === undefined) {
+    botPictures.set(mark, "");
+    // Too large or not readable: the row to open it stands there anyway.
+    call("picture", { id: h.id, path }).then((data) => { if (typeof data === "string" && data.startsWith("data:")) { botPictures.set(mark, data); for (const el of document.querySelectorAll('[data-picture="' + CSS.escape(mark) + '"]')) showPicture(el, data); } }, () => {});
+  }
+  return tbtn("bot-picture", src ? '<img alt="" src="' + src + '">' : "", () => openBotFile(h, path), "botPicture" + (src ? "" : " empty"), "打开 " + name, { picture: mark });
+}
+function showPicture(el, src) {
+  el.classList.remove("empty");
+  el.innerHTML = '<img alt="" src="' + src + '">';
+  el.querySelector("img").onload = () => botToBottom();
+}
+const fileRows = (h, files) => files.map((f) => { const name = f.path.split("/").pop(); return tbtn("bot-file", icon(isPicture(f.path) ? "eye" : "files") + '<span class="grow clip"><b class="clip">' + esc(name) + "</b><small>" + fileKind(f.path) + " · 点开看</small></span>" + icon("chevron-right"), () => openBotFile(h, f.path), "botFile", "打开 " + name, { path: f.path }); }).join("");
 /** A bot message: the app's usual formatting, and addresses the user can tap. */
 const botAddress = /(<[^>]+>)|\[([^\]<\n]+)\]\((https?:\/\/[^\s<>()]+)\)|(https?:\/\/(?:(?!&(?:quot|#39|lt|gt);)[^\s<>"'，。；：、！？（）【】「」《》“”‘’])+)/g;
 const botRich = (text) => formatChat(text).replace(botAddress, (all, tag, name, named, bare) => {
@@ -396,258 +426,289 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   if (!window.getSelection()?.toString()) call("link", { url: link.getAttribute("href") }).catch(showError);
 });
-const reviewLine = (t) => lastReport(t)?.final ? "总审通过" : t.review ? "审查做过了" + (t.review.summary ? "：" + t.review.summary : "") : "";
-const ownDecisions = (t) => t.decisions.filter((d) => d.by === "bot");
-
-function mergeCard(t) {
-  const key = mergeKey(botView.host, t), seen = lastReport(t) ? { report: lastReport(t).id } : {}, mine = ownDecisions(t).filter((d) => d.status === "answered").length;
-  return '<section class="botCard' + (t.merging ? " calm" : "") + '" data-testid="card-merge" data-task-id="' + t.id + '"><h2>' + esc(t.title) + "</h2>" +
-    '<p class="botSummary selectable">' + esc(lastReport(t)?.summary || "") + "</p>" +
-    [checkLine(t), reviewLine(t)].filter(Boolean).map(botTick).join("") + uncheckedLine(t) +
-    (t.notice ? '<p class="botNotice">' + esc(t.notice) + "</p>" : "") + fileRows(t) +
-    '<div class="botLinks">' + (mine ? linkRow("替你定了 " + mine + " 件事", () => pushBot("task", t.id)) : "") +
-    linkRow(botChanges(t), () => pushBot("diff", t.id), "看改动") + "</div>" +
-    (t.merging ? '<div class="botMerging" data-testid="merge-confirm" role="status">' + botDots + "正在合入 " + esc(t.base) + "</div></section>"
-      : tbtn("merge-confirm", "合入 " + esc(t.base), () => botAct("task.merge", { id: t.id, ...seen }), "botPrimary") +
-    '<div class="botReply">' + botDraftInput("sendback-text", key, "哪里不对，告诉它") +
-    tbtn("sendback-send", "退回", async () => {
-      await botAct("task.sendBack", { id: t.id, reason: takeBotDraft(key, "先写哪里不对"), ...seen });
-      delete botInputs[key];
-      toast("已退回，伙伴接着改");
-    }, "botSecondary") + "</div></section>");
+const botCard = (id, data, about, right, body, before = "") => '<section class="botCard" data-testid="' + id + '" ' + data + ">" + before +
+  (about?.title ? tbtn("card-task", "<b>" + esc(about.title) + "</b>" + (about.project ? "<span>" + esc(about.project) + "</span>" : "") + "<em>" + right + "</em>", () => openTaskPage(about.taskId), "botAbout", about.title) : "") + '<div class="botBody">' + body + "</div></section>";
+const openTaskPage = (id) => { if (botPage().page !== "task" || botPage().id !== id) pushBot("task", id); };
+const botAnswer = (text, off, more = "") => '<div class="botAns' + (off ? " off" : "") + '" data-testid="answered">' + (off ? "" : "<span>你选了</span>") + "<b>" + esc(text) + "</b>" + more + "</div>";
+/** Words of the user's own, for a card. */
+function wordsSheet(title, hint, action, send, draft) {
+  toast("");
+  sheet(title, '<label class="field">' + esc(hint) + '<textarea id="botWords" data-testid="words-text" rows="3">' + esc(botInputs[draft] || "") + "</textarea></label>" + tbtn("words-send", action, async () => {
+    const text = $("#botWords").value.trim();
+    if (!text) throw Error("先写几个字");
+    await send(text);
+    delete botInputs[draft];
+    dismiss();
+  }, "primary"));
+  $("#botWords").oninput = (e) => { botInputs[draft] = e.target.value; };
 }
-function choiceCard(d, t) {
-  const key = botView.host.id + "-choice-" + d.id;
-  let always = false;
-  const answer = async (params) => {
-    await botAct("decision.answer", { id: d.id, ...params, ...(always ? { always } : {}) });
-    delete botInputs[key];
-  };
-  return '<section class="botCard" data-testid="card-choice" data-decision-id="' + d.id + '">' +
-    (t ? '<div class="botAbout">' + esc(t.title) + "</div>" : "") + '<h2 class="selectable">' + esc(d.question) + "</h2>" +
-    d.options.map((o) => tbtn("choice-option", '<span class="grow"><b>' + esc(o.label) + "</b>" +
-      (o.detail ? "<small>" + esc(o.detail) + "</small>" : "") + "</span>" + (o.id === d.recommended ? "<em>Bot 建议</em>" : ""),
-      () => answer({ option: o.id }), "botOption" + (o.id === d.recommended ? " suggested" : ""), "", { "option-id": o.id })).join("") +
-    (d.reason ? '<p class="botReason">' + (d.system ? "" : "理由：") + esc(d.reason) + "</p>" : "") +
-    (d.system ? "" : botToggle("choice-always", "以后这种都按我选的来", () => always, (on) => { always = on; })) +
-    (d.system ? "" : '<div class="botReply">' + botDraftInput("choice-text", key, "都不对，我来说") +
-      tbtn("choice-send", "发送", () => answer({ text: takeBotDraft(key, "先写你的决定") }), "botSecondary") + "</div>") + "</section>";
+function choiceCard(h, d) {
+  const b = h.bot, redo = b.redo === d.id && d.change, open = d.status === "pending" || redo, own = !d.type;
+  const answer = async (params) => { b.redo = 0; await botDo(redo ? "decision.change" : "decision.answer", { id: d.id, ...params }, d.id + "-" + (d.answeredAt || 0)); };
+  const options = d.options.map((o) => tbtn("choice-option", "<i></i><span><b>" + esc(o.label) + "</b>" + (o.id === d.recommended ? "<em>建议</em>" : "") + (o.detail ? "<small>" + esc(o.detail) + "</small>" : "") + "</span>", () => answer({ option: o.id }),
+    "botOption" + (redo && o.id === d.answer ? " on" : ""), "", { "option-id": o.id })).join("");
+  return botCard("card-choice", 'data-decision-id="' + d.id + '" data-type="' + (d.type || "ask") + '"', d, open ? "等你选" : "", '<h2 class="selectable">' + esc(d.question) + "</h2>" + (d.reason ? '<p class="botWhy">' + esc(d.reason) + "</p>" : "") +
+    (open ? options + (own || d.type === "which" ? tbtn("choice-other", "都不是，我来说", () => wordsSheet(d.question, "写你的决定", "就这样", (text) => answer({ text }), h.id + "-choice-" + d.id), "botOther") : "") + (redo ? btn("不改了", () => { b.redo = 0; paintBot(); }, "botOther") : "")
+      : botAnswer(d.answerLabel, d.closed, d.change ? tbtn("choice-change", "改", () => { b.redo = d.id; paintBot(); }, "blue", "改答案") : "")));
 }
-function confirmCard(d, t) {
+function confirmCard(h, d) {
   const [question, ...command] = d.question.split("\n");
-  return '<section class="botCard" data-testid="card-confirm" data-decision-id="' + d.id + '">' +
-    (t ? '<div class="botAbout">' + esc(t.title) + "</div>" : "") + "<h2>" + esc(question) + "</h2>" +
-    '<pre class="selectable">' + esc(command.join("\n")) + "</pre>" + '<p class="botReason">' + esc(d.reason) + "</p>" +
-    '<div class="botPair">' + tbtn("confirm-deny", "不允许", () => botAct("decision.answer", { id: d.id, option: "deny" }), "botSecondary") +
-    tbtn("confirm-allow", "允许这一次", () => botAct("decision.answer", { id: d.id, option: "allow" }), "botPrimary") + "</div></section>";
+  return botCard("card-confirm", 'data-decision-id="' + d.id + '"', d, d.status === "pending" ? "等你点" : "", "<h2>" + esc(question) + '</h2><pre class="selectable">' + esc(command.join("\n")) + '</pre><p class="botWhy">' + esc(d.reason) + "</p>" + (d.status === "pending"
+    ? tbtn("confirm-allow", "允许这一次", () => botDo("decision.answer", { id: d.id, option: "allow" }), "botPrimary") + tbtn("confirm-deny", "不允许", () => botDo("decision.answer", { id: d.id, option: "deny" }), "botOther") : botAnswer(d.answerLabel, d.closed)));
 }
-/** A switch. `get` reads the current value, `set` changes it and may be async. */
-function botToggle(id, text, get, set, sub = "") {
-  const label = '<span class="grow">' + text + (sub ? "<small>" + sub + "</small>" : "") + "</span>";
-  return tbtn(id, label + '<i class="botSwitch"></i>', async () => {
-    const el = document.activeElement?.closest?.('[role="switch"]');
-    await set(!get());
-    el?.setAttribute("aria-checked", String(get()));
-  }, "botToggle").replace("<button ", '<button role="switch" aria-checked="' + get() + '" ');
+function pushCard(h, d) {
+  const state = { wanted: "正在推送…", started: "正在推送…", done: "已推送", failed: "没推上去", denied: "先不推" }[d.execute] || d.answerLabel;
+  return botCard("card-push", 'data-decision-id="' + d.id + '"', d, d.status === "pending" ? "等你点" : "", "<h2>" + esc(d.question) + "</h2>" + (d.status === "pending" ? '<p class="botWhy">' + esc(d.reason) + "</p>" +
+    tbtn("push-allow", "推送", () => botDo("decision.answer", { id: d.id, option: "allow" }), "botPrimary") + tbtn("push-deny", "先不推", () => botDo("decision.answer", { id: d.id, option: "deny" }), "botOther") : botAnswer(state, true)));
 }
-document.addEventListener("click", (e) => e.target.closest?.('[role="switch"]')?.focus({ preventScroll: true }), true);
-const pendingItem = (b, p) => p.kind === "merge" ? botItem("merge-" + p.id, p.t, () => mergeCard(p.t))
-  : botItem("decision-" + p.id, [p.d, taskOf(b, p.d.taskId)?.title], () => (p.d.kind === "confirm" ? confirmCard : choiceCard)(p.d, taskOf(b, p.d.taskId)));
+const memoryCard = (h, d) => d.status === "undone" ? '<div class="botEv">没有记</div>' : botCard("card-memory", 'data-decision-id="' + d.id + '"', null, "", "<h2>记住了</h2>" + '<p class="botWhy selectable">' + esc(d.question) + '</p><div class="botRow2"><span>' + (d.project ? "只在 " + esc(d.project) + " 里用" : "所有项目都用") + "</span>" +
+  tbtn("memory-undo", "不用记", () => botAct("memory.undo", { id: d.id }), "blue") + "</div>");
+const codeHTML = (code) => '<div class="botCode selectable">' + esc(code.file) + "\n" + code.text.split("\n").map((l) => /^[-+]/.test(l) ? "<" + (l[0] === "+" ? "u" : "s") + ">" + esc(l) + "</" + (l[0] === "+" ? "u" : "s") + ">" : esc(l)).join("\n") + "</div>";
+function resultCard(h, c) {
+  const picture = c.files.find((f) => isPicture(f.path)), others = c.files.filter((f) => f !== picture), merge = c.kind === "merge", open = merge && !c.outcome;
+  const checks = [c.check?.ok ? "检查通过" : "", c.review ? "审查过了" : "", ...c.notes].filter(Boolean).join(" · ");
+  const body = "<h2>" + esc(c.headline) + "</h2>" + (c.summary ? '<div class="botWhy selectable">' + botRich(c.summary) + "</div>" : "") + (c.points.length ? "<ul>" + c.points.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul>" : "") +
+    (c.code ? codeHTML(c.code) : "") + (c.deviations ? '<p class="botWhy">和你说的不同：' + esc(c.deviations) + "</p>" : "") + (c.notice ? '<p class="botNotice">' + esc(c.notice) + "</p>" : "") + fileRows(h, others) + (checks ? '<div class="botRow2"><span>' + esc(checks) + "</span></div>" : "") +
+    (merge || c.diff.files || c.repos.length ? tbtn("task-diff", "<span>" + (c.diff.files ? c.diff.files + " 个文件 " + diff({ diff: [c.diff.added, c.diff.removed] }) : c.repos.length + " 个仓库有改动") + '</span><span class="blue">看改动 ›</span>', () => pushBot("diff", c.taskId), "botRow2") : "") +
+    (c.next && !c.outcome ? tbtn("card-next", "<span>还没改，只是查</span>" + '<span class="blue">让它改 ›</span>', () => nextStep(c), "botRow2", c.next) : "") +
+    (!open ? c.outcome ? botAnswer({ merged: "已合入 " + c.base, again: "接着改了", stopped: "已停下" }[c.outcome] || c.outcome, true) : ""
+      : c.merging ? '<div class="botAns off" data-testid="merging" role="status"><b>正在合入 ' + esc(c.base) + "…</b></div>"
+        : tbtn("merge-confirm", "合入 " + esc(c.base), () => botDo("task.merge", { id: c.taskId, report: c.id }), "botPrimary") + tbtn("merge-again", "再改改", () => wordsSheet("哪里要改？", "直接说", "让它接着改", (reason) => botDo("task.sendBack", { id: c.taskId, reason, report: c.id }, "back-" + c.id), h.id + "-again-" + c.id), "botOther"));
+  return botCard(merge ? "card-merge" : "card-done", 'data-task-id="' + c.taskId + '" data-card-id="' + c.id + '"', c, open ? "等你点" : c.clock.worked >= 1000 ? "用了 " + botDur(c.clock.worked) : "", body, picture ? pictureHTML(h, picture.path) : "");
+}
+/** Said in the chat, so that the bot starts it as work that may change something. */
+async function nextStep(c) {
+  if (botPage().page !== "chat") { botView.stack = [{ page: "chat" }]; showBot(-1); }
+  await sayToBot(c.next);
+}
+const decisionCard = (h, d) => ({ choice: choiceCard, confirm: confirmCard, push: pushCard, memory: memoryCard })[d.kind](h, d);
+const decisionItem = (h, d) => ({ at: d.createdAt, row: botItem("decision-" + d.id, [d, h.bot.redo === d.id], () => decisionCard(h, d)) });
+const resultItem = (h, c) => ({ at: c.at, row: botItem("card-" + c.id, c, () => resultCard(h, c)) });
 
 // ---- conversation ----
-const botSaid = (m) => m.role === "user" ? '<div class="botSaid selectable">' + esc(m.text) + "</div>"
-  : m.error ? '<div class="botNotice"><b>模型现在用不了</b>' + esc(m.error) + "</div>" + tbtn("bot-retry", "再试一次", () => botAct("chat.retry"), "botSecondary") : '<div class="botText botBubble selectable">' + botRich(m.text) + "</div>";
-function chatItems(b) {
-  const waits = botPending(b), sending = b.sending.map((m) => ({ at: m.at, row: botItem("s-" + m.key, [m.text, m.failed], () => '<div class="botSaid sending">' + esc(m.text) + "</div>" +
-    (m.failed ? btn("没发出去，点这里重试", () => deliverToBot(botView.host, m), "botRetry") : "")) }));
+const routeWords = (r) => esc(r.title) + " · " + (r.how === "new" ? "新的事" : "接着做") + (r.project ? " · " + esc(r.project) : "");
+/** Where the user's words went. One place is a line; several are a card with how far each is. */
+function routeHTML(h, message, routes) {
+  const b = h.bot, move = (r) => () => moveSheet(message, r);
+  if (routes.length === 1) return '<div class="botRoute">' + tbtn("route-label", "↩ " + routeWords(routes[0]), () => openTaskPage(routes[0].taskId), "clip") + tbtn("route-change", "改", move(routes[0]), "blue", "改这句的归属") + "</div>";
+  return '<section class="botCard botLive" data-testid="live-card">' + routes.map((r) => {
+    const t = taskOf(b, r.taskId);
+    return tbtn("live-row", '<span class="botTwo"><b class="clip">' + esc(r.title) + "</b><small>" + esc(r.project || "") + "</small></span>" + (t ? '<span class="botTwo"><small class="clip">' + esc(t.view.words) + "</small><small>" + botTimer(t) + "</small></span>" + (t.view.live ? botBar(t) : "") : '<span class="botTwo"><small>已经有新的一版</small></span>'),
+      () => openTaskPage(r.taskId), "", r.title, { "task-id": r.taskId });
+  }).join("") + tbtn("route-change", "分错了，改一下", () => sheet("哪件分错了？", '<div class="botBox">' + routes.map((r) => tbtn("route-pick", '<span class="grow">' + esc(r.title) + "</span>" + arrow, move(r), "botLine")).join("") + "</div>"), "botOther") + "</section>";
+}
+function moveSheet(message, route) {
+  const h = botView.host, others = h.bot.tasks.filter((t) => t.id !== route.taskId).slice(0, 12);
+  const to = (task) => async () => { await botDo("chat.move", { message: message.message, from: route.taskId, ...(task ? { task } : {}) }, message.message + "-" + route.taskId + "-" + (task || "new")); dismiss(); };
+  sheet("这句应该算哪件事？", '<p class="sub">“' + esc(message.text) + '”</p><div class="botBox">' + others.map((t) => tbtn("move-to", '<span class="grow clip">' + esc(t.title) + '<small class="clip">' + esc([t.project, t.view.words].filter(Boolean).join(" · ")) + "</small></span>", to(t.id), "botLine", t.title, { "task-id": t.id })).join("") +
+    (route.how === "new" ? "" : tbtn("move-new", '<span class="grow">都不是，新的事</span>', to(0), "botLine")) + "</div>");
+}
+function chatItems(h) {
+  const b = h.bot;
   const rows = [
-    // Without a card below, a message being sent already stands where it will stay.
-    ...(waits.length ? [] : sending),
-    ...b.messages.map((m) => ({ at: m.at, row: botItem("m-" + m.id, m, () => botSaid(m)) })),
-    ...b.forwards.map((f) => ({ at: f.at, row: botItem("f-" + f.at, f, () => tbtn("bot-forwarded", icon("arrow-right") + "已转给「" + esc(f.title) + "」", () => pushBot("task", f.taskId), "botEvent")) })),
-    ...b.tasks.filter((t) => t.view.outcome).map((t) => ({ at: t.updatedAt, row: botItem("o-" + t.id, [t.title, t.view, t.files], () =>
-      btn(icon(t.view.face === "happy" ? "check" : "power") + "「" + esc(t.title) + "」" + esc(t.view.outcome), () => pushBot("task", t.id), "botEvent") + fileRows(t)) })),
+    ...b.messages.map((m) => {
+      if (m.role === "event") return { at: m.at, row: botItem("m-" + m.id, m, () => '<div class="botEv">' + esc(m.text) + "</div>") };
+      if (m.role !== "user") return { at: m.at, row: botItem("m-" + m.id, m, () => '<div class="botText botBubble selectable">' + botRich(m.text) + "</div>") };
+      const routes = b.routes.filter((r) => r.message === m.message), live = routes.length > 1 ? routes.map((r) => { const t = taskOf(b, r.taskId); return t && [t.view.words, t.view.plan, t.clock]; }) : 0;
+      return { at: m.at, row: botItem("m-" + (m.message ? "u" + m.message : m.id), [m.text, m.error, routes, live], () => '<div class="botSaid selectable">' + esc(m.text) + "</div>" + (routes.length ? routeHTML(h, m, routes) : "") +
+        (m.error ? '<div class="botFailed" data-testid="unanswered"><span>没处理成：' + esc(m.error) + "</span>" + tbtn("bot-retry", "再试一次", () => botAct("chat.retry", { id: m.id }), "blue") + "</div>" : "")) };
+    }),
+    ...b.decisions.filter((d) => !d.taskId || d.status === "pending" || !d.closed).map((d) => decisionItem(h, d)), ...b.cards.map((c) => resultItem(h, c)),
   ].sort((x, y) => x.at - y.at).flatMap((x, i, all) => {
     // The time stands above the first row after a pause.
     if (i && x.at - all[i - 1].at < 30 * 60000) return [x.row];
     const today = new Date().toDateString() === new Date(x.at).toDateString();
-    return [botItem("at-" + x.at, today, () => '<div class="botTime">' + (today ? "今天 " : botClock(x.at) + " ") + new Date(x.at).toTimeString().slice(0, 5) + "</div>"), x.row];
+    return [botItem("at-" + x.at, today, () => '<div class="botEv">' + (today ? "今天 " : botClock(x.at) + " ") + new Date(x.at).toTimeString().slice(0, 5) + "</div>"), x.row];
   });
-  // Whatever waits for the user stays last, next to the thumb.
-  return [...rows, ...waits.map((p) => pendingItem(b, p)), ...(waits.length ? sending.map((x) => x.row) : []),
-    ...(b.busy ? [botItem("busy", 1, () => '<div class="botThinking" role="status">' + botDots + "<span>正在想</span></div>")] : [])];
+  return [...rows, ...sendingItems(h).map((x) => x.row)];
 }
 function botToBottom(force) {
   const box = $("#botList");
-  if (!box || !force && box.stick === false) return;
+  if (!box || !force && box.stick === false || !["chat", "task"].includes(botPage()?.page)) return;
   // A card taller than the screen starts at its title: the result comes first.
   const last = botRows(box).at(-1), tall = last?.querySelector(".botCard") && last.offsetHeight > box.clientHeight - 24;
   if (tall && box.tallCard === last.dataset.key) return;
   box.tallCard = tall ? last.dataset.key : "";
   box.scrollTop = tall ? last.offsetTop - box.offsetTop - 6 : box.scrollHeight;
 }
+function botShow(key) {
+  const box = $("#botList"), row = botRows(box).find((el) => el.dataset.key === key);
+  if (!row) return false;
+  box.stick = false;
+  box.scrollTop = row.offsetTop - box.offsetTop - 8;
+  return true;
+}
+/** Takes the user to the first thing that waits; answering it brings the next one here. */
+const jumpToWaiting = () => { const first = botView.host.bot.waiting[0]; if (first && !botShow(first.target)) toast("这件事已经处理过了"); };
+let botTicks = 0;
+/** The line next to the face: what waits, or in turn what each task is doing. */
+function sayLine(h) {
+  const b = h.bot, live = b.tasks.filter((t) => t.view.live), t = live[botTicks % (live.length || 1)];
+  if (b.answering || b.sending.some((m) => !m.failed && !m.task)) return "正在想…";
+  if (b.waiting.length) return b.waiting.length + " 件在等你回话 ↑";
+  return t ? t.title + "：" + t.view.words : "有事叫我";
+}
+function paintSay(h) {
+  const say = $("#botSay");
+  if (!say) return;
+  const text = sayLine(h);
+  if (say.textContent !== text) say.textContent = text;
+  say.classList.toggle("waits", text.endsWith("↑"));
+}
+setInterval(() => { if (!document.hidden && botPage()?.page === "chat" && !current) { botTicks++; paintSay(botView.host); } }, 2600);
+const byProject = (b, list) => [...b.projects.map((p) => p.name), null].map((name) => [name, list.filter((t) => t.project === name)]).filter(([, tasks]) => tasks.length);
+/** Everything in hand, with the way to each terminal. The one place that stops all of it. */
+function workSheet() {
+  const h = botView.host, b = h.bot, live = b.tasks.filter((t) => t.view.live), list = live.length ? live : b.tasks.slice(0, 8);
+  sheet(live.length ? "手上的事" : "最近的事", list.length ? '<div class="botWork" data-testid="work-sheet">' + byProject(b, list).map(([name, tasks]) =>
+    (name ? btn(icon("folder") + esc(name) + "<span>项目 ›</span>", () => { dismiss(); pushBot("project", name); }, "botGroup") : '<div class="botGroup">不属于项目</div>') + tasks.map((t) =>
+      '<div class="botJob" data-task-id="' + t.id + '"><div>' + tbtn("work-task", "<b>" + esc(t.title) + "</b><small>" + esc(t.view.words) + "　" + botTimer(t) + "</small>", () => { dismiss(); openTaskPage(t.id); }, "grow", t.title) + terminalButton(h, t) + "</div>" + botPlan(t) + "</div>").join("")).join("") + "</div>" +
+    (live.length > 1 ? tbtn("bot-stop-all", "全部停下", stopAllSheet, "botOther red") : "") : '<p class="sub">还没有事。回到聊天里说一句就行。</p>');
+}
 function stopAllSheet() {
-  const h = botView.host, live = h.bot.tasks.filter((t) => t.view.live);
-  toast("");
-  sheet("全部停下？", "<p>" + live.length + " 个任务会马上停下：" + live.map((t) => "「" + esc(t.title) + "」").join("") + "。做过的改动都会留着。</p>" +
-    tbtn("stop-all-confirm", "全部停下", async () => {
-      await botAct("task.stop", { all: true });
-      dismiss();
-      toast("都停下了");
-    }, "primary danger") + btn("取消", dismiss, "plain"));
+  const live = botView.host.bot.tasks.filter((t) => t.view.live);
+  sheet("全部停下？", "<p>" + live.length + " 件会马上停下：" + live.map((t) => "「" + esc(t.title) + "」").join("") + "。改动都留着。</p>" + tbtn("stop-all-confirm", "全部停下", async () => { await botDo("task.stop", { all: true }, "all"); dismiss(); toast("都停下了"); }, "primary danger") + btn("取消", dismiss, "plain"));
 }
-/** The head of the task page: the partner's face, its state, and how far the task is. */
-function taskState(t) {
-  const { name, tone, words, track } = t.view;
-  const parts = track.map((x) => '<span class="' + x.state + '"><i></i>' + (x.name ? "<em>" + esc(x.name) + "</em>" : "") + "</span>").join("");
-  return '<section class="botState" data-testid="task-state" data-status="' + t.status + '">' + partnerFace(t, "big") +
-    '<div class="grow"><b class="tone-' + tone + '">' + esc(name) + '</b><small class="' + (tone === "blue" ? "botShine" : "") + '">' + esc(words) + "</small></div>" +
-    '<span class="botSince">' + botClock(t.createdAt) + " 派出" + (t.returns ? "<br>改过 " + t.returns + " 次" : "") + '</span>' + (parts ? '<div class="botTrack" aria-hidden="true">' + parts + "</div>" : "") + "</section>";
+const stopSheet = (t) => sheet("停下这件？", "<p>「" + esc(t.title) + "」会马上停下，改动都留着，随时能接着做。" + "</p>" + tbtn("stop-confirm", "停下", async () => { await botDo("task.stop", { id: t.id }); dismiss(); }, "primary danger") + btn("取消", dismiss, "plain"));
+
+/** The steps of a task and the helpers its agent called for each. */
+function stepsSheet(h, t) {
+  const helpers = h.bot.taskChat?.task === t.id ? h.bot.taskChat.helpers : [];
+  sheet(t.title, '<div data-testid="steps-sheet">' + t.view.plan.map((s, i) => '<div class="botStep ' + s.state + '"><i>' + ({ done: "✓", now: "●", wait: "●" }[s.state] || "○") + "</i><div>" + esc(s.name) + helpers.filter((x) => x.step === i).map((x) =>
+    x.paneId && x.status === "running" ? tbtn("helper-terminal", "帮手 " + esc(x.name) + " ›", () => openBotTerminal(h, t.id, x.paneId), "blue") : "<small>帮手 " + esc(x.name) + "　" + ({ completed: "做完了", failed: "没做成", cancelled: "停了" }[x.status] || "在做") + "</small>").join("") + "</div></div>").join("") +
+    '<p class="sub selectable">' + esc(t.goal) + "</p></div>");
 }
+function sessionSheet(h, t) {
+  const act = (action) => async () => { await botDo("task.session", { id: t.id, action }, t.id + action); dismiss(); toast(action === "new" ? (t.view.live ? "换了新会话" : "下次会开新会话") : t.view.live ? "在整理" : "下次会先整理"); };
+  sheet("这件事的会话", '<p class="sub">' + (t.context === null ? "" : "上下文用了 " + t.context + "%。") + (t.clock.worked || t.clock.since ? "做了 " + botTimer(t).replace("用了 ", "") + "。" : "") + '</p><div class="botBox" data-testid="session-sheet">' +
+    btn('<span class="grow">接着用<small>默认。隔几天回来也接着这段聊</small></span>' + (t.session === "new" ? "" : icon("check")), dismiss, "botLine") +
+    tbtn("session-compact", '<span class="grow">整理一下<small>太长了就压成摘要，会话不变</small></span>' + (t.session === "compact" ? icon("check") : ""), act("compact"), "botLine") +
+    tbtn("session-new", '<span class="grow">开新会话<small>带上摘要和做好的东西，旧会话留着</small></span>' + (t.session === "new" ? icon("check") : ""), act("new"), "botLine") + "</div>");
+}
+
+// ---- lists on the other pages ----
+const botBox = (rows, none = "还没有") => '<div class="botBox">' + (rows.join("") || '<div class="botLine sub">' + none + "</div>") + "</div>";
+const taskRows = (tasks) => tasks.map((t) => '<div class="paneRow botSwipeRow"' + (t.view.live ? "" : ' data-bot-del-task="' + t.id + '"') + ">" + tbtn("task-row", '<span class="grow clip"><span class="clip">' + esc(t.title) + '</span><small class="clip">' + esc(t.view.words) + "</small></span><small>" + botTimer(t) + "</small>", () => pushBot("task", t.id), "botLine", t.title, { "task-id": t.id }) + "</div>");
+const scheduleRows = (h, list, project) => list.map((s) => '<div class="paneRow botSwipePanel" data-bot-del-schedule="' + s.id + '">' + '<div class="botLine botSwipeBody" data-testid="schedule-row" data-schedule-id="' + s.id + '"><span class="grow">' + esc(s.title) + "<small>" + esc(s.when) + (project && s.project ? " · " + esc(s.project) : "") + "<br>" +
+  (s.last ? esc(s.last.time) + "，" + esc(s.last.summary) : s.enabled ? "下次 " + esc(s.nextTime) : "还没跑过") + "</small></span>" + tbtn("schedule-toggle", '<i class="botSwitch"></i>', () => botAct("schedule.toggle", { id: s.id, enabled: !s.enabled }), "", s.title).replace("<button ", '<button role="switch" aria-checked="' + s.enabled + '" ') + "</div></div>");
+const memoryRows = (lines, project, view) => lines.map((line) => '<div class="botLine" data-testid="memory-row"><span class="grow selectable">' + esc(line) + "</span>" + tbtn("memory-forget", icon("x"), async () => { await botAct("memory.forget", { text: line, ...(project ? { project } : {}) }); view.data = null; paintBot(); }, "sub", "删掉：" + line) + "</div>");
+/** Reads what a page needs besides the overview, once, and again after `view.data = null`. */
+function botNeeds(h, view, read) {
+  if (view.data || view.asking) return view.data;
+  view.asking = true;
+  read().then((data) => { view.data = data; }, (e) => { if (!view.shown) mount($("#botList"), empty("circle-help", "读不到", e.message, btn("重试", () => paintBot(), "blue"))); }).finally(() => { view.asking = false; if (view.data && botPage() === view) paintBot(); });
+}
+const botSection = (title, body) => (title ? '<p class="botSec">' + title + "</p>" : "") + body;
+/** A page without rows of its own to keep: painted as one, and only when something in it changed. */
+function paintWhole(h, data, html) {
+  const box = $("#botList"), sig = JSON.stringify(data);
+  box.onscroll ??= () => { if (typeof closeSwipe === "function" && !gesture) closeSwipe(); };
+  if (box.sig === sig) return;
+  box.sig = sig;
+  const top = box.scrollTop;
+  mount(box, html());
+  box.scrollTop = top;
+  bindBotSwipeRows(box, h.bot);
+}
+const botContext = (h) => Promise.all([botCall(h, "persona.list"), botCall(h, "bot.context")]).then(([persona, context]) => ({ ...persona, ...context }));
 const botPages = {
   chat: {
-    frame: () => '<header class="botTop">' + backButton() + '<div class="botWho">' + botAvatar("", botMood(botView.host), botView.host.id) + "<b>Bot</b></div>" +
-      testid(ib("list", () => pushBot("activity"), "Bot 的动态", "round"), "bot-activity-open") + "</header>" +
-      '<div id="botBar"></div>' + botListHTML("botChat").replace("<div ", '<div data-testid="bot-chat" ') + botComposer("chat"),
+    frame: (h) => '<header class="botTop">' + backButton() + tbtn("bot-about", botFace(28) + "<b>Bot</b>", () => pushBot("bot"), "botName", "Bot 的性格和记忆") + '<span class="grow"></span>' +
+      tbtn("projects-open", icon("folder"), () => pushBot("projects"), "round", "项目") + tbtn("schedule-open", icon("clock"), () => pushBot("schedules"), "round", "定时") + "</header>" + botListHTML("bot-chat") +
+      '<div class="botNow">' + botFace(30, h) + tbtn("bot-say", "", () => h.bot.waiting.length ? jumpToWaiting() : workSheet(), "grow clip", "现在在做什么").replace("<button ", '<button id="botSay" ') + tbtn("work-open", "", workSheet, "", "手上的事") + '</div><div id="botScope"></div>' + botComposer("跟 Bot 说…"),
     paint(h, b) {
-      const box = $("#botList"), bar = $("#botBar");
+      const box = $("#botList"), items = chatItems(h), live = b.tasks.filter((t) => t.view.live).length, count = $('[data-testid="work-open"]');
       box.onscroll ??= () => { box.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60; };
-      // Always there, so that nothing below jumps when the first task starts.
-      const live = b.tasks.filter((t) => t.view.live), moves = live.some((t) => t.view.tone === "blue"), sum = JSON.stringify([b.line, moves, !live.length]);
-      if (bar.dataset.sum !== sum) {
-        const known = bar.dataset.live === String(!!live.length) && bar.querySelector(".botLine");
-        bar.dataset.sum = sum;
-        bar.dataset.live = !!live.length;
-        const words = (moves ? '<i class="botDot botPulse"></i>' : "") + esc(b.line || "");
-        if (known) known.innerHTML = words;
-        else mount(bar, '<span class="botLine">' + words + "</span>" + (live.length ? tbtn("bot-stop-all", "全部停下", stopAllSheet) : ""));
-      }
-      const items = chatItems(b);
-      if (!items.length && b.chatLoaded) items.push(botItem("empty", b.projects === 0, () => '<div class="empty">' + botAvatar("large", botMood(h), h.id) + "<b>想做什么，直接说</b><p>" + (b.projects === 0 ? "例如“做一个番茄钟网页”。要改你的项目，先告诉我管哪个目录，例如“管 ~/code/shop”。"
-        : "例如“做一个番茄钟网页”，或者说说项目里哪里要改。") + "</p></div>"));
+      if (!items.length && b.chatLoaded) items.push(botItem("empty", b.projects.length, () => '<div class="empty"><b>想做什么，直接说</b><p>' + (b.projects.length ? "例如“做一个番茄钟网页”，或者说说项目里哪里要改。" : "例如“做一个番茄钟网页”。要改你的项目，先告诉我管哪个目录，例如“管 ~/code/shop”。") + "</p></div>"));
       botReconcile(box, items);
-      if (botView.focus && b.loaded) {
-        const card = botRows(box).find((el) => el.dataset.key === botView.focus);
+      paintSay(h);
+      if (count.textContent !== (live ? live + " 件 ›" : "全部 ›")) count.textContent = live ? live + " 件 ›" : "全部 ›";
+      const scope = $("#botScope");
+      if (scope.dataset.name !== (botView.scope || "")) { scope.dataset.name = botView.scope || ""; mount(scope, botView.scope ? '<div class="botScope" data-testid="scope">在 ' + esc(botView.scope) + " 里说" + ib("x", () => { botView.scope = ""; paintBot(); }, "取消") + "</div>" : ""); }
+      $(".botComposer").classList.toggle("answering", !!b.answering);
+      if (botView.focus && b.chatLoaded) {
         botView.focusTries = (botView.focusTries || 0) + 1;
-        if (!card && botView.focusTries > 3) toast("这件事已经处理过了");
-        if (card || botView.focusTries > 3) { botView.focus = ""; botView.focusTries = 0; box.stick = false; card?.scrollIntoView({ block: card.offsetHeight > box.clientHeight - 24 ? "start" : "center" }); return; }
+        const there = botShow(botView.focus);
+        if (!there && botView.focusTries > 3) toast("这件事已经处理过了");
+        if (there || botView.focusTries > 3) { botView.focus = ""; botView.focusTries = 0; return; }
       }
       botToBottom();
     },
   },
   task: {
-    frame: (h, { id }) => '<header class="botTop task">' + backButton() + '<div id="botTitle" class="grow clip"></div>' +
-      tbtn("task-terminal", "进终端", () => openBotTerminal(h, id), "botPill") + "</header>" +
-      botListHTML("botTask").replace("<div ", '<div data-testid="task-page" data-task-id="' + id + '" ') + '<div id="botAsk"></div>' + botComposer("task"),
-    paint(h, b, { id }) {
-      const t = taskOf(b, id);
-      if (!t) return b.loaded ? mount($("#botList"), empty("circle-help", "找不到这个任务", "它可能在另一台主机上。")) : undefined;
-      const title = "<b>" + esc(t.title) + "</b><small>" + esc(t.project ? botBranch(t) : "不属于哪个项目") + "</small>";
-      if ($("#botTitle").innerHTML !== title) $("#botTitle").innerHTML = title;
-      main.querySelector('[data-testid="task-terminal"]').hidden = !t.view.terminal;
-      const report = lastReport(t), { stale, progress } = t.view, mine = ownDecisions(t), talk = b.taskChat?.id === id ? b.taskChat.messages : [];
-      botReconcile($("#botList"), [
-        botItem("state", [t.view.name, t.view.tone, t.view.track, t.returns], () => taskState(t)),
-        ...(report || t.notice ? [botItem("result", [report, t.notice, stale], () => '<div class="botText selectable">' + (stale ? '<div class="botAgo">上次汇报</div>' : "") +
-          (report ? botRich(report.summary) : "") + (t.notice ? '<p class="botNotice">' + esc(t.notice) + "</p>" : "") + "</div>")] : []),
-        ...(t.files.length ? [botItem("made", t.files, () => fileRows(t))] : []),
-        ...(t.steps.length ? [botItem("steps", [t.steps, progress], () => '<section class="botPanel" data-testid="task-steps"><h3>' + progress + "</h3>" +
-          t.steps.map((s) => '<div class="botStep ' + s.status + '"><i' + (s.status === "running" ? ' class="botPulse"' : "") + ">" + (s.status === "passed" ? icon("check") : s.index) + '</i><span class="grow">' + esc(s.text) +
-            (s.result ? "<small>" + esc(s.result) + "</small>" : "") + "</span></div>").join("") + "</section>")] : []),
-        ...(mine.length ? [botItem("mine", mine, () => '<section class="botPanel"><h3>Bot 替你定的</h3>' + mine.map((d) => '<div class="botMine"><span class="grow">' +
-          esc(d.answer && d.answer !== d.question ? d.question + " → " + d.answerLabel : d.question) + (d.reason ? "<small>" + esc(d.reason) + "</small>" : "") + "</span>" +
-          (d.status === "overturned" ? "<em>已推翻</em>" : t.view.live ? tbtn("task-overturn", "推翻", () => overturnSheet(d), "blue", "推翻：" + d.question, { "decision-id": d.id }) : "") + "</div>").join("") + "</section>")] : []),
-        ...(t.review || report?.final ? [botItem("review", [t.review, report?.final, report?.summary], () => '<section class="botPanel"><h3>' + (report?.final ? "总审" : "审查做过了") + '</h3><p class="selectable">' +
-          esc(report?.final ? report.summary : t.review.summary || "另一个 Agent 看过这次改动。") + "</p></section>")] : []),
-        ...(t.branch ? [botItem("files", [t.diff, t.repos], () => '<section class="botPanel">' + tbtn("task-diff", '<span class="grow">' + (t.diff.files || t.repos?.length ? botChanges(t) : "还没有改动") + '</span><span class="blue">看改动</span>' + icon("chevron-right"), () => pushBot("diff", id), "botLink") + "</section>")] : []),
-        botItem("goal", t.goal, () => '<div class="botFrom">' + botAvatar("small") + '由 Bot 发出</div><div class="botSaid goal selectable">' + esc(t.goal) + "</div>"),
-        ...talk.map((m) => botItem("m-" + m.id, m, () => botSaid(m))),
-        // What the user just wrote shows at once, until the conversation has it.
-        ...(t.messages.filter((m) => !talk.some((x) => x.text.includes(m.text))).map((m) => botItem("u-" + m.at, m, () => '<div class="botSaid selectable">' + esc(m.text) + "</div>"))),
-      ]);
-      // Changes often: only the words change, the state above them keeps moving.
-      const doing = $(".botState small");
-      if (doing && doing.textContent !== t.view.words) doing.textContent = t.view.words;
-      const wait = b.waiting.find((x) => x.taskId === id), waits = wait ? t.view.name : "", ask = $("#botAsk");
-      if (ask.dataset.text !== waits) {
-        ask.dataset.text = waits;
-        mount(ask, waits ? btn('<span class="grow">' + esc(waits) + "</span>去决定" + icon("chevron-right"), () => {
-          botView.stack = [{ page: "chat" }];
-          botView.focus = wait.target;
-          showBot();
-        }, "botAsk") : "");
-      }
-      $(".botComposer").hidden = !t.view.live;
+    frame: () => '<header class="botTop">' + backButton() + '<div class="botName still clip"><b id="botTitle" class="clip"></b></div><span class="grow"></span><span id="botTools"></span></header><button id="botFlow" data-testid="task-steps" aria-label="步骤和帮手"></button>' + botListHTML("task-page") + '<div id="botState"></div>' + botComposer("补充一句…"),
+    paint(h, b, view) {
+      const t = taskOf(b, view.id), box = $("#botList"), chat = b.taskChat?.task === view.id ? b.taskChat : null;
+      if (!t) return b.loaded && !chat ? mount(box, empty("circle-help", "找不到这件事", "它的记录可能已经删了。")) : undefined;
+      box.dataset.taskId = view.id;
+      box.onscroll ??= () => { box.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60; };
+      if ($("#botTitle").textContent !== t.title) $("#botTitle").textContent = t.title;
+      const piece = (el, sig, html) => { if (el.dataset.sig !== sig) { el.dataset.sig = sig; mount(el, html()); } };
+      piece($("#botTools"), t.view.terminal + "" + t.view.live, () => terminalButton(h, t) + (t.view.live ? tbtn("task-stop", '<i class="botSquare"></i>', () => stopSheet(taskOf(h.bot, view.id)), "round", "停下这件") : ""));
+      piece($("#botFlow"), JSON.stringify(t.view.plan), () => botPlan(t));
+      $("#botFlow").onclick = () => stepsSheet(h, taskOf(h.bot, view.id));
+      piece($("#botState"), JSON.stringify([t.view.words, t.clock, t.context, t.session]), () => tbtn("task-session", '<span class="grow clip" data-testid="task-words">' + esc(t.view.words) + "</span><span>" + botTimer(t) + (t.context === null ? "" : "　上下文 " + t.context + "%") + " ›</span>", () => sessionSheet(h, taskOf(h.bot, view.id)), "botNow", "这件事的会话"));
+      const hint = t.view.live ? "补充一句…" : "接着改…";
+      if ($("#botDraft").placeholder !== hint) $("#botDraft").placeholder = hint;
+      if (!chat) return;
+      botReconcile(box, [...chat.log.map((x) => x.kind === "ask" ? decisionItem(h, x.decision).row : x.kind === "result" ? resultItem(h, x.card).row
+        : botItem(x.id, x.text, () => x.kind === "event" ? '<div class="botEv">' + esc(x.text) + "</div>" : x.kind === "user" ? '<div class="botSaid selectable">' + esc(x.text) + "</div>" : '<div class="botText botBubble selectable">' + botRich(x.text) + "</div>")), ...sendingItems(h, view.id).map((x) => x.row)]);
+      botToBottom();
     },
   },
   diff: {
-    frame: (h, { id }) => '<header class="botTop task">' + backButton() + '<div class="grow clip"><b>改动</b><small>' + esc(taskOf(h.bot, id)?.title || "") + "</small></div></header>" +
-      botListHTML("botDiffs").replace("<div ", '<div data-testid="task-diff-view" '),
+    frame: () => botHead("改动") + botListHTML("task-diff-view", "botDiffs"),
     paint(h, b, view) {
-      if (view.asked) return;
-      view.asked = true;
-      const box = $("#botList");
-      mount(box, '<p class="sub">正在读取…</p>');
-      botCall(h, "task.diff", { id: view.id }).then(({ diff: text, truncated }) => {
-        if (box.isConnected) mount(box, diffHTML(text) + (truncated ? '<p class="sub">改动太大，只显示前 1 MB。进终端看全部。</p>' : ""));
-      }, (e) => { if (box.isConnected) mount(box, empty("circle-help", "读不到改动", e.message, btn("重试", () => { view.asked = false; paintBot(); }, "blue"))); });
+      const data = botNeeds(h, view, () => botCall(h, "task.diff", { id: view.id }));
+      paintWhole(h, !!data, () => data ? diffHTML(data.diff) + (data.truncated ? '<p class="sub">改动太大，只显示前 1 MB。进终端看全部。</p>' : "") : '<p class="sub">正在读取…</p>');
     },
   },
-  activity: {
-    frame: () => '<header class="botTop activity">' + backButton() + '<div class="botWho">' + botAvatar("large", botMood(botView.host), botView.host.id) + "<h1>Bot 的动态</h1></div>" +
-      '<div class="botTools">' + testid(ib("sparkles", () => pushBot("persona"), "性格和偏好", "round"), "persona-open") + testid(ib("clock", () => pushBot("schedule"), "定时", "round"), "schedule-open") + "</div></header>" + botListHTML("botActivity").replace("<div ", '<div data-testid="bot-activity" '),
+  schedules: {
+    frame: () => botHead("定时") + botListHTML("schedule-page"),
+    paint: (h, b) => paintWhole(h, b.schedules, () => botBox(scheduleRows(h, b.schedules, true), "还没有定时") + '<p class="botSec">到点先看一眼，没变化就不吵你。左滑可以删除。<br>想加就跟 Bot 说，比如“每天 9:00 看一下 CI，红了告诉我”。</p>'),
+  },
+  projects: {
+    frame: () => botHead("项目") + botListHTML("projects-page"),
     paint(h, b) {
-      const box = $("#botList");
-      box.onscroll ??= () => { if (typeof closeSwipe === "function" && !gesture) closeSwipe(); };
-      const row = (face, title, sub, right, fn, swipeAttr = "") => {
-        const html = btn(face + '<span class="grow clip"><b class="clip">' + title + '</b><small class="clip">' + sub + "</small></span>" + right + icon("chevron-right"), fn, "botRow");
-        return swipeAttr ? '<div class="paneRow botSwipeRow" ' + swipeAttr + ">" + html + "</div>" : html;
-      };
-      const about = (t) => b.decisions.find((d) => d.taskId === t.id)?.question.split("\n")[0] || t.notice || (t.view.live ? t.view.words : lastReport(t)?.summary) || t.goal;
-      const part = (name, rows) => rows.length ? [botItem("part-" + name, 1, () => '<h3 class="botSection">' + name + "</h3>"), ...rows] : [];
-      const waits = (t) => b.waiting.some((x) => x.taskId === t.id);
-      const tasks = (which, removable = false) => b.tasks.filter(which).map((t) => botItem("t-" + t.id, [t.title, about(t), t.view.name, removable], () =>
-        row(partnerFace(t), esc(t.title), esc(about(t)), botStatus(t), () => pushBot("task", t.id), removable ? 'data-bot-del-task="' + t.id + '"' : "")));
-      const items = [
-        ...part("等你处理", tasks(waits)),
-        ...part("没结束的", tasks((t) => t.view.live && !waits(t))),
-        ...part("定时", b.schedules.map((s) => botItem("s-" + s.id, s, () => row('<span class="botClock">' + icon("clock") + "</span>", esc(s.title), esc(s.last ? s.last.time + "，" + s.last.summary : "还没跑过"),
-          '<span class="sub">' + (s.enabled ? esc(s.when.split(" ")[0]) : "已关") + "</span>", () => pushBot("schedule"), 'data-bot-del-schedule="' + s.id + '"')))),
-        ...part("结束了的", tasks((t) => !t.view.live, true)),
-      ];
-      botReconcile(box, items.length || !b.loaded ? items : [botItem("empty", 1, () => empty("sparkles", "还没有任务", "回到对话里，说一句话就能派活。"))]);
-      bindBotSwipeRows(box, b);
+      const loose = b.tasks.filter((t) => !t.project);
+      paintWhole(h, [b.projects, loose.map((t) => [t.id, t.title, t.view, t.clock])], () => botBox(b.projects.map((p) => tbtn("project-row", '<span class="sub">' + icon("folder") + '</span><span class="grow clip">' + esc(p.name) + '<small class="clip">' + p.tasks + " 件事 · " + esc(p.dir) + "</small></span>" + arrow, () => pushBot("project", p.name), "botLine", p.name, { name: p.name })), "还没有。跟 Bot 说“管 ~/code/shop”就加上了") +
+        botSection("不属于项目的", botBox(taskRows(loose))) + '<p class="botSec">项目就是电脑上的一个目录，不是另一个 Bot。在 Herdr 里是一个 workspace，每件事是里面的一个 tab。</p>');
     },
   },
-  schedule: {
-    frame: () => '<header class="botTop task">' + backButton() + '<h1 class="grow">定时</h1></header>' + botListHTML("botSchedules").replace("<div ", '<div data-testid="schedule-page" ') + botComposer("schedule"),
-    paint(h, b) {
-      const box = $("#botList");
-      box.onscroll ??= () => { if (typeof closeSwipe === "function" && !gesture) closeSwipe(); };
-      const items = b.schedules.map((s) => botItem("s-" + s.id, s, () => '<div class="paneRow botSwipePanel" data-bot-del-schedule="' + s.id + '"><section class="botPanel botSwipeBody" data-testid="schedule-row" data-schedule-id="' + s.id + '">' +
-        botToggle("schedule-toggle", "<b>" + esc(s.title) + "</b>", () => s.enabled, async (on) => { s.enabled = (await botCall(h, "schedule.toggle", { id: s.id, enabled: on })).schedule.enabled; },
-          esc(s.when) + (s.project ? " · " + esc(s.project) : "")) +
-        '<div class="botLast" data-testid="schedule-last">' + (s.last ? esc(s.last.time) + "，" + esc(s.last.summary) : "还没跑过") +
-        "<small>" + (s.enabled ? "下次：" + esc(s.nextTime) : "已关，不会再跑") + "</small></div></section></div>"));
-      botReconcile(box, [...items, botItem("note", !items.length, () => items.length ? '<p class="sub">电脑关机时错过的，开机后补跑一次。左滑可删除定时。</p>'
-        : empty("clock", "还没有定时", "例如说：每天 9:00 看一下 CI，红了告诉我。"))]);
-      bindBotSwipeRows(box, b);
+  project: {
+    frame: (h, view) => botHead(view.id) + botListHTML("project-page"),
+    paint(h, b, view) {
+      const data = botNeeds(h, view, () => botCall(h, "project.get", { name: view.id })), p = b.projects.find((x) => x.name === view.id), tasks = b.tasks.filter((t) => t.project === view.id), schedules = b.schedules.filter((s) => s.project === view.id);
+      if (!p) return b.loaded ? mount($("#botList"), empty("circle-help", "没有这个项目", "它可能已经移除了。")) : undefined;
+      paintWhole(h, [p, data, schedules, tasks.map((t) => [t.id, t.title, t.view, t.clock])], () => '<p class="botSec">' + esc(p.dir) + " · Herdr workspace</p>" + tbtn("project-scope", "跟 Bot 说这个项目的事", () => { botView.scope = view.id; botView.stack = [{ page: "chat" }]; showBot(-1); $("#botDraft")?.focus(); }, "botPrimary") +
+        botSection("做过的事", botBox(taskRows(tasks))) + (data ? botSection("规矩（写在项目的 AGENTS.md）", botBox([...data.rules.slice(0, view.all ? undefined : 5).map((r) => '<div class="botLine">' + esc(r) + "</div>"), ...(data.rules.length > 5 && !view.all ? [btn("全部 " + data.rules.length + " 条", () => { view.all = true; $("#botList").sig = ""; paintBot(); }, "botLine blue")] : [])])) +
+        botSection("Bot 记住的，只在这个项目用", botBox(memoryRows(data.memory, view.id, view))) : "") + (schedules.length ? botSection("定时", botBox(scheduleRows(h, schedules))) : ""));
+    },
+  },
+  bot: {
+    frame: (h) => botHead("Bot") + botListHTML("bot-page"),
+    paint(h, b, view) {
+      const data = botNeeds(h, view, () => botContext(h)), again = () => { view.data = null; };
+      paintWhole(h, [data, view.pose, view.compacting, h.online], () => '<div class="botBig">' + botFace(84, h) + "</div>" + botSection("它的表情（点着看）", '<div class="botChips" data-testid="bot-poses">' + Object.entries({ idle: "空闲", think: "在想", busy: "在做", ask: "等你", happy: "做完了", off: "断线" }).map(([pose, name]) =>
+        tbtn("bot-pose", name, () => { view.pose = view.pose === pose ? "" : pose; paintBot(); }, view.pose === pose ? "on" : "", "", { pose })).join("") + "</div>") + (!data ? '<p class="sub">正在读取…</p>' :
+        botSection("说话方式", '<div class="botChips" data-testid="bot-tones">' + ["短句", "详细点", "活泼"].map((name) => tbtn("bot-tone", name, async () => { await botCall(h, "persona.tone", { name }); again(); paintBot(); }, data.tone === name ? "on" : "")).join("") + "</div>") +
+        botSection("记住你的，所有项目都用", botBox(memoryRows(data.memory, "", view), "还没有。跟 Bot 说“以后……”就会记下")) +
+        botSection("聊天的上下文", '<div class="botBox botMeterBox" data-testid="bot-context">约 ' + data.percent + '%<div class="botMeter"><i style="width:' + data.percent + '%"></i></div><small>满了会自己整理成摘要，聊天记录不会少。每件事另有自己的会话，不占这里。</small><div class="botPair">' + tbtn("bot-compact", view.compacting ? "正在整理…" : "现在整理", () => compactBot(h, view), "botSecondary") +
+          tbtn("bot-summary", "看摘要", () => sheet("Bot 现在记着这些", data.summary ? '<div class="botText selectable">' + botRich(data.summary) + "</div>" : '<p class="sub">还没整理过，前面聊的都还原样记着。</p>'), "botSecondary") + "</div></div>") +
+        botSection("更多", botBox([tbtn("persona-open", '<span class="grow">直接改文件<small>SOUL.md、USER.md、AGENTS.md</small></span>' + arrow, () => pushBot("persona"), "botLine")]))));
+      paintFace(h);
     },
   },
   persona: {
-    frame: () => '<header class="botTop task">' + backButton() + '<h1 class="grow">性格和偏好</h1></header>' + botListHTML("botActivity"),
+    frame: () => botHead("直接改文件") + botListHTML("persona-page"),
     paint(h, b, view) {
-      const box = $("#botList");
-      if (!view.asked) { view.asked = true; botCall(h, "persona.list").then(({ files }) => { view.files = files; paintBot(); }, (e) => { if (box.isConnected) mount(box, empty("circle-help", "读不到", e.message, btn("重试", () => { view.asked = false; paintBot(); }, "blue"))); }); }
-      if (!view.files) return;
-      botReconcile(box, [...view.files.map((f) => botItem(f.name, f.text, () => tbtn("persona-file", '<span class="grow clip"><b>' + personaNames[f.name][0] + '</b><small class="clip">' + personaNames[f.name][1] + "</small></span>" + icon("chevron-right"),
-        () => { botView.stack.push({ page: "personaFile", id: f.name, before: f.text, text: f.text }); showBot(1); }, "botRow", personaNames[f.name][0], { name: f.name }))),
-        botItem("note", 1, () => '<p class="sub">存好后，下一句话就生效。这些只管 Bot，写代码的伙伴仍看项目里的 AGENTS.md。更新 Bot 不会改掉这些。</p>')]);
+      const data = botNeeds(h, view, () => botCall(h, "persona.list"));
+      paintWhole(h, data?.files, () => data ? botBox(data.files.map((f) => tbtn("persona-file", '<span class="grow clip">' + personaNames[f.name][0] + '<small class="clip">' + personaNames[f.name][1] + "</small></span>" + arrow,
+        () => { botView.stack.push({ page: "personaFile", id: f.name, before: f.text, text: f.text }); showBot(1); }, "botLine", personaNames[f.name][0], { name: f.name }))) + '<p class="botSec">存好后，下一句话就生效。更新 Bot 不会改掉这些。</p>' : '<p class="sub">正在读取…</p>');
     },
   },
   personaFile: {
-    frame: (h, view) => '<header class="botTop task">' + backButton() + '<div class="grow clip"><b>' + personaNames[view.id][0] + "</b><small>" + view.id + "</small></div>" +
-      tbtn("persona-save", "保存", savePersona, "botPill") + '</header><p id="botNote" role="status" hidden></p><textarea id="personaText" data-testid="persona-text" aria-label="' + personaNames[view.id][0] + '" spellcheck="false"></textarea>',
+    frame: (h, view) => botHead(personaNames[view.id][0], '<span class="grow"></span>' + tbtn("persona-save", "保存", savePersona, "botName still")) + '<p id="botNote" role="status" hidden></p><textarea id="personaText" data-testid="persona-text" aria-label="' + personaNames[view.id][0] + '" spellcheck="false"></textarea>',
     paint(h, b, view) {
       const text = $("#personaText");
       if (text.oninput) return;
@@ -656,9 +717,15 @@ const botPages = {
     },
   },
 };
-const personaNames = {
-  "SOUL.md": ["Bot 的性格", "名字、说话的口气"], "USER.md": ["你的偏好", "你说过“记住”和“以后都这样”的事"], "AGENTS.md": ["补充规则", "想让它一直照做的事"],
-};
+async function compactBot(h, view) {
+  view.compacting = true;
+  paintBot();
+  try {
+    const { done, before, percent } = await botCall(h, "bot.compact");
+    sheet(done ? "整理好了" : "不用整理", done ? "<p>" + before + "% → " + percent + "%。留下了没做完的事、你定过的、做好的结果。聊天记录都在。</p>" : "<p>聊得还不多，都原样记着。</p>");
+  } finally { view.compacting = false; view.data = null; if (botPage() === view) paintBot(); }
+}
+const personaNames = { "SOUL.md": ["Bot 的性格", "名字、说话的口气"], "USER.md": ["你的偏好", "你说过“记住”和“以后都这样”的事"], "AGENTS.md": ["补充规则", "想让它一直照做的事"] };
 async function savePersona() {
   const h = botView.host, view = botPage();
   // The host refuses when the file changed on the computer meanwhile.
@@ -669,11 +736,11 @@ async function savePersona() {
 }
 function leavePersona() {
   botView.stack.pop();
-  botPage().asked = false;
+  for (const view of botView.stack) view.data = null;
   showBot(-1);
 }
 function confirmDeleteBotTask(t) {
-  question("删除任务记录？", "「" + t.title + "」\n只删 Bot 里的记录，不删电脑上的文件或分支。", "删除", async () => {
+  question("删除这件事的记录？", "「" + t.title + "」\n只删 Bot 里的记录，不删电脑上的文件或分支。", "删除", async () => {
     await botAct("task.delete", { id: t.id });
     toast("已删除");
   });
@@ -703,18 +770,8 @@ function unsavedPersona() {
   sheet("还没保存", "<p>刚才改的内容要存下来吗？</p>" + btn("保存", async () => { dismiss(); await savePersona(); }, "primary") + btn("不保存", () => { dismiss(); leavePersona(); }, "plain danger"));
   return true;
 }
-function overturnSheet(d) {
-  toast("");
-  sheet("推翻这个决定", "<p>" + esc(d.question) + '</p><label class="field">改成什么<textarea id="overturnText" data-testid="overturn-text" rows="3" placeholder="写清楚要怎么做"></textarea></label>' +
-    tbtn("overturn-send", "推翻，让伙伴重做", async () => {
-      const text = $("#overturnText").value.trim();
-      if (!text) throw Error("先写改成什么");
-      await botAct("decision.overturn", { id: d.id, text });
-      dismiss();
-    }, "primary") + btn("取消", dismiss, "plain"));
-}
 function diffHTML(text) {
-  if (!text.trim()) return empty("files", "还没有改动", "伙伴提交后会显示在这里。");
+  if (!text.trim()) return empty("files", "还没有改动", "它提交后会显示在这里。");
   return text.split(/^(?=diff --git )/m).filter(Boolean).map((part) => {
     const lines = part.trimEnd().split("\n"), at = lines.findIndex((l) => l.startsWith("@@"));
     const name = (lines.find((l) => l.startsWith("+++ b/"))?.slice(6)) || lines[0].replace(/^diff --git a\/.* b\//, "");
@@ -724,20 +781,21 @@ function diffHTML(text) {
   }).join("");
 }
 
-// ---- a partner's terminal: the same SSH connection, the bot's own Herdr session ----
+// ---- terminals: the same SSH connection, the bot's own Herdr session ----
 async function botPanes(h) {
   h.botHost ??= Object.create(h, { parent: { value: h }, items: { value: [], writable: true }, socket: { value: "", writable: true } });
   h.botHost.socket = h.home + "/.config/herdr/sessions/" + h.bot.herdrSession + "/herdr.sock";
   h.botHost.items = fromSnapshot(h.botHost, (await rpc(h.botHost, "session.snapshot")).snapshot);
-  for (const pane of h.botHost.items) pane.name = h.bot.tasks.find((t) => t.paneId === pane.id)?.title || pane.name;
+  for (const pane of h.botHost.items) pane.name = h.bot.tasks.find((t) => t.paneId === pane.id)?.title || h.bot.taskChat?.helpers?.find((x) => x.paneId === pane.id)?.name || pane.name;
   return h.botHost.items;
 }
-async function openBotTerminal(h, id) {
+async function openBotTerminal(h, id, paneId) {
   let task = taskOf(h.bot, id);
-  if (!task.paneId) { toast("正在打开终端…"); task = (await botCall(h, "task.open", { id })).task; toast(""); }
-  const pane = (await botPanes(h)).find((p) => p.id === task.paneId);
-  if (!pane) throw Error("终端已经关了，请再试一次");
-  if (botView?.host === h && botPage()?.id === id) openPane(pane, "terminal");
+  if (!paneId && !task.paneId) { toast("正在打开终端…"); task = (await botCall(h, "task.open", { id })).task; toast(""); }
+  const pane = (await botPanes(h)).find((p) => p.id === (paneId || task.paneId));
+  if (!pane) throw Error(paneId ? "这个帮手的终端已经关了" : "终端已经关了，请再试一次");
+  dismiss();
+  if (botView?.host === h) openPane(pane, "terminal");
 }
 setInterval(() => { if (current?.host.parent && current.host.online && !document.hidden) botPanes(current.host.parent).catch(() => {}); }, 6000);
 
@@ -757,7 +815,7 @@ const offersBot = (h) => h.online && !h.bot && h.botOffer && hostVisible(h) && !
 function botSetup(h) {
   const has = !!h.bot;
   sheet(has ? "更新 Bot" : "安装 Bot",
-    '<div class="botSetup">' + botAvatar("large", has ? "idle" : "listen") + "</div><p>" + (has ? "会更新到最新版并重启 Bot。正在干活的伙伴不受影响。"
+    '<div class="botSetup">' + botFace(72) + "</div><p>" + (has ? "会更新到最新版并重启 Bot。正在做的活不受影响。"
       : "会在「" + esc(h.name) + "」上装一个常驻的小服务，电脑开着就能接活。派活会用你在 Pi 里登录的模型额度。") + "</p>" +
     '<p class="sub selectable">pi ' + (has ? "update " : "install ") + botPackage + "<br>pi-bot install</p>" +
     tbtn("bot-install", has ? "更新" : "安装", () => runBotSetup(h), "primary") +
@@ -765,12 +823,12 @@ function botSetup(h) {
 }
 async function runBotSetup(h) {
   const title = h.bot ? "正在更新 Bot" : "正在安装 Bot";
-  sheet(title, '<div class="botSetup">' + botAvatar("large", "working") + '</div><p role="status">一般不到一分钟。关掉这个页面也会继续装。</p><pre class="botLog selectable"></pre>');
+  sheet(title, '<div class="botSetup">' + botFace(72) + '</div><p role="status">一般不到一分钟。关掉这个页面也会继续装。</p><pre class="botLog selectable"></pre>');
   const panel = $(".sheet"), failed = (text) => {
     if (!panel.isConnected) return toast("Bot 没有装好");
-    sheet("没有装好", '<div class="botSetup">' + botAvatar("large", "off") + '</div><pre class="botLog selectable">' + esc(text) + "</pre>" + btn("再试一次", () => runBotSetup(h), "primary"));
+    sheet("没有装好", '<div class="botSetup">' + botFace(72) + '</div><pre class="botLog selectable">' + esc(text) + "</pre>" + btn("再试一次", () => runBotSetup(h), "primary"));
   };
-  let log = "";
+  let log = "", stays = "";
   try {
     await exec(h, botInstall());
     for (let i = 0; i < 150; i++) {
@@ -783,7 +841,8 @@ async function runBotSetup(h) {
       if (!lines.includes("__DONE__")) continue;
       delete localStorage["noBot." + h.id];
       for (let j = 0; j < 30; j++) {
-        const ready = await botCall(h, "bot.overview").then((x) => !!x.waiting, () => false);
+        const ready = await botCall(h, "bot.main").then((x) => { stays = x.protocol === BOT_PROTOCOL ? "" : "更新过了，但和这个 App 还是对不上。" + (x.protocol > BOT_PROTOCOL ? "先更新 App。" : "配套的新版还没发布，过几天再试。"); return !stays; }, () => false);
+        if (stays) return failed(stays);
         if (ready) { noteBot(h, true); await readBot(h).catch(() => {}); if (panel.isConnected) { dismiss(); openBot(h); } else toast("Bot 装好了"); return; }
         await new Promise((resolve) => setTimeout(resolve, 1500));
       }
@@ -794,22 +853,17 @@ async function runBotSetup(h) {
 }
 
 // ---- home ----
+/** One way in per computer. What the bot has in hand is inside. */
 function botHome() {
   const owners = hosts.filter((h) => h.online && h.bot && hostVisible(h));
-  const offers = hosts.filter(offersBot).map((h) => tbtn("bot-offer", botAvatar("", "sleep") + '<span class="grow clip"><b>安装 Bot</b><small class="clip">说一句话，它在「' + esc(h.name) + "」上派活、盯进度</small></span>" + arrow, () => botSetup(h), "botEntry", "安装 Bot")).join("");
-  if (!owners.length) return offers;
-  let rows = "";
-  const entries = owners.map((h) => {
-    const b = h.bot, live = b.tasks.filter((t) => t.view.live), waits = b.waiting.length;
-    if (b.old) return tbtn("bot-entry", botAvatar("", "sleep") + '<span class="grow"><b>Bot 要更新</b><small>电脑上的版本旧了，点一下就更新</small></span>' + arrow, () => botSetup(h), "botEntry", "更新 Bot");
-    const line = live.length ? b.line : b.last?.text?.split("\n")[0] || (b.loaded ? "想做什么，直接说" : "正在读取…");
-    const at = b.waiting.at(-1)?.at || b.last?.at;
-    for (const t of live) rows += tbtn("bot-task-row", partnerFace(t) +
-      '<span class="grow clip agentText"><span class="agentHead"><b class="clip">' + esc(t.title) + "</b>" + botStatus(t) + '</span><span class="agentDetail"><small class="clip">' +
-      esc([t.project, t.view.words].filter(Boolean).join(" • ")) + "</small>" + botDiff(t) + "</span></span>", () => openBot(h, "task", t.id), "row", t.title + " " + t.view.name, { "task-id": t.id, status: t.status, tone: t.view.tone });
-    return tbtn("bot-entry", botAvatar("", botMood(h), h.id) + '<span class="grow clip"><b>Bot' + (owners.length > 1 ? " · " + esc(h.name) : "") + '</b><small class="' + (live.length ? "" : "clip") + '">' + esc(line) + "</small></span>" +
-      '<span class="botEnd"><small>' + (at ? botClock(at) : "") + "</small>" + (waits ? '<em data-testid="bot-badge" aria-label="' + waits + ' 件事等你处理">' + waits + "</em>" : "") + "</span>",
-      () => openBot(h), "botEntry", "Bot");
-  }).join("");
-  return entries + offers + (rows && '<h3 class="botSection">Bot 派的任务</h3>' + rows);
+  const offers = hosts.filter(offersBot).map((h) => tbtn("bot-offer", botFace(48) + '<span class="grow clip"><b>安装 Bot</b><small class="clip">说一句话，它在「' + esc(h.name) + "」上派活、盯进度</small></span>" + arrow, () => botSetup(h), "botEntry", "安装 Bot")).join("");
+  setTimeout(() => owners.forEach(paintFace));
+  return owners.map((h) => {
+    const b = h.bot, waits = b.waiting.length, name = "<b>Bot" + (owners.length > 1 ? " · " + esc(h.name) : "") + "</b>";
+    if (b.mismatch === "app") return tbtn("bot-entry", botFace(48, h) + '<span class="grow">' + name + "<small>电脑上的 Bot 更新，先更新这个 App</small></span>" + arrow, () => openUpdate(), "botEntry", "更新 App", { mismatch: "app" });
+    if (b.mismatch) return tbtn("bot-entry", botFace(48, h) + '<span class="grow">' + name + "<small>电脑上的 Bot 要更新，点一下就行</small></span>" + arrow, () => botSetup(h), "botEntry", "更新 Bot", { mismatch: "computer" });
+    const live = b.tasks.some((t) => t.view.live), at = b.waiting.at(-1)?.at || b.last?.at;
+    return tbtn("bot-entry", botFace(48, h) + '<span class="grow clip">' + name + '<small class="clip">' + esc(live || waits ? b.line : b.last?.text?.split("\n")[0] || (b.loaded ? "想做什么，直接说" : "正在读取…")) + "</small></span>" +
+      '<span class="botEnd"><small>' + (at ? botClock(at) : "") + "</small>" + (waits ? '<em data-testid="bot-badge" aria-label="' + waits + ' 件在等你">' + waits + "</em>" : "") + "</span>", () => openBot(h), "botEntry", "Bot");
+  }).join("") + offers;
 }
