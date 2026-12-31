@@ -18,6 +18,7 @@ import org.json.JSONObject
  *  and shared notification channel setup. */
 object AgentStatus {
     const val ALERT_CHANNEL = "agent_alerts"
+    const val BOT_CHANNEL = "bot"
     const val LEGACY_ALERT_CHANNEL = "agents"
     const val LIVE_CHANNEL = "agent_live"
     private const val SUMMARY_CHANNEL = "activity"
@@ -31,6 +32,7 @@ object AgentStatus {
     )
 
     @Volatile private var foregroundItems: List<LiveAgent> = emptyList()
+    private val foregroundBotItems = java.util.concurrent.ConcurrentHashMap<String, List<LiveAgent>>()
 
     private fun prefStore(c: Context) = c.getSharedPreferences("subscriptions", Context.MODE_PRIVATE)
 
@@ -83,7 +85,14 @@ object AgentStatus {
         }
     }
 
-    @JvmStatic fun currentForegroundItems(): List<LiveAgent> = foregroundItems
+    @JvmStatic fun setForegroundBotItems(hostId: String, items: List<LiveAgent>) {
+        if (hostId.isEmpty()) return
+        if (items.isEmpty()) foregroundBotItems.remove(hostId)
+        else foregroundBotItems[hostId] = items
+    }
+
+    @JvmStatic fun currentForegroundItems(): List<LiveAgent> =
+        foregroundItems + foregroundBotItems.values.flatten()
 
     @JvmStatic fun ensureChannels(c: Context) {
         val manager = c.getSystemService(NotificationManager::class.java)
@@ -105,6 +114,15 @@ object AgentStatus {
                 setSound(Settings.System.DEFAULT_NOTIFICATION_URI, alertSound)
                 enableVibration(true)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(BOT_CHANNEL, "Bot 等你处理", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Bot 的任务等你合入，或有事要你选"
+                setSound(Settings.System.DEFAULT_NOTIFICATION_URI, alertSound)
+                enableVibration(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setShowBadge(true)
             }
         )
         // IMPORTANCE_DEFAULT with sound=null keeps the live card prominent on the

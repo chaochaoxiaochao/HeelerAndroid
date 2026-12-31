@@ -34,6 +34,7 @@ class PushService : Service() {
         private val states = ConcurrentHashMap<String, String>()
         private val operations = ConcurrentHashMap.newKeySet<String>()
         private val liveByHost = ConcurrentHashMap<String, List<AgentStatus.LiveAgent>>()
+        private val botLiveByHost = ConcurrentHashMap<String, List<AgentStatus.LiveAgent>>()
         private val paneMeta = ConcurrentHashMap<String, PaneMeta>()
         private val lock = Any()
         @Volatile private var appForeground = false
@@ -146,7 +147,7 @@ class PushService : Service() {
                 }
                 synchronized(lock) {
                     if (client(p, id) == key) check(p.edit().remove("client:$id").remove("cursor:$id")
-                        .remove("gap:$id").remove("socket:$id").commit())
+                        .remove("gap:$id").remove("socket:$id").remove("bot:$id").commit())
                 }
                 return true
             } finally {
@@ -159,15 +160,16 @@ class PushService : Service() {
             synchronized(lock) {
                 if (!p.contains("client:$id")) return
                 val edit = p.edit().remove("active:$id").remove("pending:$id").remove("via:$id")
-                if (forget) edit.remove("client:$id").remove("cursor:$id").remove("gap:$id").remove("socket:$id")
+                if (forget) edit.remove("client:$id").remove("cursor:$id").remove("gap:$id").remove("socket:$id").remove("bot:$id")
                 check(edit.commit())
                 states.remove(id)
                 liveByHost.remove(id)
+                botLiveByHost.remove(id)
                 paneMeta.keys.filter { it.startsWith("$id:") }.forEach { paneMeta.remove(it) }
                 val manager = c.getSystemService(NotificationManager::class.java)
                 manager.cancel("gap:$id", 0)
                 manager.cancel("replay:$id", 0)
-                manager.activeNotifications.filter { it.tag?.startsWith("push:$id:") == true }
+                manager.activeNotifications.filter { it.tag?.startsWith("push:$id:") == true || it.tag?.startsWith("bot:$id:") == true }
                     .forEach { manager.cancel(it.tag, it.id) }
             }
             main.post { instance?.sync() }
@@ -182,13 +184,18 @@ class PushService : Service() {
         @JvmStatic fun updateLiveFromForeground(c: Context, items: List<AgentStatus.LiveAgent>) {
             val activeHosts = enabled(prefs(c))
             if (activeHosts.isEmpty()) return
-            val byHost = items.filter { it.host.isNotEmpty() }.groupBy { it.host }
+            val byHost = items.filter { it.host.isNotEmpty() && it.kind != "bot" }.groupBy { it.host }
             var changed = false
             for (hostId in activeHosts) {
                 val next = byHost[hostId].orEmpty()
                 if (liveByHost.put(hostId, next) != next) changed = true
             }
             if (changed) main.post { instance?.postOngoing() }
+        }
+
+        @JvmStatic fun updateBotLiveFromForeground(c: Context, hostId: String, items: List<AgentStatus.LiveAgent>) {
+            if (hostId.isEmpty() || hostId !in enabled(prefs(c))) return
+            if (botLiveByHost.put(hostId, items) != items) main.post { instance?.postOngoing() }
         }
 
         @JvmStatic fun refreshOngoing() {
@@ -248,7 +255,7 @@ class PushService : Service() {
     private fun ongoing(): Notification {
         val all = enabled(store)
         val online = all.count { states[it] == "online" }
-        val items = all.flatMap { liveByHost[it].orEmpty() }
+        val items = all.flatMap { liveByHost[it].orEmpty() + botLiveByHost[it].orEmpty() }
         return AgentStatus.buildLiveNotification(
             c = this,
             channel = CHANNEL,
@@ -302,6 +309,7 @@ class PushService : Service() {
         jobs.clear()
         states.clear()
         liveByHost.clear()
+        botLiveByHost.clear()
         paneMeta.clear()
         super.onDestroy()
     }
@@ -457,6 +465,61 @@ class PushService : Service() {
             manager.notify(tag, noteId, builder.build())
         }
 
+        /** Shows each new thing once and removes what was handled, here or anywhere else. */
+        private fun showBot(items: List<BotWatch.Waiting>, key: SecretKey) = synchronized(lock) {
+            if (!active() || !allowed(this@PushService)) return@synchronized
+            val prefix = "bot:$id:"
+            val keys = items.map { it.key }.toSet()
+            manager.activeNotifications.filter { it.tag?.startsWith(prefix) == true && it.tag.removePrefix(prefix) !in keys }
+                .forEach { manager.cancel(it.tag, it.id) }
+            val seen = store.getStringSet("bot:$id", emptySet()).orEmpty()
+            // In the foreground the cards themselves are on screen or one tap away, with a count on the home page.
+            if (!appForeground) for (item in items) if (item.key !in seen) {
+                val target = JSONObject().put("host", id).put("backend", "bot").put("pane", item.target).put("kind", "bot")
+                manager.notify(prefix + item.key, 0, Notification.Builder(this@PushService, AgentStatus.BOT_CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_heeler)
+                    .setColor(AgentStatus.accentColor("blocked"))
+                    .setContentTitle(item.title).setContentText(item.text)
+                    .setStyle(Notification.BigTextStyle().bigText(item.text))
+                    .setContentIntent(AgentNotification.open(this@PushService, key, target, token))
+                    .setCategory(Notification.CATEGORY_MESSAGE)
+                    .setAutoCancel(true).setVisibility(Notification.VISIBILITY_PUBLIC).build())
+            }
+            if (seen != keys) check(store.edit().putStringSet("bot:$id", keys).commit())
+        }
+
+        private fun updateBotLive(next: List<AgentStatus.LiveAgent>) {
+            if (!active()) return
+            if (botLiveByHost.put(id, next) != next) postOngoing()
+        }
+
+        /** Follows the host's bot for as long as this SSH session lives. A host without a bot costs one check a minute. */
+        private fun followBot(remote: Remote, key: SecretKey, alive: AtomicBoolean) {
+            val bot = BotWatch(remote)
+            while (alive.get() && active() && remote.session.isConnected) {
+                var wait = 60_000L
+                try {
+                    if (bot.present()) {
+                        wait = 3_000L
+                        bot.follow {
+                            val overview = bot.overview()
+                            showBot(BotWatch.waiting(overview), key)
+                            updateBotLive(BotWatch.live(id, overview))
+                        }
+                    } else {
+                        updateBotLive(emptyList())
+                    }
+                } catch (e: Exception) {
+                    ConnLog.record(id, "bot: ${e.message ?: e.javaClass.simpleName}")
+                }
+                try {
+                    Thread.sleep(wait)
+                } catch (_: InterruptedException) {
+                    return
+                }
+            }
+        }
+
         private fun connect() {
             val secrets = getSharedPreferences("hosts", MODE_PRIVATE)
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -497,6 +560,7 @@ class PushService : Service() {
             var batched = 0
             val pollAlive = AtomicBoolean(true)
             var snapshotPoller: Future<*>? = null
+            val botFollower = workers.submit { followBot(remote, key, pollAlive) }
             try {
                 reader.watch(remote, store.getLong("cursor:$id", 0), { cursor, head ->
                     synchronized(lock) {
@@ -552,6 +616,7 @@ class PushService : Service() {
             } finally {
                 pollAlive.set(false)
                 snapshotPoller?.cancel(true)
+                botFollower.cancel(true)
             }
         }
         private fun close() {

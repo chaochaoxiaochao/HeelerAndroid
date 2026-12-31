@@ -158,6 +158,7 @@ function back() {
   if (main.classList.contains("hostDetail024")) return $("#content").returnToParent();
   if (current && more) return hideInput();
   if (current) return leave();
+  if (typeof botBack === "function" && botBack()) return;
   if (tab !== 0) return go(0);
   if (window.Android) call("exit");
 }
@@ -196,6 +197,9 @@ let usageID = "",
   ghError = "";
 const pages = ["Agent", "终端", "GitHub", "用量", "主机", "设置"],
   symbols = ["agent-stars", "square-terminal", "git-branch", "usage-bars", "server", "settings"];
+// A terminal of the bot's Herdr session has a host of its own: same SSH, another socket.
+const rootHost = (h) => h?.parent || h;
+const knownHost = (h) => hosts.includes(rootHost(h));
 const all = () => hosts.flatMap((h) => (h.online ? h.items || [] : []));
 const hostVisible = (h) => !filter || (filter instanceof Set ? filter.has(h.id) : h.id === filter);
 const chosen = () => all().filter((p) => hostVisible(p.host));
@@ -415,6 +419,7 @@ async function boot() {
 function go(i) {
   closeSwipe();
   if (current) stopDetail();
+  if (typeof closeBot === "function") closeBot();
   tab = i;
   query = "";
   main.scrollTop = 0;
@@ -423,6 +428,7 @@ function go(i) {
 }
 function render() {
   if (current) return;
+  if (typeof botOpen === "function" && botOpen()) return paintBot();
   main.className = "home024 tab"+tab;
   nav.hidden = false;
   mount(
@@ -635,9 +641,11 @@ function agents() {
       visible.push(p);
       const gap = Math.min(fields.rowGap || 0, 3);
       html += listButton(p, btn(mark(p) + sidebarText(p, fields, compact, grouped, lines.get(p)) + arrow,
-        () => openPane(p), "row sidebarGap" + gap));
+        () => openPane(p), "row sidebarGap" + gap).replace("<button ", '<button data-testid="own-agent-row" '));
     }
   }
+  const bots = typeof botHome === "function" && !query ? botHome() : "";
+  if (bots) html = bots + (html && hosts.some((h) => h.bot) ? '<h3 class="botSection">我开的</h3>' : "") + html;
   // A Host still connecting or failing is not a known-empty inventory.
   mount($("#rows"), html || (!query && hostsPending() ? "" : empty("sparkles", query?"未找到匹配的 Agent":"暂无 Agent",
     query?"换个关键词试试":"连接运行 Herdr TUI 或 tmux 的主机。",query?"":btn("查看主机",()=>go(4),"blue"))));
@@ -771,6 +779,7 @@ function hostList() {
 }
 function activeView() {
   if (current) return "detail";
+  if (typeof botOpen === "function" && botOpen()) return "bot";
   if (nav.hidden) return "welcome";
   if (main.classList.contains("hostDetail024")) return "hostDetail";
   if (main.classList.contains("sPage")) return "settingsSubpage";
@@ -780,6 +789,7 @@ function refresh(hostStateChanged = false) {
   paintHostIssues();
   const view = activeView();
   if (view === "detail" || view === "welcome" || view === "settingsSubpage") return;
+  if (view === "bot") return paintBot();
   if (!$("#content") || listBusy()) return;
   if (view === "hostDetail") return refreshHostDetails();
   if (tab === 0) agents();
@@ -1501,7 +1511,7 @@ function shell(host, cwd) {
   openPane({ host, cwd, key: uid(), name: "SSH · " + host.name, agent: false, backend: "ssh" });
 }
 setInterval(async () => {
-  if (demo || document.hidden || (!current && nav.hidden)) return;
+  if (demo || document.hidden || (!current && nav.hidden && activeView() !== "bot")) return;
   await Promise.all(hosts.map(inventory));
   if (current) {
     if (!current.agent && current.backend !== "ssh" && mode === "terminal" && typeof promoteShellToAgent === "function") {

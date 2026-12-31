@@ -54,12 +54,12 @@ function setPin(p,on) {
 }
 const pinMark = p => isPinned(p) ? '<span class="pinMark">' + icon("pin") + '</span>' : "";
 function liveRow(p,identity) {
-  return hosts.includes(p.host) && p.host.online && targetID(p) === identity &&
+  return knownHost(p.host) && p.host.online && targetID(p) === identity &&
     p.host.items?.find(other => targetID(other) === identity);
 }
 function liveTerminalRow(p,identity) {
   if (p?.agent) return liveRow(p,identity);
-  if (!p || !hosts.includes(p.host) || !p.host.online || targetID(p) !== identity) return null;
+  if (!p || !knownHost(p.host) || !p.host.online || targetID(p) !== identity) return null;
   const tid = terminalIdentity(p);
   return p.host.items?.find(other => terminalIdentity(other) === tid);
 }
@@ -152,6 +152,12 @@ function confirmHostDelete(h) {
   });
 }
 function rowMenu(entry) {
+  if (entry.remove) {
+    sheet(entry.title || "", card(cell("trash-2", "删除", () => { dismiss(); entry.remove(); }, "")));
+    $(".sheet").classList.add("rowMenu");
+    $(".rowMenu .cell:last-child").classList.add("danger");
+    return;
+  }
   if (entry.host) {
     const h=entry.host;
     if (!hosts.includes(h)||h.removing||demo) return;
@@ -206,6 +212,7 @@ function closeSwipe() {
 function swipeAction(state) {
   const {p,id} = state.entry;
   if (!closeSwipe()) return;
+  if (state.entry.remove) return state.entry.remove();
   if (state.entry.host) return confirmHostDelete(state.entry.host);
   if (!liveRow(p,id)) return toast(staleAgent);
   if (state.right) togglePin(state.entry);
@@ -213,12 +220,12 @@ function swipeAction(state) {
 }
 function reveal(g,dx) {
   const right = dx > 0, {p} = g.entry;
-  if (!dx || (g.entry.host ? right : right ? !p.agent : !canClose(p))) return closeSwipe();
+  if (!dx || ((g.entry.host || g.entry.remove) ? right : right ? !p.agent : !canClose(p))) return closeSwipe();
   if (swipe && swipe.right !== right) closeSwipe();
   if (!swipe) {
     const wrap = g.button.parentElement, tray = document.createElement("div");
     const state = swipe = {wrap,entry:g.entry,button:g.button,right,tray};
-    const text = right ? isPinned(p) ? "取消置顶" : "置顶" : g.entry.host ? "删除" : "关闭";
+    const text = right ? isPinned(p) ? "取消置顶" : "置顶" : (g.entry.host || g.entry.remove) ? "删除" : "关闭";
     tray.className = "swipeTray " + (right ? "leading" : "trailing");
     mount(tray,btn(icon(right ? isPinned(p) ? "pin-off" : "pin" : "trash-2") + esc(text),
       () => swipeAction(state),"",text));
@@ -965,9 +972,9 @@ document.addEventListener("click", e => {
       return;
     }
   }
-  const button = e.target.closest(".paneRow > button,.switcher .chip");
+  const button = e.target.closest(".paneRow > button,.paneRow > .botSwipeBody,.switcher .chip");
   const entry = paneButtons.get(button);
-  if (entry && (entry.host ? !hosts.includes(entry.host) || entry.host.removing : !liveRow(entry.p,entry.id))) {
+  if (entry && !entry.remove && (entry.host ? !hosts.includes(entry.host) || entry.host.removing : !liveRow(entry.p,entry.id))) {
     e.stopImmediatePropagation();
     toast(staleAgent);
     refresh();
@@ -991,7 +998,7 @@ function holdMenu(g) {
   rowMenu(g.entry);
 }
 document.addEventListener("contextmenu",e=>{
-  const b = e.target.closest(".paneRow > button,.switcher .chip");
+  const b = e.target.closest(".paneRow > button,.paneRow > .botSwipeBody,.switcher .chip");
   const entry = paneButtons.get(b);
   if (!entry) return;
   e.preventDefault();
@@ -1002,7 +1009,9 @@ document.addEventListener("pointerdown",e=>{
   cancelGesture();
   if (!e.isPrimary || e.button!==0) return;
   clearSuppressedClick();
-  const button=e.target.closest("button"), entry=paneButtons.get(button);
+  const rawBtn=e.target.closest("button"), swipeBody=e.target.closest(".paneRow > .botSwipeBody");
+  const button=paneButtons.has(rawBtn) ? rawBtn : (swipeBody && paneButtons.has(swipeBody) ? swipeBody : rawBtn);
+  const entry=paneButtons.get(button);
   const g={x:e.clientX,y:e.clientY,pointer:e.pointerId,started:performance.now(),entry,button};
   if (swipe && e.target.closest(".swipeTray")) {
     if (button) {
