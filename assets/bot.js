@@ -122,6 +122,10 @@ async function readBotOnce(h, b) {
   if (b.old) { Object.assign(overview, { tasks: [], decisions: [], waiting: [], schedules: [], mood: "sleep" }); chat && Object.assign(chat, { messages: [], forwards: [], busy: false }); }
   const finished = b.loaded && overview.tasks.some((t) => t.view.face === "happy" && taskOf(b, t.id)?.view.live);
   Object.assign(b, overview, { error: "", loaded: true });
+  if (typeof window.Android?.setBotLive === "function") {
+    const payload = b.old ? "" : JSON.stringify({ waiting: overview.waiting, tasks: overview.tasks, busy: !!overview.busy });
+    if (payload !== b.liveKey) { b.liveKey = payload; window.Android.setBotLive(h.id, payload); }
+  }
   if (chat) {
     if (page.task) b.taskChat = { id: page.task, ...chat };
     else {
@@ -627,7 +631,7 @@ const botPages = {
       if (!view.files) return;
       botReconcile(box, [...view.files.map((f) => botItem(f.name, f.text, () => tbtn("persona-file", '<span class="grow clip"><b>' + personaNames[f.name][0] + '</b><small class="clip">' + personaNames[f.name][1] + "</small></span>" + icon("chevron-right"),
         () => { botView.stack.push({ page: "personaFile", id: f.name, before: f.text, text: f.text }); showBot(1); }, "botRow", personaNames[f.name][0], { name: f.name }))),
-        botItem("note", 1, () => '<p class="sub">存好后，下一句话就生效。更新 Bot 不会改掉这些。</p>')]);
+        botItem("note", 1, () => '<p class="sub">存好后，下一句话就生效。这些只管 Bot，写代码的伙伴仍看项目里的 AGENTS.md。更新 Bot 不会改掉这些。</p>')]);
     },
   },
   personaFile: {

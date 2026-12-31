@@ -34,6 +34,7 @@ class PushService : Service() {
         private val states = ConcurrentHashMap<String, String>()
         private val operations = ConcurrentHashMap.newKeySet<String>()
         private val liveByHost = ConcurrentHashMap<String, List<AgentStatus.LiveAgent>>()
+        private val botLiveByHost = ConcurrentHashMap<String, List<AgentStatus.LiveAgent>>()
         private val paneMeta = ConcurrentHashMap<String, PaneMeta>()
         private val lock = Any()
         @Volatile private var appForeground = false
@@ -163,6 +164,7 @@ class PushService : Service() {
                 check(edit.commit())
                 states.remove(id)
                 liveByHost.remove(id)
+                botLiveByHost.remove(id)
                 paneMeta.keys.filter { it.startsWith("$id:") }.forEach { paneMeta.remove(it) }
                 val manager = c.getSystemService(NotificationManager::class.java)
                 manager.cancel("gap:$id", 0)
@@ -182,13 +184,18 @@ class PushService : Service() {
         @JvmStatic fun updateLiveFromForeground(c: Context, items: List<AgentStatus.LiveAgent>) {
             val activeHosts = enabled(prefs(c))
             if (activeHosts.isEmpty()) return
-            val byHost = items.filter { it.host.isNotEmpty() }.groupBy { it.host }
+            val byHost = items.filter { it.host.isNotEmpty() && it.kind != "bot" }.groupBy { it.host }
             var changed = false
             for (hostId in activeHosts) {
                 val next = byHost[hostId].orEmpty()
                 if (liveByHost.put(hostId, next) != next) changed = true
             }
             if (changed) main.post { instance?.postOngoing() }
+        }
+
+        @JvmStatic fun updateBotLiveFromForeground(c: Context, hostId: String, items: List<AgentStatus.LiveAgent>) {
+            if (hostId.isEmpty() || hostId !in enabled(prefs(c))) return
+            if (botLiveByHost.put(hostId, items) != items) main.post { instance?.postOngoing() }
         }
 
         @JvmStatic fun refreshOngoing() {
@@ -248,7 +255,7 @@ class PushService : Service() {
     private fun ongoing(): Notification {
         val all = enabled(store)
         val online = all.count { states[it] == "online" }
-        val items = all.flatMap { liveByHost[it].orEmpty() }
+        val items = all.flatMap { liveByHost[it].orEmpty() + botLiveByHost[it].orEmpty() }
         return AgentStatus.buildLiveNotification(
             c = this,
             channel = CHANNEL,
@@ -302,6 +309,7 @@ class PushService : Service() {
         jobs.clear()
         states.clear()
         liveByHost.clear()
+        botLiveByHost.clear()
         paneMeta.clear()
         super.onDestroy()
     }
@@ -480,6 +488,11 @@ class PushService : Service() {
             if (seen != keys) check(store.edit().putStringSet("bot:$id", keys).commit())
         }
 
+        private fun updateBotLive(next: List<AgentStatus.LiveAgent>) {
+            if (!active()) return
+            if (botLiveByHost.put(id, next) != next) postOngoing()
+        }
+
         /** Follows the host's bot for as long as this SSH session lives. A host without a bot costs one check a minute. */
         private fun followBot(remote: Remote, key: SecretKey, alive: AtomicBoolean) {
             val bot = BotWatch(remote)
@@ -488,7 +501,13 @@ class PushService : Service() {
                 try {
                     if (bot.present()) {
                         wait = 3_000L
-                        bot.follow { showBot(BotWatch.waiting(bot.overview()), key) }
+                        bot.follow {
+                            val overview = bot.overview()
+                            showBot(BotWatch.waiting(overview), key)
+                            updateBotLive(BotWatch.live(id, overview))
+                        }
+                    } else {
+                        updateBotLive(emptyList())
                     }
                 } catch (e: Exception) {
                     ConnLog.record(id, "bot: ${e.message ?: e.javaClass.simpleName}")

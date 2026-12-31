@@ -32,6 +32,7 @@ object AgentStatus {
     )
 
     @Volatile private var foregroundItems: List<LiveAgent> = emptyList()
+    private val foregroundBotItems = java.util.concurrent.ConcurrentHashMap<String, List<LiveAgent>>()
 
     private fun prefStore(c: Context) = c.getSharedPreferences("subscriptions", Context.MODE_PRIVATE)
 
@@ -84,7 +85,14 @@ object AgentStatus {
         }
     }
 
-    @JvmStatic fun currentForegroundItems(): List<LiveAgent> = foregroundItems
+    @JvmStatic fun setForegroundBotItems(hostId: String, items: List<LiveAgent>) {
+        if (hostId.isEmpty()) return
+        if (items.isEmpty()) foregroundBotItems.remove(hostId)
+        else foregroundBotItems[hostId] = items
+    }
+
+    @JvmStatic fun currentForegroundItems(): List<LiveAgent> =
+        foregroundItems + foregroundBotItems.values.flatten()
 
     @JvmStatic fun ensureChannels(c: Context) {
         val manager = c.getSystemService(NotificationManager::class.java)

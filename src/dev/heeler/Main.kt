@@ -1098,6 +1098,18 @@ class Main : Activity() {
         }
 
         @JavascriptInterface
+        fun setBotLive(hostId: String?, rawOverview: String?) {
+            if (closed || hostId.isNullOrEmpty()) return
+            val items = if (rawOverview.isNullOrBlank()) emptyList() else try {
+                BotWatch.live(hostId, JSONObject(rawOverview))
+            } catch (_: Exception) {
+                emptyList()
+            }
+            AgentStatus.setForegroundBotItems(hostId, items)
+            PushService.updateBotLiveFromForeground(this@Main, hostId, items)
+        }
+
+        @JavascriptInterface
         fun notifyDone(): Boolean = AgentStatus.isNotifyDoneEnabled(this@Main)
 
         @JavascriptInterface

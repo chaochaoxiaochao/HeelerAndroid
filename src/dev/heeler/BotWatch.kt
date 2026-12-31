@@ -20,6 +20,46 @@ internal class BotWatch(private val remote: Remote) {
             return List(rows.length()) { rows.getJSONObject(it) }
                 .map { Waiting(it.getString("key"), it.getString("target"), it.getString("title"), it.getString("text")) }
         }
+
+        /** Active Bot tasks (or the Bot replying) mapped from `task.view` for the live lockscreen card and Super Island. */
+        @JvmStatic fun live(hostId: String, overview: JSONObject): List<AgentStatus.LiveAgent> {
+            if (overview.optJSONArray("waiting") == null) return emptyList()
+            val tasks = overview.optJSONArray("tasks")
+            val out = ArrayList<AgentStatus.LiveAgent>()
+            if (tasks != null) {
+                for (i in 0 until tasks.length()) {
+                    val t = tasks.optJSONObject(i) ?: continue
+                    val view = t.optJSONObject("view") ?: continue
+                    if (!view.optBoolean("live", false)) continue
+                    val status = when (view.optString("tone")) {
+                        "amber", "red" -> "blocked"
+                        "blue", "grey" -> "working"
+                        else -> continue
+                    }
+                    val title = t.optString("title").trim().ifEmpty { "任务" }
+                    val stateName = view.optString("name").trim()
+                    val steps = t.optJSONArray("steps")
+                    val stepTag = if (steps != null && steps.length() > 1) {
+                        var done = 0
+                        for (j in 0 until steps.length()) {
+                            val s = steps.optJSONObject(j)?.optString("status")
+                            if (s == "passed" || s == "done") done++
+                        }
+                        "$done/${steps.length()}"
+                    } else ""
+                    val extras = buildList {
+                        if (stateName.isNotEmpty() && stateName != "进行中") add(stateName)
+                        if (stepTag.isNotEmpty()) add(stepTag)
+                    }
+                    val label = if (extras.isEmpty()) "Bot · $title" else "Bot · $title（${extras.joinToString(" · ")}）"
+                    out.add(AgentStatus.LiveAgent(label, "bot", status, hostId))
+                }
+            }
+            if (out.isEmpty() && overview.optBoolean("busy", false)) {
+                out.add(AgentStatus.LiveAgent("Bot · 正在回复", "bot", "working", hostId))
+            }
+            return out
+        }
     }
 
     private val socket = "${remote.home}/.pi/agent/pi-bot/bot.sock"

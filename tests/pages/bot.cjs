@@ -365,6 +365,7 @@ function installBridge() {
 
     await tap(T("bot-activity-open"));
     await tap(T("persona-open"));
+    await p.getByText("这些只管 Bot，写代码的伙伴仍看项目里的 AGENTS.md").waitFor();
     await tap(T("persona-file") + '[data-name="SOUL.md"]');
     await p.locator(T("persona-text")).fill("短一点");
     const wide = await p.locator(T("persona-text")).evaluate((e) => [e.getBoundingClientRect().right, innerWidth]);
