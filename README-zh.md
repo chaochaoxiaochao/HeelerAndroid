@@ -135,7 +135,7 @@ npx -y heeler-pair@0.1.0
 
 **数据与安全**：
 - 页面资源全部打包在 APK 内加载，远程终端内容不会作为网页脚本执行。
-- 设备私钥种子与主机配置（含密码）通过 Android Keystore 的 AES-GCM 密钥加密保存；草稿仅留存内存。
+- 设备私钥种子与主机配置（含密码）通过 Android Keystore 的 AES-GCM 密钥加密保存；终端和会话的草稿仅留存内存。Bot 的草稿和还没发出去的话会不加密地存在 App 私有存储里，重开后还在；发出、清空或清除 App 数据后删除。
 - 上传的附件保存在远端 `~/.heeler-uploads/`，需自行管理留存；语音识别调用 Android 系统服务。
 - 架构为 Kotlin + Java + WebView + C++（JNI 仅负责 1024–8192 字节输出块的 Base64 编码分流，详见 [cpp/README.md](cpp/README.md)）。
 - 更细的对齐记录与已知差异见 [PARITY.md](PARITY.md)。

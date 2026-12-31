@@ -1,11 +1,11 @@
 // The app updates itself on the emulator: a fake GitHub Release on this computer, real packages, the real system installer.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { adb, APP, computer, emulator, HOST, inApp, Phone, results, root, SDK, shell, sleep, until } from "./phone.mjs";
 
 const show = results(), phone = new Phone(), T = (id) => `[data-testid="${id}"]`, work = mkdtempSync(join(tmpdir(), "heeler-update-")), home = join(work, "home"), files = join(work, "release");
@@ -13,6 +13,10 @@ for (const dir of [home, files, join(work, "bin")]) mkdirSync(dir, { recursive: 
 const built = join(root, "build/outputs/apk/debug/HeelerAndroid-debug.apk"), tools = join(SDK, "build-tools/35.0.0"), NEXT = "0.3.0-bot.99", asset = `HeelerAndroid-${NEXT}-release.apk`;
 const env = { ...process.env, JAVA_HOME: process.env.JAVA_HOME || join(homedir(), "software/android-studio/jbr"), ANDROID_HOME: SDK };
 const build = (to, ...options) => { execFileSync("./gradlew", ["--no-daemon", "assembleDebug", "-q", ...options], { cwd: root, env, stdio: ["ignore", "ignore", "inherit"] }); copyFileSync(built, join(work, to)); };
+/** Every curl on this computer that fetches the package, whoever started it. */
+const downloads = () => readdirSync("/proc").filter((pid) => { try { const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0"); return args[0].endsWith("curl") && args.some((arg) => arg.endsWith(":" + port + "/" + asset)); } catch { return false; } });
+const alive = () => assert.deepEqual(strangers.map((child) => [child.exitCode, child.signalCode]), [[null, null], [null, null]], "processes that are not ours go on");
+let strangers = [];
 let pc, server, port, slow = 0, hits = [], had = "default";
 const flag = join(work, "computer-offline"), offline = (on) => on ? writeFileSync(flag, "") : rmSync(flag, { force: true });
 const phoneNet = (on) => { try { adb("reverse", ...(on ? [`tcp:${port}`, `tcp:${port}`] : ["--remove", `tcp:${port}`])); } catch (e) { if (on) throw e; } };
@@ -90,6 +94,10 @@ try {
   publish("next.apk");
 
   await show("one-file-each-side", async () => {
+    // Not ours, though they name the same file: a look at it, and the same download under another home.
+    const other = join(work, "other/.cache/heeler-update/heeler.apk.part"), url = `http://127.0.0.1:${port}/${asset}`;
+    mkdirSync(dirname(other), { recursive: true });
+    strangers = [spawn("tail", ["-F", join(remoteDir, "heeler.apk.part")], { stdio: "ignore" }), spawn("sh", ["-c", `curl -fsSL --limit-rate 1k -o "${other}" ${url}; :`], { stdio: "ignore" })];
     slow = 90;
     const most = { phone: 0, computer: 0 }, seen = new Set();
     await start();
@@ -109,6 +117,8 @@ try {
     await clean("after cancelling a download");
     await sleep(1500);
     assert.ok(!existsSync(remoteDir), "a download that goes on does not bring it back");
+    await until("its own curl ended", () => downloads().length === 1);
+    alive();
     assert.equal(version(), "0.3.0-bot.1");
   });
   await show("crash-cleans", async () => {
@@ -121,6 +131,8 @@ try {
     await phone.start();
     await phone.connected();
     await clean("after the next start");
+    await until("the download from before the crash ended", () => downloads().length === 1);
+    alive();
   });
   await show("both-fail-old-works", async () => {
     offline(true); phoneNet(false);
@@ -194,6 +206,8 @@ try {
   process.exitCode = 1;
 } finally {
   offline(false);
+  for (const child of strangers) child.kill();
+  for (const pid of downloads()) try { process.kill(+pid); } catch {}
   await phone.removeHost();
   phone.leave();
   try { permission(had); shell(`run-as ${APP} rm -f files/update-source`); if (existsSync(join(work, "base.apk"))) phone.install(join(work, "base.apk")); } catch (e) { console.error(e.message); }

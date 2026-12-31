@@ -135,7 +135,7 @@ npx -y heeler-pair@0.1.0
 
 **Data and Security**:
 - All UI assets are bundled inside the APK; remote terminal output is never executed as web script.
-- Device private key seeds and host credentials (including passwords) are encrypted with an Android Keystore AES-GCM key; unsent drafts remain in memory only.
+- Device private key seeds and host credentials (including passwords) are encrypted with an Android Keystore AES-GCM key; unsent terminal and session drafts remain in memory only. Bot drafts and Bot messages that were not sent yet are kept unencrypted in the app's private storage, so that they survive a restart; they are deleted once sent, cleared, or when the app data is cleared.
 - Uploaded attachments are stored in remote `~/.heeler-uploads/` (manage retention on your host); voice dictation delegates to Android system speech services.
 - Architecture: Kotlin + Java + WebView + C++ (JNI handles only Base64 encoding for 1024–8192 byte PTY chunks; see [cpp/README.md](cpp/README.md)).
 - Detailed parity scope and known differences are documented in [PARITY.md](PARITY.md).

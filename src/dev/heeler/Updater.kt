@@ -142,9 +142,12 @@ internal class Updater(private val context: Activity, private val progress: (Str
     private fun throughComputer(remote: Remote, id: String, url: String, target: File, mine: Operation) {
         // Noted first: a crash in between must not leave the file on the computer for good.
         note(id, true)
-        // Whatever goes wrong there removes the directory, which is how it is told here.
+        // The download ends itself, and only itself, once its directory is gone or is another one. It writes by relative
+        // names, so it can never put a file into a later directory. A failure removes the directory, which is how it is told here.
         remote.exec("rm -rf \"$REMOTE\"; mkdir -p \"$REMOTE\" && chmod 700 \"$REMOTE\" && { nohup sh -c " +
-            quote("cd \"$REMOTE\" && curl -fsSL -m 1500 -o \"$REMOTE/heeler.apk.part\" ${quote(url)} && mv heeler.apk.part heeler.apk || rm -rf \"$REMOTE\"") + " </dev/null >/dev/null 2>&1 & }; :")
+            quote("cd \"$REMOTE\" || exit; mine() { [ \"$REMOTE\" -ef . ]; }; curl -fsSL -m 1500 -o heeler.apk.part ${quote(url)} & job=\$!; " +
+                "while kill -0 \$job 2>/dev/null; do mine || { kill \$job; exit; }; sleep 1; done; " +
+                "wait \$job && mv heeler.apk.part heeler.apk || { mine && rm -rf \"$REMOTE\"; }") + " </dev/null >/dev/null 2>&1 & }; :")
         var total = 0L
         var moved = System.nanoTime()
         while (true) {
@@ -165,7 +168,7 @@ internal class Updater(private val context: Activity, private val progress: (Str
     }
 
     fun cleanComputer(remote: Remote, id: String) {
-        val left = remote.exec("pkill -f \"[h]eeler-update.*heeler.apk.part\" 2>/dev/null; rm -rf \"$REMOTE\"; if [ -e \"$REMOTE\" ]; then echo there; else echo gone; fi").trim()
+        val left = remote.exec("rm -rf \"$REMOTE\"; if [ -e \"$REMOTE\" ]; then echo there; else echo gone; fi").trim()
         if (left != "gone") throw IOException("电脑上的安装包没有删掉")
         note(id, false)
     }
