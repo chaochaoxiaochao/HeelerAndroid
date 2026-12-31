@@ -166,6 +166,7 @@ function pushBot(page, id) {
   showBot(1);
 }
 function showBot(from = 0) {
+  if (typeof closeSwipe === "function") closeSwipe();
   toast(""); // it was about the page before
   main.className = "";
   paintBot();
@@ -506,7 +507,7 @@ function taskState(t) {
 const botPages = {
   chat: {
     frame: () => '<header class="botTop">' + backButton() + '<div class="botWho">' + botAvatar("", botMood(botView.host), botView.host.id) + "<b>Bot</b></div>" +
-      testid(ib("clock", () => pushBot("activity"), "Bot 的动态", "round"), "bot-activity-open") + "</header>" +
+      testid(ib("list", () => pushBot("activity"), "Bot 的动态", "round"), "bot-activity-open") + "</header>" +
       '<div id="botBar"></div>' + botListHTML("botChat").replace("<div ", '<div data-testid="bot-chat" ') + botComposer("chat"),
     paint(h, b) {
       const box = $("#botList"), bar = $("#botBar");
@@ -596,31 +597,41 @@ const botPages = {
     frame: () => '<header class="botTop activity">' + backButton() + '<div class="botWho">' + botAvatar("large", botMood(botView.host), botView.host.id) + "<h1>Bot 的动态</h1></div>" +
       '<div class="botTools">' + testid(ib("sparkles", () => pushBot("persona"), "性格和偏好", "round"), "persona-open") + testid(ib("clock", () => pushBot("schedule"), "定时", "round"), "schedule-open") + "</div></header>" + botListHTML("botActivity").replace("<div ", '<div data-testid="bot-activity" '),
     paint(h, b) {
-      const row = (face, title, sub, right, fn) => btn(face + '<span class="grow clip"><b class="clip">' + title + '</b><small class="clip">' + sub + "</small></span>" + right + icon("chevron-right"), fn, "botRow");
+      const box = $("#botList");
+      box.onscroll ??= () => { if (typeof closeSwipe === "function" && !gesture) closeSwipe(); };
+      const row = (face, title, sub, right, fn, swipeAttr = "") => {
+        const html = btn(face + '<span class="grow clip"><b class="clip">' + title + '</b><small class="clip">' + sub + "</small></span>" + right + icon("chevron-right"), fn, "botRow");
+        return swipeAttr ? '<div class="paneRow botSwipeRow" ' + swipeAttr + ">" + html + "</div>" : html;
+      };
       const about = (t) => b.decisions.find((d) => d.taskId === t.id)?.question.split("\n")[0] || t.notice || (t.view.live ? t.view.words : lastReport(t)?.summary) || t.goal;
       const part = (name, rows) => rows.length ? [botItem("part-" + name, 1, () => '<h3 class="botSection">' + name + "</h3>"), ...rows] : [];
       const waits = (t) => b.waiting.some((x) => x.taskId === t.id);
-      const tasks = (which) => b.tasks.filter(which).map((t) => botItem("t-" + t.id, [t.title, about(t), t.view.name], () => row(partnerFace(t), esc(t.title), esc(about(t)), botStatus(t), () => pushBot("task", t.id))));
+      const tasks = (which, removable = false) => b.tasks.filter(which).map((t) => botItem("t-" + t.id, [t.title, about(t), t.view.name, removable], () =>
+        row(partnerFace(t), esc(t.title), esc(about(t)), botStatus(t), () => pushBot("task", t.id), removable ? 'data-bot-del-task="' + t.id + '"' : "")));
       const items = [
         ...part("等你处理", tasks(waits)),
         ...part("没结束的", tasks((t) => t.view.live && !waits(t))),
         ...part("定时", b.schedules.map((s) => botItem("s-" + s.id, s, () => row('<span class="botClock">' + icon("clock") + "</span>", esc(s.title), esc(s.last ? s.last.time + "，" + s.last.summary : "还没跑过"),
-          '<span class="sub">' + (s.enabled ? esc(s.when.split(" ")[0]) : "已关") + "</span>", () => pushBot("schedule"))))),
-        ...part("结束了的", tasks((t) => !t.view.live)),
+          '<span class="sub">' + (s.enabled ? esc(s.when.split(" ")[0]) : "已关") + "</span>", () => pushBot("schedule"), 'data-bot-del-schedule="' + s.id + '"')))),
+        ...part("结束了的", tasks((t) => !t.view.live, true)),
       ];
-      botReconcile($("#botList"), items.length || !b.loaded ? items : [botItem("empty", 1, () => empty("sparkles", "还没有任务", "回到对话里，说一句话就能派活。"))]);
+      botReconcile(box, items.length || !b.loaded ? items : [botItem("empty", 1, () => empty("sparkles", "还没有任务", "回到对话里，说一句话就能派活。"))]);
+      bindBotSwipeRows(box, b);
     },
   },
   schedule: {
     frame: () => '<header class="botTop task">' + backButton() + '<h1 class="grow">定时</h1></header>' + botListHTML("botSchedules").replace("<div ", '<div data-testid="schedule-page" ') + botComposer("schedule"),
     paint(h, b) {
-      const items = b.schedules.map((s) => botItem("s-" + s.id, s, () => '<section class="botPanel" data-testid="schedule-row" data-schedule-id="' + s.id + '">' +
+      const box = $("#botList");
+      box.onscroll ??= () => { if (typeof closeSwipe === "function" && !gesture) closeSwipe(); };
+      const items = b.schedules.map((s) => botItem("s-" + s.id, s, () => '<div class="paneRow botSwipePanel" data-bot-del-schedule="' + s.id + '"><section class="botPanel botSwipeBody" data-testid="schedule-row" data-schedule-id="' + s.id + '">' +
         botToggle("schedule-toggle", "<b>" + esc(s.title) + "</b>", () => s.enabled, async (on) => { s.enabled = (await botCall(h, "schedule.toggle", { id: s.id, enabled: on })).schedule.enabled; },
           esc(s.when) + (s.project ? " · " + esc(s.project) : "")) +
         '<div class="botLast" data-testid="schedule-last">' + (s.last ? esc(s.last.time) + "，" + esc(s.last.summary) : "还没跑过") +
-        "<small>" + (s.enabled ? "下次：" + esc(s.nextTime) : "已关，不会再跑") + "</small></div></section>"));
-      botReconcile($("#botList"), [...items, botItem("note", !items.length, () => items.length ? '<p class="sub">电脑关机时错过的，开机后补跑一次。</p>'
+        "<small>" + (s.enabled ? "下次：" + esc(s.nextTime) : "已关，不会再跑") + "</small></div></section></div>"));
+      botReconcile(box, [...items, botItem("note", !items.length, () => items.length ? '<p class="sub">电脑关机时错过的，开机后补跑一次。左滑可删除定时。</p>'
         : empty("clock", "还没有定时", "例如说：每天 9:00 看一下 CI，红了告诉我。"))]);
+      bindBotSwipeRows(box, b);
     },
   },
   persona: {
@@ -660,6 +671,30 @@ function leavePersona() {
   botView.stack.pop();
   botPage().asked = false;
   showBot(-1);
+}
+function confirmDeleteBotTask(t) {
+  question("删除任务记录？", "「" + t.title + "」\n只删 Bot 里的记录，不删电脑上的文件或分支。", "删除", async () => {
+    await botAct("task.delete", { id: t.id });
+    toast("已删除");
+  });
+}
+function confirmDeleteBotSchedule(s) {
+  question("删除定时？", "「" + s.title + "」\n删掉后不再按时运行。", "删除", async () => {
+    await botAct("schedule.delete", { id: s.id });
+    toast("已删除");
+  });
+}
+function bindBotSwipeRows(box, b) {
+  if (typeof paneButtons === "undefined") return;
+  for (const wrap of box.querySelectorAll("[data-bot-del-task]")) {
+    const id = Number(wrap.dataset.botDelTask), t = taskOf(b, id), el = wrap.querySelector(":scope > button");
+    if (el && t && !t.view.live) paneButtons.set(el, { title: t.title, remove: () => confirmDeleteBotTask(t) });
+  }
+  for (const wrap of box.querySelectorAll("[data-bot-del-schedule]")) {
+    const id = Number(wrap.dataset.botDelSchedule), s = b.schedules.find((x) => x.id === id);
+    const el = wrap.querySelector(":scope > button, :scope > .botSwipeBody");
+    if (el && s) paneButtons.set(el, { title: s.title, remove: () => confirmDeleteBotSchedule(s) });
+  }
 }
 /** True when leaving has to wait for an answer about what was typed. */
 function unsavedPersona() {

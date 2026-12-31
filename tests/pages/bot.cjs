@@ -80,6 +80,8 @@ function installBridge() {
     "task.merge": ({id}) => { Object.assign(get(id), {status: "merged", updatedAt: Date.now()}); f.change(); return {task: get(id)}; },
     "task.sendBack": ({id}) => { get(id).status = "running"; f.change(); return {task: get(id)}; },
     "task.stop": () => { for (const t of f.tasks) if (t.status !== "merged") t.status = "stopped"; f.decisions = []; f.change(); return {ok: true}; },
+    "task.delete": ({id}) => { f.tasks = f.tasks.filter((t) => t.id !== id); f.change(); return {ok: true}; },
+    "schedule.delete": ({id}) => { f.schedules = f.schedules.filter((s) => s.id !== id); f.change(); return {ok: true}; },
     "task.message": ({id, text}) => { get(id).messages.push({text, at: Date.now()}); f.change(); return {ok: true}; },
     "task.diff": () => ({diff: "diff --git a/coupon.mjs b/coupon.mjs\n--- a/coupon.mjs\n+++ b/coupon.mjs\n@@ -1,2 +1,2 @@\n // rules <b>\n-a * r - o\n+(a - o) * r" + "x".repeat(300) + "\n"}),
     "decision.answer": ({id}) => { const d = f.decisions.find((x) => x.id === id); drop(id); get(d.taskId).status = "running"; f.change(); return {decision: d}; },
@@ -327,11 +329,27 @@ function installBridge() {
     console.log("PASS A partner's terminal opens over the same host and returns to its task");
 
     await tap(T("bot-entry"));
+    const actSvg = await p.locator(T("bot-activity-open") + " svg").innerHTML();
     await tap(T("bot-activity-open"));
     await see(T("bot-activity"));
+    const schedSvg = await p.locator(T("schedule-open") + " svg").innerHTML();
+    assert.notEqual(actSvg, schedSvg, "activity and schedule buttons use distinct icons");
     const activity = await text(T("bot-activity"));
     for (const part of [/优惠券叠加算错/, /旧任务/, /看 CI/, /每天/]) assert.match(activity, part);
     await shot("activity");
+    // Swipe left on a finished task to delete its ledger record.
+    const doneRow = p.locator('[data-bot-del-task="6"] > button');
+    await doneRow.scrollIntoViewIfNeeded();
+    const doneBox = await doneRow.boundingBox();
+    await p.mouse.move(doneBox.x + doneBox.width - 24, doneBox.y + doneBox.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(doneBox.x + doneBox.width - 140, doneBox.y + doneBox.height / 2, {steps: 6});
+    await p.mouse.up();
+    await p.locator('[data-bot-del-task="6"] .swipeTray button').click();
+    await p.getByText("删除任务记录？").waitFor();
+    await p.locator('#overlay button', {hasText: "删除"}).click();
+    await doneRow.waitFor({state: "detached"});
+    assert.deepEqual(await calls("task.delete"), [{id: 6}]);
     await tap(T("schedule-open"));
     const row = `${T("schedule-row")}[data-schedule-id="1"]`;
     assert.match(await text(row + " " + T("schedule-last")), /9:00.*没有变化/);
@@ -339,9 +357,22 @@ function installBridge() {
     await tap(row + " " + T("schedule-toggle"));
     await p.locator(row + ' [aria-checked="false"]').waitFor();
     assert.deepEqual(await calls("schedule.toggle"), [{id: 1, enabled: false}]);
+    // Swipe left on a schedule panel to delete it.
+    const sched2 = p.locator(`${T("schedule-row")}[data-schedule-id="2"]`);
+    await sched2.scrollIntoViewIfNeeded();
+    const sBox = await sched2.boundingBox();
+    await p.mouse.move(sBox.x + sBox.width - 24, sBox.y + sBox.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(sBox.x + sBox.width - 140, sBox.y + sBox.height / 2, {steps: 6});
+    await p.mouse.up();
+    await p.locator('[data-bot-del-schedule="2"] .swipeTray button').click();
+    await p.getByText("删除定时？").waitFor();
+    await p.locator('#overlay button', {hasText: "删除"}).click();
+    await sched2.waitFor({state: "detached"});
+    assert.deepEqual(await calls("schedule.delete"), [{id: 2}]);
     await tap(T("back"));
     await tap(T("back"));
-    console.log("PASS Activity and schedules");
+    console.log("PASS Activity and schedules (distinct icons + swipe delete)");
 
     await p.evaluate(() => { fixture.messages.push({id: "e", role: "assistant", text: "", error: "额度用完了，15:29 恢复", at: Date.now()}); fixture.chat++; fixture.change(); });
     await p.getByText("模型现在用不了").waitFor();

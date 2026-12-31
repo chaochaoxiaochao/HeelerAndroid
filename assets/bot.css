@@ -187,6 +187,10 @@ main.botPage { display:flex; flex-direction:column; padding:0; overflow:hidden; 
 #botList.botActivity > div { margin:0; border-bottom:1px solid var(--bot-line); }
 .botRow { width:100%; min-height:76px; padding:12px 0; text-align:left; gap:12px; }
 .botRow b { display:flex; align-items:center; gap:8px; font-size:17px; }
+.paneRow.botSwipeRow { border-radius:0; }
+.paneRow.botSwipeRow > button { background:var(--bg); }
+.paneRow.botSwipePanel { border-radius:22px; }
+.paneRow.botSwipePanel > .botSwipeBody { touch-action:pan-y; position:relative; z-index:1; }
 .botClock { flex:none; width:36px; height:36px; border-radius:50%; display:grid; place-items:center; background:var(--card); color:var(--muted); }
 .botClock svg { width:18px; height:18px; }
 .botRow > svg { width:19px; height:19px; color:var(--muted); }
