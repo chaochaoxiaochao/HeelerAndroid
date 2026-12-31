@@ -1,6 +1,6 @@
 # Heeler Android 0.2.16 复核清单
 
-Bot 页面是 Android 独有的功能，iOS 原版没有对应界面。[页面回归](tests/pages/bot.cjs)用假的 bot 服务检查卡片、任务、改动、动态、定时、重试和深浅色。真实 APK 经隔离 SSH 连真实 Herdr 和 Pi Bot 的流程在 Android 15 模拟器上验收过。
+Bot 页面是 Android 独有的功能，iOS 原版没有对应界面。[页面回归](tests/pages/bot.cjs)用假的 bot 服务检查卡片、任务、改动、动态、定时、性格文件、链接、重试和深浅色。真实 APK 经隔离 SSH 连真实 Herdr 和 Pi Bot 的流程在 Android 15 模拟器上验收过。
 
 0.2.16 新增[Pi 信任确认回归](tests/pi-trust.cjs)和[插件固定版本检查](tests/ci/plugin_pin.sh)。自动重连与右下角主机状态对齐 iPhone 版，电脑端插件固定为 0.13.0，不再提供更新。未实现依赖新版插件的功能。
 
