@@ -1,5 +1,5 @@
-:root { --bot-bg:#0d1117; --bot-bub:#1c2129; --bot-dim:#949ca6; --bot-line:#2b323b; --bot-edge:#3a434f; --bot-blue:#1677e0; --bot-word:#8fc8ff; --bot-amber:#ffb84d; --bot-soft:#14304d; --bot-off:#262c35; --bot-code:#0b0f14; --bot-bar:#39424d; --bot-past:#7a8694; --bot-add:#74d69b; --bot-del:#ff9b93; }
-:root.sLight { --bot-bg:#fff; --bot-bub:#f0f2f5; --bot-dim:#5f6873; --bot-line:#dce0e6; --bot-edge:#b9c1cb; --bot-word:#0b63c4; --bot-amber:#955800; --bot-soft:#dcebfd; --bot-off:#e4e8ed; --bot-code:#fff; --bot-bar:#cfd5dd; --bot-past:#8d97a3; --bot-add:#1c7a3e; --bot-del:#b3261e; }
+:root { --bot-bg:#0d1117; --bot-bub:#1c2129; --bot-dim:#949ca6; --bot-line:#2b323b; --bot-edge:#3a434f; --bot-blue:#1677e0; --bot-word:#8fc8ff; --bot-amber:#ffb84d; --bot-soft:#14304d; --bot-off:#262c35; --bot-code:#0b0f14; --bot-bar:#39424d; --bot-past:#7a8694; --bot-add:#74d69b; --bot-del:#ff9b93; --bot-sheet:#242427; }
+:root.sLight { --bot-bg:#fff; --bot-bub:#f0f2f5; --bot-dim:#5f6873; --bot-line:#dce0e6; --bot-edge:#b9c1cb; --bot-word:#0b63c4; --bot-amber:#955800; --bot-soft:#dcebfd; --bot-off:#e4e8ed; --bot-code:#fff; --bot-bar:#cfd5dd; --bot-past:#8d97a3; --bot-add:#1c7a3e; --bot-del:#b3261e; --bot-sheet:#fff; }
 
 /* The bot's face. The script moves the eyes; nothing else here moves by itself. */
 .botFace { --s:44px; display:block; flex:none; position:relative; width:var(--s); height:var(--s); border-radius:50%; background:#2391ff; transition:background-color .4s; }
@@ -32,7 +32,8 @@ main.botPage { --bg:var(--bot-bg); display:flex; flex-direction:column; padding:
 .botTop h1 { min-width:0; margin:0 0 0 4px; font-size:19px; line-height:1.35; font-weight:600; letter-spacing:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .botTop .grow { flex:1; min-width:0; }
 .botName { min-width:0; min-height:42px; gap:9px; padding:6px 16px 6px 8px; border-radius:22px; background:var(--bot-bub); font-size:16px; font-weight:600; }
-.botName.still { display:flex; align-items:center; flex:none; padding:6px 16px; }
+.botName.still { display:flex; align-items:center; flex:none; padding:6px 16px; } .botName svg { width:16px; height:16px; margin:0 -5px 0 -5px; color:var(--bot-dim); }
+.botPage .empty p { text-wrap:balance; }
 .botName.still.clip { flex:0 1 auto; }
 #botTools { flex:none; display:flex; gap:8px; }
 .botSquare { width:12px; height:12px; border-radius:3px; background:currentColor; }
@@ -103,7 +104,7 @@ time { font-variant-numeric:tabular-nums; }
 .botNow button { min-height:40px; } .botNow .grow { display:block; text-align:left; line-height:40px; } .botNow span.grow { line-height:inherit; } .botNow > :last-child { flex:none; } .botNow .waits { color:var(--bot-amber); }
 .botScope { display:flex; align-items:center; gap:4px; padding:0 18px; color:var(--bot-word); font-size:13.5px; } .botScope button { width:36px; height:36px; }
 .botComposer { flex:none; display:flex; align-items:flex-end; gap:6px; margin:4px 12px 12px; padding:5px; border-radius:26px; background:var(--bot-bub); border:1px solid transparent; }
-.botComposer:focus-within { border-color:var(--bot-blue); }
+.botComposer:focus-within { border-color:var(--bot-blue); } .botPage .botComposer textarea:focus-visible { outline:none; }
 .botComposer textarea { flex:1; height:24px; max-height:120px; margin:7px 2px; line-height:24px; font-size:16px; resize:none; }
 .botComposer .round { width:38px; height:38px; min-width:38px; background:transparent; color:var(--bot-dim); }
 .botComposer .botGo { display:none; background:var(--bot-blue); color:#fff; } .botComposer.nonempty .botGo { display:inline-flex; }
@@ -111,8 +112,8 @@ time { font-variant-numeric:tabular-nums; }
 
 /* Lists on the other pages */
 .botSec { margin:24px 2px 8px; color:var(--bot-dim); font-size:13.5px; line-height:1.6; } #botList > .botSec:first-child { margin-top:2px; }
-.botBox { border-radius:18px; background:var(--bot-bub); overflow:hidden; } .sheet .botBox { background:var(--card); }
-.botLine { display:flex; align-items:center; justify-content:flex-start; gap:12px; width:100%; min-height:52px; padding:9px 15px; text-align:left; font-size:16px; background:var(--bot-bub); } .sheet .botLine { background:var(--card); }
+.botBox { border-radius:18px; background:var(--bot-bub); overflow:hidden; } .sheet .botBox { background:var(--bot-sheet); }
+.botLine { display:flex; align-items:center; justify-content:flex-start; gap:12px; width:100%; min-height:52px; padding:9px 15px; text-align:left; font-size:16px; background:var(--bot-bub); } .sheet .botLine { background:var(--bot-sheet); }
 .botBox:not(.botMeterBox) > * + * { border-top:1px solid var(--bot-line); } .botLine > .grow { flex:1; min-width:0; font-size:16px; } .botLine .clip { display:block; } .botLine small { margin-top:1px; color:var(--bot-dim); font-size:13.5px; line-height:1.5; } .botLine > small { flex:none; } .botLine > button { flex:none; min-width:40px; min-height:40px; margin-right:-8px; } .botLine .arrow { color:var(--bot-dim); }
 .paneRow:is(.botSwipeRow,.botSwipePanel) { border-radius:0; } .paneRow.botSwipeRow > button { background:var(--bot-bub); } .paneRow.botSwipePanel > .botSwipeBody { position:relative; z-index:1; touch-action:pan-y; }
 .botSwitch { display:block; width:46px; height:28px; border-radius:16px; background:var(--bot-bar); position:relative; transition:background-color .15s; } .botSwitch::after { content:""; position:absolute; top:3px; left:3px; width:22px; height:22px; border-radius:50%; background:#fff; transition:transform .15s; }
@@ -128,13 +129,13 @@ time { font-variant-numeric:tabular-nums; }
 /* Sheets */
 .botGroup { display:flex; align-items:center; justify-content:flex-start; gap:8px; width:100%; min-height:40px; margin-top:6px; color:var(--muted); font-size:14px; } .botGroup svg { width:17px; height:17px; } .botGroup span { margin-left:auto; }
 .botJob { padding:8px 0 12px; } .botJob + .botJob { border-top:1px solid var(--bot-line); } .botJob > div { display:flex; align-items:center; gap:10px; min-height:46px; } .botJob .grow { display:block; min-width:0; text-align:left; } .botJob b { display:block; font-size:16px; } .botJob small { margin-top:1px; }
-.sheet .botWork .round { background:var(--card); }
-.botStep { display:flex; gap:12px; padding:9px 0; color:var(--muted); } .botStep.done, .botStep.now, .botStep.wait { color:var(--ink); } .botStep > i { flex:none; width:18px; font-style:normal; text-align:center; } .botStep.now > i { color:#2391ff; } .botStep.wait > i { color:#ffb84d; } .botStep button { min-height:40px; margin-right:14px; font-size:14px; }
+.sheet .botWork .round { background:var(--bot-sheet); }
+.botStep { display:flex; gap:12px; padding:9px 0; color:var(--muted); } .botStep.done, .botStep.now, .botStep.wait { color:var(--ink); } .botStep > i { flex:none; width:18px; font-style:normal; text-align:center; } .botStep.now > i { color:var(--bot-word); } .botStep.wait > i { color:var(--bot-amber); } .botStep button { min-height:40px; margin-right:14px; font-size:14px; }
 .sheet .danger { background:var(--red); color:#fff; }
 .botSetup { display:flex; justify-content:center; margin:14px 0 6px; }
 .botLog { min-height:1.4em; margin:8px 0 14px; padding:10px 12px; border-radius:12px; background:var(--bg); color:var(--muted); font:12px/1.5 monospace; white-space:pre-wrap; overflow-wrap:anywhere; } .botLog:empty { visibility:hidden; }
 .updateMeter { height:7px; margin:16px 0 10px; border-radius:5px; background:#7f7f8840; overflow:hidden; } .updateMeter i { display:block; width:0; height:100%; border-radius:5px; background:#2391ff; }
-.updateNotes { max-height:38vh; overflow-y:auto; margin:10px 0 14px; padding:12px 14px; border-radius:14px; background:var(--card); font-size:14px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
+.updateNotes { max-height:38vh; overflow-y:auto; margin:10px 0 14px; padding:12px 14px; border-radius:14px; background:var(--bot-sheet); font-size:14px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
 
 @media (prefers-reduced-motion:reduce) { .botFace, .botSwitch, .botSwitch::after { transition:none; } }
 /* Lying on its side a phone is as low as a few lines: leave the height to the list. */

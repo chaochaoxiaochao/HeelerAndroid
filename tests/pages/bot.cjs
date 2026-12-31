@@ -167,7 +167,7 @@ function installBridge() {
     await show("chat-cards", async () => {
       assert.equal(await count(T("live-row")), 3);
       assert.match(await text(T("live-row")), /深色模式[\s\S]*HeelerAndroid[\s\S]*在改颜色/);
-      assert.equal(await count(".botPage .botFace"), 2, "one face in the title, one next to the line; tasks have none");
+      assert.equal(await count(".botPage .botFace"), 1, "one bot, one face; tasks have none");
       assert.equal(await count(`${T("live-card")} .botFace, .botCard .botFace`), 0);
       await shot("chat-live");
       await done();
@@ -483,6 +483,11 @@ function installBridge() {
       await words("连接断开了");
       await set(() => { hosts[0].online = true; followBot(hosts[0]); paintBot(); });
       await tap(T("bot-about"));
+      // The page is painted anew with every pose: the eyes are right in the first frame that is seen, not some time later.
+      await tap(`${T("bot-pose")}[data-pose="happy"]`); await p.waitForTimeout(600);
+      const first = await run(async () => { const box = document.querySelector("#botList"); [...document.querySelectorAll('[data-testid="bot-pose"]')].find((e) => e.dataset.pose === "off").click(); await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); return new DOMMatrix(getComputedStyle(box.querySelector(".botBig .botFace i")).transform).d; });
+      assert.ok(first < .5, "no open eyes in between: " + first);
+      await tap(`${T("bot-pose")}[data-pose="off"]`);
       for (const pose of ["idle", "think", "busy", "ask", "happy", "off"]) { await tap(`${T("bot-pose")}[data-pose="${pose}"]`); await p.locator(`.botBig .botFace[data-mood="${pose}"]`).waitFor(); }
       await tap(T("back"));
     });
@@ -637,6 +642,17 @@ function installBridge() {
       });
       assert.deepEqual(low, [], "every text is readable on white");
       await shot("light-done");
+      // Sheets take their colours from the app: each of ours has to be readable too.
+      const sheets = { work: () => workSheet(), session: () => sessionSheet(hosts[0], hosts[0].bot.tasks[0]), steps: () => stepsSheet(hosts[0], hosts[0].bot.tasks[0]), move: () => moveSheet(hosts[0].bot.messages[0], { taskId: 1, how: "continue" }) };
+      for (const [name, open] of Object.entries(sheets)) {
+        await run(`(${open})()`);
+        await see(".sheet");
+        const bad = await run(() => { const rgb = (v) => { const m = v.match(/[\d.]+/g).map(Number); return m.length < 4 ? [...m, 1] : m; }, lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; }, behind = (e) => { for (; e; e = e.parentElement) { const c = rgb(getComputedStyle(e).backgroundColor); if (c[3] > .9) return c; } return [255, 255, 255]; };
+          return [...document.querySelectorAll(".sheet *")].filter((e) => e.offsetParent && [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())).map((e) => { const a = lum(rgb(getComputedStyle(e).color).slice(0, 3)), b = lum(behind(e).slice(0, 3)); return [e.textContent.slice(0, 16), +((Math.max(a, b) + .05) / (Math.min(a, b) + .05)).toFixed(2)]; }).filter(([, ratio]) => ratio < 3.9); });
+        assert.deepEqual(bad, [], name + " in light");
+        await shot("light-" + name);
+        await run(() => dismiss());
+      }
       await run(() => { go(0); });
       await see(T("bot-entry"));
       await shot("light-home");

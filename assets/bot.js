@@ -60,11 +60,13 @@ function paintFace(h) {
   if (!h.bot) return;
   const mood = botMood(h);
   for (const face of main.querySelectorAll('.botFace[data-host="' + CSS.escape(h.id) + '"]')) if (face.dataset.mood !== mood) face.dataset.mood = mood;
+  // A face that was just painted gets its eyes before it is seen.
+  clearTimeout(botRest);
   botLook();
 }
 // One clock moves the eyes of the face on screen, so a repaint never starts a movement again.
 const botEyes = [0, 0, 1, 1];
-let botLooking = 0, botHop = 0, botWas = "";
+let botLooking = 0, botRest = 0, botHop = 0, botWas = "";
 function botLook() { if (!botLooking) botLooking = requestAnimationFrame(lookStep); }
 function lookStep(t) {
   botLooking = 0;
@@ -83,7 +85,7 @@ function lookStep(t) {
   for (const eye of face.children) eye.style.transform = "translate(" + (botEyes[0] * size).toFixed(2) + "px," + (botEyes[1] * size).toFixed(2) + "px) scale(" + botEyes[3].toFixed(3) + "," + Math.max(.08, botEyes[2] * lid).toFixed(3) + ")";
   // A face at rest costs no frames until its next blink.
   if (moving || hops || shuts) botLook();
-  else if (!still) { botLooking = -1; setTimeout(() => { botLooking = 0; botLook(); }, Math.min(400, 4700 - blink)); }
+  else if (!still) { clearTimeout(botRest); botRest = setTimeout(botLook, Math.min(400, 4700 - blink)); }
 }
 
 // ---- data ----
@@ -545,7 +547,7 @@ let botTicks = 0;
 function sayLine(h) {
   const b = h.bot, live = b.tasks.filter((t) => t.view.live), t = live[botTicks % (live.length || 1)];
   if (b.answering || b.sending.some((m) => !m.failed && !m.task)) return "正在想…";
-  if (b.waiting.length) return b.waiting.length + " 件在等你回话 ↑";
+  if (b.waiting.length) return b.waiting.length + (b.decisions.some((d) => d.status === "pending" && d.kind === "choice") ? " 件在等你回话 ↑" : " 件等你点 ↑");
   return t ? t.title + "：" + t.view.words : "有事叫我";
 }
 function paintSay(h) {
@@ -613,7 +615,7 @@ function paintWhole(h, data, html) {
 const botContext = (h) => Promise.all([botCall(h, "persona.list"), botCall(h, "bot.context")]).then(([persona, context]) => ({ ...persona, ...context }));
 const botPages = {
   chat: {
-    frame: (h) => '<header class="botTop">' + backButton() + tbtn("bot-about", botFace(28) + "<b>Bot</b>", () => pushBot("bot"), "botName", "Bot 的性格和记忆") + '<span class="grow"></span>' +
+    frame: (h) => '<header class="botTop">' + backButton() + tbtn("bot-about", "<b>Bot</b>" + icon("chevron-right"), () => pushBot("bot"), "botName still", "Bot 的性格和记忆") + '<span class="grow"></span>' +
       tbtn("projects-open", icon("folder"), () => pushBot("projects"), "round", "项目") + tbtn("schedule-open", icon("clock"), () => pushBot("schedules"), "round", "定时") + "</header>" + botListHTML("bot-chat") +
       '<div class="botNow">' + botFace(30, h) + tbtn("bot-say", "", () => h.bot.waiting.length ? jumpToWaiting() : workSheet(), "grow clip", "现在在做什么").replace("<button ", '<button id="botSay" ') + tbtn("work-open", "", workSheet, "", "手上的事") + '</div><div id="botScope"></div>' + botComposer("跟 Bot 说…"),
     paint(h, b) {
