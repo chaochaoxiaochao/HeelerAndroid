@@ -16,7 +16,7 @@ Connect directly over SSH to [Herdr TUI](https://herdr.dev/tui/), [Herdr Core / 
 
 English | [简体中文](./README-zh.md)
 
-[Live Demo](#live-demo) · [Screenshots](#screenshots) · [Key Features](#key-features) · [Quick Start](#quick-start) · [Download and Build](#download-and-build) · [Credits and Upstream iOS](#credits-and-upstream-ios) · [License](#license)
+[Live Demo](#live-demo) · [Screenshots](#screenshots) · [Bot](#bot) · [Key Features](#key-features) · [Quick Start](#quick-start) · [Download and Build](#download-and-build) · [Credits and Upstream iOS](#credits-and-upstream-ios) · [License](#license)
 
 </div>
 
@@ -53,10 +53,26 @@ English | [简体中文](./README-zh.md)
 
 </details>
 
+## Bot
+
+Heeler Android includes a dedicated mobile UI for **[Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.md)** (0.2+) over your existing SSH host connection—no extra host entry or open port required.
+
+| Bot Chat &amp; Action Cards | Bot Activity &amp; History | Task Detail &amp; Decisions |
+| :---: | :---: | :---: |
+| <img src="docs/images/bot-chat.png" width="240" alt="Bot chat with animated face, live status bar, and one-tap merge/decision cards" /> | <img src="docs/images/bot-activity.png" width="240" alt="Bot activity page grouping waiting, running, scheduled, and finished tasks with Persona and Schedule shortcuts" /> | <img src="docs/images/bot-task.png" width="240" alt="Bot task detail page showing state, decisions Bot made with overturn, Git diff link, and live partner terminal jump" /> |
+
+- **One-Tap Setup &amp; Updates**: If a host has Pi and Herdr without Pi Bot, **Install Bot** installs and starts the service from your phone; an older 0.1.0 service can be updated in place.
+- **Chat &amp; Action Cards**: Dispatch tasks in one sentence, retry failed model calls without retyping, attach photos/files, and merge into local `main`, send back, choose options, or approve held `git push` / recursive delete commands directly on cards.
+- **Task Detail, Diff &amp; Partner Terminal**: Follow multi-step progress, review or overturn decisions the bot made for you, inspect unified Git diffs, send follow-up instructions to a live task, or jump straight into the partner's live Herdr terminal.
+- **Activity, Schedules &amp; Swipe-to-Delete**: Tap the top-right list icon for **Bot Activity** (grouped into waiting, running, scheduled, and finished tasks) and the clock icon inside for **Schedules** (toggle or create by chat). Swipe left or long-press on finished tasks and schedules to delete them (deleting a task removes only its Bot ledger record and never deletes files or Git branches on disk).
+- **Persona &amp; Preferences on Phone**: Tap the sparkles icon in **Bot Activity** to edit `SOUL.md`, `USER.md`, and `AGENTS.md` directly on your phone (takes effect on the next message, with conflict protection against concurrent computer edits).
+- **Isolated File Preview**: HTML pages, images, and text files created by the bot open in a separate `WebView` with no `Android` bridge and isolated per-file origins.
+- **Lockscreen &amp; Super Island**: With host push enabled, waiting cards trigger high-priority notifications and active Bot tasks (with phase and step progress) appear on the live lockscreen card and Android 16 / HyperOS Super Island.
+
 ## Key Features
 
 - **Multi-Host Agent Console**: Aggregates coding agents across your machines (Claude Code, Codex, Pi, Gemini, OpenCode, Grok, OMP, Devin, Droid, Agy, and more) sorted by status rings (Waiting / Running / Done / Idle). Supports pinning agents and workspaces, swipe-to-close panes, multi-select host/status filters, and a per-host **3-row left/right field editor**.
-- **Bot**: If a host runs [Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.md), it appears at the top of the Agent page over the same SSH connection; there is no second host to add. If the host has Pi and Herdr but no bot, **Install Bot** sets it up with one tap. Say one sentence to dispatch work, then merge, send back, choose or allow a push on cards. Task pages show the steps, the changes, what the bot decided for you, and the partner's live terminal. Pages, pictures and texts the bot made open in the app, apart from its own data, and you can change the bot's personality. Needs Pi Bot 0.2; an older one can be updated from here. Host push subscriptions also notify you when a task waits for you.
+- **Bot Console**: Built-in mobile frontend for [Pi Bot 0.2+](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.md) over the same SSH connection—see [Bot](#bot) above for chat cards, task details, schedules, persona editing, isolated file previews, and Super Island / lockscreen live status.
 - **Live Terminal and Dual Input Modes**:
   - Built on xterm.js 6.0.0 (with a local CJK IME fast-commit fix), supporting **Direct Input**, **Inline Composer (draft-then-send)**, and a **6-row full terminal keyboard**, plus 30 dark/light themes, JetBrains Mono / IBM Plex Mono fonts, and pinch-to-zoom.
   - Supports touch scrolling with momentum across all input modes, long-press text selection and copy, a draggable right-edge jump tab for sent prompts, and syncing Herdr's `done` marker via `agent.focus` when opening a completed agent.
