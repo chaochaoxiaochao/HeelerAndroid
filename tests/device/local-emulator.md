@@ -138,7 +138,21 @@ Run every row that overlaps your change:
 
 ---
 
-## 6. Automated Regression Gate
+## 6. Bot and Update Suites
+
+Both run by themselves on `emulator-5554`, start it when needed, bring their own `sshd`, service and data, and remove them again. They write screenshots to `build/ui-review/` and their cases to the path in `RESULT`.
+
+```bash
+bash tests/device/bot-e2e.sh      # real APK, SSH, service, Herdr and Pi; scripted models
+bash tests/device/update-e2e.sh   # a fake GitHub Release, real packages, the real installer
+node tests/device/film.mjs        # films and stills of the face, progress and cards, in dark, light and small
+```
+
+The Bot suite needs a pi-toolkit checkout: `PI_BOT_DIR` names its `packages/pi-bot`, by default `../pi-toolkit-bot/packages/pi-bot`. Their `sshd` sets another `HOME`, and they refuse to go on when that does not work: otherwise the app would reach your own Bot. Use one `adb` for everything; a client and a server of different versions lose the serial in `adb forward`. The emulator cannot show what a vendor such as Xiaomi adds to the installer.
+
+---
+
+## 7. Automated Regression Gate
 
 Run affected Playwright suites against local Chrome before reporting done:
 

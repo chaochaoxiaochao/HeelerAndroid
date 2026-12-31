@@ -141,3 +141,5 @@ time { font-variant-numeric:tabular-nums; }
 /* Lying on its side a phone is as low as a few lines: leave the height to the list. */
 @media (max-height:430px) and (orientation:landscape) { .botTop { padding:3px 12px; } .botNow { min-height:36px; padding:0 14px; } #botFlow { display:none; } .botComposer { margin:2px 12px 4px; padding:2px 5px; } }
 .botPage :is(.botCard,.botPanel) .green { color:var(--bot-add); } .botPage :is(.botCard,.botPanel) .red { color:var(--bot-del); }
+/* A sheet over cards full of text must not let them shine through. */
+.sLight .botPage ~ #overlay .sheet { background:#ebebf0; }

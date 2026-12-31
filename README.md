@@ -55,24 +55,26 @@ English | [简体中文](./README-zh.md)
 
 ## Bot
 
-Heeler Android includes a dedicated mobile UI for **[Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.md)** (0.2+) over your existing SSH host connection—no extra host entry or open port required.
+Heeler Android is the phone side of **[Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.md)**, over your existing SSH connection: no extra host entry, no open port. You talk to one bot; it gives each thing to an agent of its own on your computer.
 
-| Bot Chat &amp; Action Cards | Bot Activity &amp; History | Task Detail &amp; Decisions |
+| Chat | Questions with their context | What is in hand |
 | :---: | :---: | :---: |
-| <img src="docs/images/bot-chat.png" width="240" alt="Bot chat with animated face, live status bar, and one-tap merge/decision cards" /> | <img src="docs/images/bot-activity.png" width="240" alt="Bot activity page grouping waiting, running, scheduled, and finished tasks with Persona and Schedule shortcuts" /> | <img src="docs/images/bot-task.png" width="240" alt="Bot task detail page showing state, decisions Bot made with overturn, Git diff link, and live partner terminal jump" /> |
+| <img src="docs/images/bot-chat.png" width="240" alt="Bot chat: one sentence became three tasks, each with progress and time" /> | <img src="docs/images/bot-asks.png" width="240" alt="Question cards that say why they ask and what each choice leads to" /> | <img src="docs/images/bot-work.png" width="240" alt="Sheet with every task, its steps and a button to its terminal" /> |
 
-- **One-Tap Setup &amp; Updates**: If a host has Pi and Herdr without Pi Bot, **Install Bot** installs and starts the service from your phone; an older 0.1.0 service can be updated in place.
-- **Chat &amp; Action Cards**: Dispatch tasks in one sentence, retry failed model calls without retyping, attach photos/files, and merge into local `main`, send back, choose options, or approve held `git push` / recursive delete commands directly on cards.
-- **Task Detail, Diff &amp; Partner Terminal**: Follow multi-step progress, review or overturn decisions the bot made for you, inspect unified Git diffs, send follow-up instructions to a live task, or jump straight into the partner's live Herdr terminal.
-- **Activity, Schedules &amp; Swipe-to-Delete**: Tap the top-right list icon for **Bot Activity** (grouped into waiting, running, scheduled, and finished tasks) and the clock icon inside for **Schedules** (toggle or create by chat). Swipe left or long-press on finished tasks and schedules to delete them (deleting a task removes only its Bot ledger record and never deletes files or Git branches on disk).
-- **Persona &amp; Preferences on Phone**: Tap the sparkles icon in **Bot Activity** to edit `SOUL.md`, `USER.md`, and `AGENTS.md` directly on your phone (takes effect on the next message, with conflict protection against concurrent computer edits).
-- **Isolated File Preview**: HTML pages, images, and text files created by the bot open in a separate `WebView` with no `Android` bridge and isolated per-file origins.
-- **Lockscreen &amp; Super Island**: With host push enabled, waiting cards trigger high-priority notifications and active Bot tasks (with phase and step progress) appear on the live lockscreen card and Android 16 / HyperOS Super Island.
+- **One-tap setup and updates**: when a host has Pi and Herdr but no bot, **安装 Bot** installs and starts it. When the versions of app and bot do not match, the app says which side to update.
+- **Where your words go**: under a sentence stands the task it went to, and whether it goes on or is new. **改** moves it. An unclear “stop” stops nothing and asks which one.
+- **Cards**: agents ask you directly, with the reason and the consequences, and the answer stays readable and changeable. Results show the finding, the picture or the changes. Merging and pushing need one tap each.
+- **Tasks**: steps, helpers and a running time; type to the agent, open its live Herdr terminal, sum up its session or start a new one, or go on after it is done.
+- **Projects, schedules, personality**: a project shows its tasks, the rules in its `AGENTS.md` and what the bot remembers only there. Behind the name **Bot** are how it talks, what it remembers, its context and its files.
+- **Lost connection**: words that were not confirmed stay on the phone, also when the app is closed, and are never sent twice.
+- **Isolated file preview**: pages, pictures and text open in a separate `WebView` without the `Android` bridge.
+- **Lockscreen and Super Island**: with host push on, waiting cards notify you, and running tasks appear on the live card.
 
 ## Key Features
 
 - **Multi-Host Agent Console**: Aggregates coding agents across your machines (Claude Code, Codex, Pi, Gemini, OpenCode, Grok, OMP, Devin, Droid, Agy, and more) sorted by status rings (Waiting / Running / Done / Idle). Supports pinning agents and workspaces, swipe-to-close panes, multi-select host/status filters, and a per-host **3-row left/right field editor**.
-- **Bot Console**: Built-in mobile frontend for [Pi Bot 0.2+](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.md) over the same SSH connection—see [Bot](#bot) above for chat cards, task details, schedules, persona editing, isolated file previews, and Super Island / lockscreen live status.
+- **Bot Console**: the phone side of [Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.md) over the same SSH connection; see [Bot](#bot).
+- **Updates itself**: **设置 → 检查更新** looks for a new GitHub Release and installs it, by default through a connected computer.
 - **Live Terminal and Dual Input Modes**:
   - Built on xterm.js 6.0.0 (with a local CJK IME fast-commit fix), supporting **Direct Input**, **Inline Composer (draft-then-send)**, and a **6-row full terminal keyboard**, plus 30 dark/light themes, JetBrains Mono / IBM Plex Mono fonts, and pinch-to-zoom.
   - Supports touch scrolling with momentum across all input modes, long-press text selection and copy, a draggable right-edge jump tab for sent prompts, and syncing Herdr's `done` marker via `agent.focus` when opening a completed agent.
@@ -145,6 +147,8 @@ npx -y heeler-pair@0.1.0
 ### Download from GitHub Releases (Recommended)
 
 Go to **[GitHub Releases](https://github.com/chaochaoxiaochao/HeelerAndroid/releases)** to download the latest signed release `.apk` along with `SHA256SUMS` and release notes.
+
+Once a version with **检查更新** (0.3.0-bot.1 or later) is installed, the app updates itself. A connected computer downloads the package with `curl` and hands it over through SSH, so the phone needs no access to GitHub; the phone downloads by itself only when no computer can. The app checks the SHA-256, the signer and the version before it asks Android to install, and keeps no package afterwards. Android asks you to allow Heeler to install apps the first time; some vendors, such as Xiaomi, add a check of their own. A stable version is offered stable releases only, a `-bot.N` version also prereleases.
 
 ### Download CI Development Builds
 

@@ -55,24 +55,26 @@
 
 ## Bot
 
-Heeler Android 内置了 **[Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.zh-CN.md)**（0.2 及以上）的手机端完整界面，直接复用已有的 SSH 主机连接，不用单独添加主机，也不用对外开端口。
+Heeler Android 是 **[Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.zh-CN.md)** 的手机端，直接用已有的 SSH 连接，不用单独添加主机，也不用对外开端口。你只跟一个 Bot 说话，它把每件事分给电脑上的一个 Agent。
 
-| Bot 对话与操作卡片 | Bot 的动态与历史 | 任务详情与决定 |
+| 聊天 | 带上下文的提问 | 手上的事 |
 | :---: | :---: | :---: |
-| <img src="docs/images/bot-chat.png" width="240" alt="Bot 对话页：动态表情、状态摘要栏以及合入与选择卡片" /> | <img src="docs/images/bot-activity.png" width="240" alt="Bot 的动态页：按等你处理、没结束的、定时、结束了的分组展示，右上角可进性格和偏好与定时" /> | <img src="docs/images/bot-task.png" width="240" alt="Bot 任务详情页：展示状态、Bot 替你做的决定（可推翻）、查看改动与直达伙伴实时终端" /> |
+| <img src="docs/images/bot-chat.png" width="240" alt="Bot 聊天页：一句话分成三件事，各有进度和用时" /> | <img src="docs/images/bot-asks.png" width="240" alt="提问卡：写明为什么问、每个选项会怎样" /> | <img src="docs/images/bot-work.png" width="240" alt="手上的事：每件的步骤和进终端的按钮" /> |
 
-- **一键安装与升级**：主机上有 Pi 和 Herdr、还没有 Pi Bot 时，在首页点一下 **安装 Bot** 即可在手机上装好并启动；旧版 0.1.0 服务也可直接在这里一键更新。
-- **对话与操作卡片**：说一句话就能派活，模型报错支持一键重试不重打；支持发照片与文件附件；合入本地 `main`、退回重做、方案选择、允许被拦下的推送或递归删除都在卡片上直接点。
-- **任务详情、改动与实时终端**：查看多步进度、审查或推翻 Bot 替你做的决定、看 Git 改动 Diff、给进行中的任务追加说明，也能一键进入伙伴的实时 Herdr 终端接管。
-- **动态列表、定时与左滑删除**：对话页右上角列表图标进入 **「Bot 的动态」**（分组查看等你处理 / 没结束的 / 定时 / 结束了的），动态页右上角时钟图标进入 **「定时」** 页开关或新建定时。已结束的任务和定时均支持**左滑或长按删除**（删任务只清 Bot 账本记录，不删电脑上的文件或 Git 分支）。
-- **手机端改性格与偏好**：在「Bot 的动态」右上角点星星图标，即可直接编辑 `SOUL.md`、`USER.md`、`AGENTS.md`（保存后下一句话生效，带防电脑端并发修改覆盖保护）。
-- **独立安全预览**：Bot 生成的 HTML 网页、图片与文本在独立 `WebView` 弹窗中打开，不暴露 `Android` 接口且按文件隔离源。
-- **锁屏与超级岛实时状态**：开启主机后台推送后，待处理卡片会弹锁屏高优提醒，进行中与待处理的 Bot 任务（含阶段与多步进度）也会实时并入锁屏实时状态卡与 Android 16 / HyperOS 超级岛。
+- **一键安装和更新**：主机上有 Pi 和 Herdr、还没有 Bot 时，点 **安装 Bot** 就行。App 和 Bot 版本对不上时，会告诉你该更新哪一边。
+- **你的话算在哪件事里**：每句话下面写着归到哪件、是接着做还是新的事，点 **改** 就能换。只说“停”、没说停哪件时，什么都不停，先问你。
+- **卡片**：Agent 直接问你，写明原因和后果，答完还看得到、还能改。结果卡直接显示结论、图片或改动。合入和推送各点一次。
+- **任务**：看步骤、帮手和用时；直接跟它的 Agent 说话，进它的实时 Herdr 终端，整理会话或换新会话，做完了也能接着改。
+- **项目、定时、性格**：项目页有做过的事、`AGENTS.md` 里的规矩，和只在这个项目用的记忆。点顶上的 **Bot** 看说话方式、记住的事、上下文和文件。
+- **断网**：没确认送达的话留在手机上，关掉 App 也在，不会送两次。
+- **独立预览**：网页、图片和文本在单独的 `WebView` 里打开，碰不到 `Android` 接口。
+- **锁屏与超级岛**：开启主机推送后，等你处理的卡片会提醒，进行中的任务显示在实时卡片上。
 
 ## 核心功能
 
 - **多主机 Agent 控制台**：在一个列表中汇总多台电脑上的编程 Agent（Claude Code、Codex、Pi、Gemini、OpenCode、Grok、OMP、Devin、Droid、Agy 等），按「等待回应 / 运行中 / 已完成 / 空闲」状态环排序；支持置顶 Agent 与工作区、左滑关闭窗格、主机/状态多选筛选，以及按主机独立配置的 **3 行左右字段编辑器**。
-- **Bot 控制台**：内置 [Pi Bot 0.2+](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.zh-CN.md) 手机前端，复用同一条 SSH 连接——详见上方 [Bot](#bot) 章节（对话卡片、任务详情与终端、动态与定时左滑删除、性格和偏好编辑、独立安全预览、锁屏与超级岛实时状态）。
+- **Bot 控制台**：[Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.zh-CN.md) 的手机端，用同一条 SSH 连接，见上方 [Bot](#bot)。
+- **自己更新**：在 **设置 → 检查更新** 查 GitHub 上有没有新版并安装，默认由连着的电脑下载。
 - **实时终端与双输入模式**：
   - 基于 xterm.js 6.0.0（含中文 IME 快速提交补丁），支持 **直接输入**、**内嵌输入框（先写后发）** 与 **六排终端全键盘**，以及 30 套深/浅配色、JetBrains Mono / IBM Plex Mono 字体和双指缩放。
   - 支持触控上下滑动与惯性滚动、长按划词复制、右侧消息跳转浮窗（可长按拖动停靠），以及打开已完成 Agent 时通过 `agent.focus` 同步清除 Herdr 的 `done` 标记。
@@ -145,6 +147,8 @@ npx -y heeler-pair@0.1.0
 ### 从 GitHub Releases 下载安装包（推荐）
 
 前往 **[Releases 页面](https://github.com/chaochaoxiaochao/HeelerAndroid/releases)** 下载最新版本的签名 `.apk` 安装包（附 `SHA256SUMS` 校验与版本变更说明）。
+
+装上带 **检查更新** 的版本（0.3.0-bot.1 及以后）后，App 就能自己更新。默认由连着的电脑用 `curl` 下载，再经 SSH 传到手机，手机不用能访问 GitHub；电脑下不了，手机才自己下载。安装前会核对 SHA-256、签名和版本，装完不留安装包。第一次 Android 会让你允许 Heeler 安装应用；小米等厂商可能还有自己的检查。正式版只收正式版，`-bot.N` 版也收测试版。
 
 ### 从 GitHub Actions 下载开发构建
 
