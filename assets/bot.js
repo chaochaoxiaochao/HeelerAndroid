@@ -372,8 +372,13 @@ async function deliverToBot(h, message) {
 const botDots = '<span class="botTyping"><i></i><i></i><i></i></span>';
 const botTick = (text) => '<div class="botTick">' + icon("check") + "<span>" + esc(text) + "</span></div>";
 const linkRow = (html, fn, label) => btn('<span class="grow">' + html + "</span>" + icon("chevron-right"), fn, "botLink", label);
-const botFiles = (t) => t.diff.files + " 个文件 " + diff({ diff: [t.diff.added, t.diff.removed] });
-const checkLine = (t) => t.check?.ok ? "检查通过：" + t.check.command : "";
+const botFiles = (t) => !t.diff.files && t.repos?.length ? t.repos.length + " 个仓库有改动" : t.diff.files + " 个文件 " + diff({ diff: [t.diff.added, t.diff.removed] });
+const checkLine = (t) => t.check?.ok ? "检查通过：" + t.check.command + (t.check.replaces ? "（换掉了 " + t.check.replaces + "）" : t.check.added ? "（伙伴新补的，合入后一直用）" : "") : "";
+/** What nobody has checked. Said on the card, without a tick. */
+const uncheckedLine = (t) => [
+  t.check?.later ? "检查是这个任务开始后才加的，合入前会跑" : t.check || !t.diff.files ? "" : "这个项目还没有自动检查，只靠审查",
+  t.repos?.length ? "里面 " + t.repos.length + " 个仓库的改动没有自动检查" : "",
+].filter(Boolean).map((line) => '<p class="botReason">' + line + "</p>").join("");
 const reviewLine = (t) => lastReport(t)?.final ? "总审通过" : t.review ? "审查做过了" + (t.review.summary ? "：" + t.review.summary : "") : "";
 const ownDecisions = (t) => t.decisions.filter((d) => d.by === "bot");
 
@@ -381,7 +386,7 @@ function mergeCard(t) {
   const key = mergeKey(botView.host, t), seen = lastReport(t) ? { report: lastReport(t).id } : {}, mine = ownDecisions(t).filter((d) => d.status === "answered").length;
   return '<section class="botCard' + (t.merging ? " calm" : "") + '" data-testid="card-merge" data-task-id="' + t.id + '"><h2>' + esc(t.title) + "</h2>" +
     '<p class="botSummary selectable">' + esc(lastReport(t)?.summary || "") + "</p>" +
-    [checkLine(t), reviewLine(t)].filter(Boolean).map(botTick).join("") +
+    [checkLine(t), reviewLine(t)].filter(Boolean).map(botTick).join("") + uncheckedLine(t) +
     (t.notice ? '<p class="botNotice">' + esc(t.notice) + "</p>" : "") +
     '<div class="botLinks">' + (mine ? linkRow("替你定了 " + mine + " 件事", () => pushBot("task", t.id)) : "") +
     linkRow(botFiles(t), () => pushBot("diff", t.id), "看改动") + "</div>" +
@@ -520,7 +525,8 @@ const botPages = {
         else mount(bar, '<span class="botLine clip">' + words + "</span>" + (live ? tbtn("bot-stop-all", "全部停下", stopAllSheet) : ""));
       }
       const items = chatItems(b);
-      if (!items.length && b.chatLoaded) items.push(botItem("empty", 1, () => '<div class="empty">' + botAvatar("large", botMood(h), h.id) + "<b>说一句话就能派活</b><p>Bot 会找到项目、启动伙伴、盯进度，需要你定的事会出现在这里。</p></div>"));
+      if (!items.length && b.chatLoaded) items.push(botItem("empty", b.projects === 0, () => '<div class="empty">' + botAvatar("large", botMood(h), h.id) + (b.projects === 0 ? "<b>先说要管哪些项目</b><p>例如“管 ~/code/shop”，或者“新建一个叫 notes 的项目”。Bot 只动你说过的目录。</p></div>"
+        : "<b>说一句话就能派活</b><p>Bot 会找到项目、启动伙伴、盯进度，需要你定的事会出现在这里。</p></div>")));
       botReconcile(box, items);
       if (botView.focus && b.loaded) {
         const card = botRows(box).find((el) => el.dataset.key === botView.focus);
@@ -556,7 +562,7 @@ const botPages = {
           (d.status === "overturned" ? "<em>已推翻</em>" : botLive(t) ? tbtn("task-overturn", "推翻", () => overturnSheet(d), "blue", "推翻：" + d.question, { "decision-id": d.id }) : "") + "</div>").join("") + "</section>")] : []),
         ...(t.review || report?.final ? [botItem("review", [t.review, report?.final, report?.summary], () => '<section class="botPanel"><h3>' + (report?.final ? "总审" : "审查做过了") + '</h3><p class="selectable">' +
           esc(report?.final ? report.summary : t.review.summary || "另一个 Agent 看过这次改动。") + "</p></section>")] : []),
-        ...(t.branch ? [botItem("files", t.diff, () => '<section class="botPanel">' + tbtn("task-diff", '<span class="grow">' + (t.diff.files ? botFiles(t) : "还没有改动") + '</span><span class="blue">看改动</span>' + icon("chevron-right"), () => pushBot("diff", id), "botLink") + "</section>")] : []),
+        ...(t.branch ? [botItem("files", [t.diff, t.repos], () => '<section class="botPanel">' + tbtn("task-diff", '<span class="grow">' + (t.diff.files || t.repos?.length ? botFiles(t) : "还没有改动") + '</span><span class="blue">看改动</span>' + icon("chevron-right"), () => pushBot("diff", id), "botLink") + "</section>")] : []),
         botItem("goal", t.goal, () => '<div class="botFrom">' + botAvatar("small") + '由 Bot 发出</div><div class="botSaid goal selectable">' + esc(t.goal) + "</div>"),
         ...talk.map((m) => botItem("m-" + m.id, m, () => botSaid(m))),
         // What the user just wrote shows at once, until the conversation has it.
@@ -662,10 +668,63 @@ async function openBotTerminal(h, id) {
 }
 setInterval(() => { if (current?.host.parent && current.host.online && !document.hidden) botPanes(current.host.parent).catch(() => {}); }, 6000);
 
+// ---- getting the bot onto a computer ----
+const botPackage = "npm:@maxiaochao/pi-bot";
+// One script installs, updates and restarts. It goes on when the phone disconnects, so its output is in a file.
+const botInstall = () => {
+  const script = 'b="$HOME/.pi/agent/npm/node_modules/@maxiaochao/pi-bot/bin/pi-bot"\n' +
+    'if { if test -e "$b"; then pi update ' + botPackage + "; else pi install " + botPackage + '; fi; } && node "$b" install; then echo __DONE__; else echo __FAILED__; fi\n';
+  return 'd="$HOME/.cache/pi-bot-install"; mkdir -p "$d"; if ! { test -e "$d/pid" && kill -0 "$(cat "$d/pid")" 2>/dev/null; }; then ' +
+    "printf %s " + quote(script) + ' > "$d/run"; : > "$d/log"; ' +
+    // The login shell knows where pi, node and herdr are.
+    'nohup setsid "${SHELL:-/bin/bash}" -lic "bash \\"$d/run\\"" </dev/null >"$d/log" 2>&1 & echo $! > "$d/pid"; fi';
+};
+const botInstallLog = 'tail -c 6000 "$HOME/.cache/pi-bot-install/log"';
+const offersBot = (h) => h.online && !h.bot && h.botOffer && hostVisible(h) && !h.demo && localStorage["noBot." + h.id] !== "1";
+function botSetup(h) {
+  const has = !!h.bot;
+  sheet(has ? "更新 Bot" : "安装 Bot",
+    '<div class="botSetup">' + botAvatar("large", has ? "idle" : "listen") + "</div><p>" + (has ? "会更新到最新版并重启 Bot。正在干活的伙伴不受影响。"
+      : "会在「" + esc(h.name) + "」上装一个常驻的小服务，电脑开着就能接活。派活会用你在 Pi 里登录的模型额度。") + "</p>" +
+    '<p class="sub selectable">pi ' + (has ? "update " : "install ") + botPackage + "<br>pi-bot install</p>" +
+    tbtn("bot-install", has ? "更新" : "安装", () => runBotSetup(h), "primary") +
+    (has ? btn("取消", dismiss, "plain") : btn("不用，别再提示", () => { localStorage["noBot." + h.id] = "1"; dismiss(); refresh(); }, "plain")));
+}
+async function runBotSetup(h) {
+  const title = h.bot ? "正在更新 Bot" : "正在安装 Bot";
+  sheet(title, '<div class="botSetup">' + botAvatar("large", "working") + '</div><p role="status">一般不到一分钟。关掉这个页面也会继续装。</p><pre class="botLog selectable"></pre>');
+  const panel = $(".sheet"), failed = (text) => {
+    if (!panel.isConnected) return toast("Bot 没有装好");
+    sheet("没有装好", '<div class="botSetup">' + botAvatar("large", "off") + '</div><pre class="botLog selectable">' + esc(text) + "</pre>" + btn("再试一次", () => runBotSetup(h), "primary"));
+  };
+  let log = "";
+  try {
+    await exec(h, botInstall());
+    for (let i = 0; i < 150; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      // A lost connection does not stop the installation; ask again.
+      log = await exec(h, botInstallLog).catch(() => log);
+      const lines = log.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").split("\n").filter((line) => line.trim() && !/no job control|cannot set terminal process group|^To run a command as administrator|^See "man sudo_root"/.test(line));
+      if (panel.isConnected) panel.querySelector(".botLog").textContent = lines.slice(-4).join("\n");
+      if (lines.includes("__FAILED__")) return failed(lines.filter((line) => line !== "__FAILED__").slice(-8).join("\n"));
+      if (!lines.includes("__DONE__")) continue;
+      delete localStorage["noBot." + h.id];
+      for (let j = 0; j < 30; j++) {
+        const ready = await botCall(h, "bot.overview").then((x) => x.ready, () => false);
+        if (ready) { noteBot(h, true); await readBot(h).catch(() => {}); if (panel.isConnected) { dismiss(); openBot(h); } else toast("Bot 装好了"); return; }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+      return failed("服务已经装好，但 Bot 的对话没有启动。\n在电脑上看原因：journalctl --user -u pi-bot -n 30\n常见的是模型没有登录，模型写在 ~/.pi/agent/pi-bot.json。");
+    }
+    failed(log.slice(-600) || "等了 5 分钟还没有装完");
+  } catch (e) { failed(e.message || String(e)); }
+}
+
 // ---- home ----
 function botHome() {
   const owners = hosts.filter((h) => h.online && h.bot && hostVisible(h));
-  if (!owners.length) return "";
+  const offers = hosts.filter(offersBot).map((h) => tbtn("bot-offer", botAvatar("", "sleep") + '<span class="grow clip"><b>安装 Bot</b><small class="clip">说一句话，它在「' + esc(h.name) + "」上派活、盯进度</small></span>" + arrow, () => botSetup(h), "botEntry", "安装 Bot")).join("");
+  if (!owners.length) return offers;
   let rows = "";
   const entries = owners.map((h) => {
     const b = h.bot, waits = botWaits(b), first = waits.at(-1);
@@ -678,5 +737,5 @@ function botHome() {
       '<span class="botEnd"><small>' + (at ? botClock(at) : "") + "</small>" + (waits.length ? '<em data-testid="bot-badge" aria-label="' + waits.length + ' 件事等你处理">' + waits.length + "</em>" : "") + "</span>",
       () => openBot(h), "botEntry", "Bot");
   }).join("");
-  return entries + (rows && '<h3 class="botSection">Bot 派的任务</h3>' + rows);
+  return entries + offers + (rows && '<h3 class="botSection">Bot 派的任务</h3>' + rows);
 }

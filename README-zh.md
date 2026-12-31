@@ -56,7 +56,7 @@
 ## 核心功能
 
 - **多主机 Agent 控制台**：在一个列表中汇总多台电脑上的编程 Agent（Claude Code、Codex、Pi、Gemini、OpenCode、Grok、OMP、Devin、Droid、Agy 等），按「等待回应 / 运行中 / 已完成 / 空闲」状态环排序；支持置顶 Agent 与工作区、左滑关闭窗格、主机/状态多选筛选，以及按主机独立配置的 **3 行左右字段编辑器**。
-- **Bot**：主机上装了 [Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.zh-CN.md) 时，它会出现在 Agent 页最上面，用的是同一个 SSH 连接，不用再添加一台主机。说一句话就能派活，合入、退回、选择、允许推送都在卡片上点。任务页能看步骤、改动、bot 替你定的事，也能进伙伴的实时终端。开了主机推送订阅后，有事等你时也会通知。
+- **Bot**：主机上装了 [Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.zh-CN.md) 时，它会出现在 Agent 页最上面，用的是同一个 SSH 连接，不用再添加一台主机。主机上有 Pi 和 Herdr、还没有 bot 时，点一下“安装 Bot”就能装好。说一句话就能派活，合入、退回、选择、允许推送都在卡片上点。任务页能看步骤、改动、bot 替你定的事，也能进伙伴的实时终端。开了主机推送订阅后，有事等你时也会通知。
 - **实时终端与双输入模式**：
   - 基于 xterm.js 6.0.0（含中文 IME 快速提交补丁），支持 **直接输入**、**内嵌输入框（先写后发）** 与 **六排终端全键盘**，以及 30 套深/浅配色、JetBrains Mono / IBM Plex Mono 字体和双指缩放。
   - 支持触控上下滑动与惯性滚动、长按划词复制、右侧消息跳转浮窗（可长按拖动停靠），以及打开已完成 Agent 时通过 `agent.focus` 同步清除 Herdr 的 `done` 标记。

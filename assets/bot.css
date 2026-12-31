@@ -195,3 +195,6 @@ main.botPage { display:flex; flex-direction:column; padding:0; overflow:hidden; 
   .botTrack .running i::after { width:100%; opacity:.5; }
   .botAvatar, .botAvatar :is(i,u), .botTyping i, .botPulse::after, .botTrack i::after, .botNew svg, .botGo, .botSwitch, .botSwitch::after, .botPage button, .botEntry { animation:none !important; transition:none !important; }
 }
+.botSetup { display:flex; justify-content:center; margin:14px 0 6px; }
+.botLog { min-height:1.4em; margin:8px 0 14px; padding:10px 12px; border-radius:12px; background:var(--bg); color:var(--muted); font:12px/1.5 monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+.botLog:empty { visibility:hidden; }

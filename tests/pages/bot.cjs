@@ -16,7 +16,7 @@ function installBridge() {
     check: null, review: null, messages: [], createdAt: at, updatedAt: at, ...more,
   });
   const f = window.fixture = {
-    calls: [], failed: 0, seq: 5, chat: 1, waiting: [], bot: true, plain: location.search === "?plain",
+    calls: [], failed: 0, seq: 5, chat: 1, waiting: [], bot: location.search !== "?install", plain: location.search === "?plain", install: [],
     messages: [
       {id: "a", role: "user", text: "商城的优惠券叠加算错了，看下", at},
       {id: "b", role: "assistant", text: "好，在 **shop-api** 里开始查了。", at: at + 1},
@@ -75,7 +75,8 @@ function installBridge() {
       if (op !== "coreRpc" || p.method !== "events.wait") f.calls.push([op, p.method || p.cmd || "", p]);
       if (op === "list") return ok({pub: "test", hosts: [{id: "pc", name: "电脑", addr: "pc", user: "u"}]});
       if (op === "connect") return ok({home: "/home/u", lastGit: Date.now(), socket: "/home/u/.config/herdr/herdr.sock"});
-      if (op === "exec" && p.cmd.includes("list-panes")) return ok("__HERDR__\n" + (f.bot && !f.plain ? "__BOT__\n" : ""));
+      if (op === "exec" && p.cmd.includes("list-panes")) return ok("__HERDR__\n" + (f.plain ? "" : f.bot ? "__BOT__\n" : "__NOBOT__\n"));
+      if (op === "exec" && p.cmd.includes("pi-bot-install/log")) { const log = f.install.shift(); if (log?.includes("__DONE__")) f.bot = true; return log === undefined ? no("lost") : ok(log); }
       if (op === "exec") return ok("");
       if (op === "rpc" && p.method === "session.snapshot") return ok(p.socket ? pane("w9:p3", "w9", "term9", "伙伴") : pane("w1:p1", "w1", "term1", "search-ranking"));
       if (op === "rpc") return ok({read: {text: ""}});
@@ -116,6 +117,26 @@ function installBridge() {
     assert.equal(await p.locator(".botSection").count(), 0);
     console.log("PASS A host without a bot looks as before");
 
+    await p.goto("https://heeler.invalid/index.html?install");
+    await see(T("bot-offer"));
+    assert.match(await text(T("own-agent-row")), /search-ranking/, "own agents stay on the page");
+    await shot("install-offer");
+    await tap(T("bot-offer"));
+    await shot("install-ask");
+    assert.equal(await p.evaluate(() => fixture.calls.filter((c) => c[1].includes("pi-bot-install")).length), 0, "nothing runs before the user agrees");
+    await p.evaluate(() => { fixture.install = ["缺少 git。装好后再试\n__FAILED__\n"]; });
+    await tap(T("bot-install"));
+    await p.getByText("没有装好").waitFor();
+    assert.match(await text(".botLog"), /缺少 git/);
+    assert.doesNotMatch(await text(".botLog"), /__FAILED__/);
+    await p.evaluate(() => { fixture.install = ["Installing npm:@maxiaochao/pi-bot...\n", "Installed\n已安装并启动\n__DONE__\n"]; });
+    await p.getByText("再试一次").click();
+    await p.getByText("Installing npm").waitFor();
+    await shot("install-running");
+    await p.locator(T("card-merge")).first().waitFor({timeout: 10000});
+    console.log("PASS A computer without the bot gets it with one tap");
+    await p.evaluate(() => localStorage.clear());
+
     await p.goto("https://heeler.invalid/index.html");
     await see(T("bot-task-row"));
     assert.equal(await text(T("bot-badge")), "3");
@@ -140,6 +161,8 @@ function installBridge() {
     assert.match(await text(confirm), /git push origin HEAD:refs\/heads\/next/);
     assert.equal(await p.locator(confirm + " " + T("merge-confirm")).count(), 0);
     await p.locator(merge).scrollIntoViewIfNeeded(); await shot("chat-merge");
+    assert.deepEqual(await p.evaluate(() => [{diff: {files: 1}, check: null}, {diff: {files: 1}, check: {ok: true}}, {diff: {files: 0}, check: null, repos: [{}]}, {diff: {files: 1}, check: {later: true}}].map((t) => uncheckedLine(t).replace(/<[^>]+>/g, ""))),
+      ["这个项目还没有自动检查，只靠审查", "", "里面 1 个仓库的改动没有自动检查", "检查是这个任务开始后才加的，合入前会跑"]);
     await p.locator(T("card-choice")).scrollIntoViewIfNeeded(); await shot("chat-choice");
     await p.locator(confirm).scrollIntoViewIfNeeded(); await shot("chat-confirm");
     console.log("PASS Conversation shows merge, choice, confirm cards and the forward note");

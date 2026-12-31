@@ -313,6 +313,7 @@ function refreshHostDetails() {
     card(btn('<span class="grow">Heeler 插件<small' + (h.pluginMissing ? ' class="blue">未安装 · 可安装已测试的 ' +
       pinnedPlugin.version : ">Herdr TUI") + '</small></span>' + arrow,plugin,"cell","电脑端插件") +
       btn('<span class="grow">Host Helper<small>Herdr Core · tmux</small></span>' + arrow,() => plugin(true),"cell","Host Helper") +
+      (h.demo || !h.online || !h.bot && !h.botOffer ? "" : btn('<span class="grow">Bot<small' + (h.bot ? ">" + (h.bot.version ? esc(h.bot.version) + " · " : "") + "点这里更新" : ' class="blue">未安装') + "</small></span>" + arrow,() => botSetup(h),"cell","Bot")) +
       cell("","电脑端设置",setupGuide)) +
     header("账户") + card(account("用户",h.user) + account("认证方式",h.hasPassword ? "密码" : "设备密钥") +
       (h.savedSignIn && !h.demo ? btn("忘记登录回答",async () => {

@@ -336,10 +336,14 @@ async function inventory(h, force = false) {
         " 2>/dev/null || :; fi; if test -S " +
         quote(h.socket) +
         "; then echo __HERDR__; fi" +
-        (typeof botSocket === "function" ? "; if test -S " + quote(botSocket(h)) + "; then echo __BOT__; fi" : ""),
+        (typeof botSocket === "function" ? "; if test -S " + quote(botSocket(h)) + "; then echo __BOT__; elif test \"$(uname -s)\" = Linux && command -v pi >/dev/null && command -v herdr >/dev/null; then echo __NOBOT__; fi" : ""),
     );
     h.ms = Date.now() - start;
-    if (typeof noteBot === "function") noteBot(h, tmux.includes("__BOT__\n"));
+    if (typeof noteBot === "function") {
+      h.botOffer = tmux.includes("__NOBOT__\n");
+      tmux = tmux.replace("__NOBOT__\n", "");
+      noteBot(h, tmux.includes("__BOT__\n"));
+    }
     tmux = tmux.replace("__BOT__\n", "");
     const detected = [];
     h.warning = "";
