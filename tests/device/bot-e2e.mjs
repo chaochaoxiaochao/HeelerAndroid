@@ -47,28 +47,22 @@ try {
     await phone.see(T("live-row"), "在改颜色");
     await phone.shot("03-working");
   });
-  await show("move-route", async () => {
-    await phone.say("背景再深一点");
-    await phone.see(T("route-label"), "深色模式 · 接着做 · HeelerAndroid");
-    await phone.shot("04-route");
-    await phone.tap('[aria-label="改这句的归属"]');
-    await phone.shot("05-move");
-    await phone.tap(T("move-to"), "鹈鹕动图");
-    await phone.see(T("route-label"), "鹈鹕动图 · 接着做");
-    assert.equal(words("鹈鹕动图", "背景再深一点"), 1);
-    await until("it reaches its agent", () => w.count("鹈鹕动图", "用户又说：背景再深一点") === 1, 30_000);
-    assert.equal(w.count("CI 为什么红", "背景再深一点"), 0);
-    // The first agent has not read it, or was told to take it back.
-    assert.equal(w.count("深色模式", "用户又说：背景再深一点"), w.db("SELECT 1 FROM outbox JOIN tasks ON tasks.id=outbox.task_id WHERE title='深色模式' AND text LIKE '用户撤回了这句%背景再深一点%'").length);
-    assert.equal(words("深色模式", "背景再深一点"), 0);
-  });
+  // The agents are held in the middle of their work and read this only when they go on: the case is decided there.
+  await phone.say("背景再深一点");
+  await phone.see(T("route-label"), "深色模式 · 接着做 · HeelerAndroid");
+  await phone.shot("04-route");
+  await phone.tap('[aria-label="改这句的归属"]');
+  await phone.shot("05-move");
+  await phone.tap(T("move-to"), "鹈鹕动图");
+  await phone.see(T("route-label"), "鹈鹕动图 · 接着做");
+  assert.deepEqual([words("鹈鹕动图", "背景再深一点"), words("深色模式", "背景再深一点")], [1, 0]);
   await show("terminal", async () => {
     await phone.tap(T("work-open"));
     await phone.see(T("work-sheet"), "改颜色");
     await phone.shot("06-work");
     await phone.tap('.botJob[data-task-id="' + (await w.task("深色模式")).id + '"] ' + T("task-terminal"));
     await phone.see(".xterm");
-    await until("the agent's own screen", () => phone.eval(() => { const b = terminal?.buffer.active; return !!b && Array.from({ length: b.length }, (_, i) => b.getLine(i).translateToString(true)).join("").replace(/\s/g, "").includes("任务#1：深色模式"); }), 30_000);
+    await until("the agent's own screen", () => phone.eval(() => { const b = terminal?.buffer.active; return !!b && Array.from({ length: b.length }, (_, i) => b.getLine(i).translateToString(true)).join("").replace(/\s/g, "").includes("bot/dark-mode"); }), 30_000); // its branch, in the footer that is always on screen
     await sleep(1500);
     await phone.shot("07-terminal");
     await phone.back();
@@ -87,8 +81,16 @@ try {
     await until("it stops", async () => await state("番茄钟") === "stopped");
     assert.deepEqual(await Promise.all(names.map(state)), ["running", "running", "running"]);
   });
+  names.forEach(go);
+  await show("move-route", async () => {
+    const wish = "用户又说：背景再深一点";
+    await until("it reaches the agent it was moved to", () => w.count("鹈鹕动图", wish) === 1, 60_000);
+    await until("all are done", async () => ["awaiting_merge", "done"].includes(await state("深色模式")) && await state("鹈鹕动图") === "done", 90_000);
+    assert.deepEqual([w.count("鹈鹕动图", wish), w.count("CI 为什么红", "背景再深一点")], [1, 0], "once, and nowhere else");
+    // The first agent either never read it or read that it was taken back.
+    assert.equal(w.count("深色模式", "用户撤回了这句"), w.count("深色模式", wish));
+  });
   await show("merge-card", async () => {
-    names.forEach(go);
     await phone.see(T("card-merge"), "深色模式做好了", 90_000);
     await phone.see(card("CI 为什么红", "card-done"), "写死了年份", 60_000);
     await phone.see(card("鹈鹕动图", "card-done"), "动图做好了", 60_000);
