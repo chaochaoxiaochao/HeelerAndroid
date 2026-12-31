@@ -715,6 +715,16 @@ class Main : Activity() {
                 it.requestRpc(p.optString("socket").ifEmpty { it.socket }, p.getString("method"), p.getJSONObject("params"), false)
             }
             "exec" -> withRemote(id) { it.exec(p.getString("cmd")) }
+            "preview" -> {
+                val path = p.getString("path")
+                val bytes = withRemote(id) { it.read(path) }
+                runOnUiThread {
+                    if (closed || isFinishing) return@runOnUiThread
+                    preview?.dismiss()
+                    preview = Preview(this, path, bytes, p.optBoolean("dark", true)) { preview = null }.also { it.show() }
+                }
+                true
+            }
             "open" -> {
                 val owner = remote(id)
                 val term = try {
@@ -832,9 +842,7 @@ class Main : Activity() {
             }
             "link" -> {
                 val link = Uri.parse(p.getString("url"))
-                if (link.scheme == "https" && link.host == "github.com") {
-                    startActivity(Intent(Intent.ACTION_VIEW, link))
-                }
+                runOnUiThread { if (!closed) Preview.openLink(this, link) }
                 true
             }
             "language" -> {
@@ -956,6 +964,7 @@ class Main : Activity() {
     }
 
     @JvmField var scanner: Scanner? = null
+    private var preview: Preview? = null
     private var cameraRequest: Int = 0
     private var notificationRequest: Int = 0
 
@@ -1502,6 +1511,7 @@ class Main : Activity() {
         NetworkMonitor.removeListener(networkListener)
         AgentStatus.update(this, null)
         scanner?.finish("")
+        preview?.dismiss()
         signIns.values.forEach { it.complete(null) }
         streamPort = null
         try {

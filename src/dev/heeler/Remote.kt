@@ -379,6 +379,28 @@ class Remote @JvmOverloads @Throws(Exception::class) constructor(
         fun sent(bytes: Long)
     }
 
+    /** One file of the host, for the user to look at. */
+    @Throws(Exception::class)
+    fun read(path: String): ByteArray {
+        if (!path.startsWith("/")) throw IOException("Invalid path")
+        val s = session.openChannel("sftp") as ChannelSftp
+        try {
+            s.connect(10000)
+            val info = try {
+                s.stat(path)
+            } catch (e: SftpException) {
+                throw IOException("文件已经不在了", e)
+            }
+            if (!info.isReg) throw IOException("这不是一个文件")
+            if (info.size > 16L * 1024L * 1024L) throw IOException("文件太大，最多看 16 MB")
+            val out = ByteArrayOutputStream()
+            s.get(path, out)
+            return out.toByteArray()
+        } finally {
+            s.disconnect()
+        }
+    }
+
     @Throws(Exception::class)
     fun upload(input: InputStream, name: String): String =
         upload(input, name, Progress {}, BooleanSupplier { false })

@@ -13,8 +13,18 @@ function installBridge() {
     id, title, project, branch, status, goal: title + "。找到原因并修复，补上测试，不改接口。", worktree: "/w/" + id, readonly: false,
     conversation: "/s/main.jsonl", partnerSession: "/s/p" + id, paneId: "w9:p" + id, returns: 0, steps: [], reports: [], decisions: [],
     diff: {files: 0, added: 0, removed: 0}, bot: "main", notice: null, merging: false, base: "main", big: false, finalReview: false,
-    check: null, review: null, messages: [], createdAt: at, updatedAt: at, ...more,
+    check: null, review: null, messages: [], files: [], repos: [], createdAt: at, updatedAt: at, ...more,
   });
+  // What the service says about each state. The page shows it and works out nothing.
+  const looks = {
+    running: ["进行中", "blue", "working", "伙伴正在干活"], awaiting_user: ["等你选", "amber", "look", "有个问题要你定"], awaiting_merge: ["等你合入", "amber", "look", "做好了，看过就能合入"],
+    merged: ["已合入", "green", "happy", "已经在 main 里"], stopped: ["已停下", "grey", "sleep", "做过的改动都留着"], done: ["已完成", "green", "happy", "做完了"], trouble: ["出问题了", "red", "trouble", "不确定做没做完"],
+  };
+  const seen = (t) => {
+    const [name, tone, face, words] = t.merging ? ["正在合入", "blue", "working", "收到，合好了告诉你"] : looks[t.status], live = !["merged", "stopped", "done"].includes(t.status);
+    return {...t, view: {name, tone, face, live, words: t.status === "running" && t.doing || words, notes: t.notes || [], card: t.status === "awaiting_merge", stale: t.status === "running" && t.reports.length > 0, terminal: live,
+      outcome: {merged: "已合入 main", stopped: "已停下", done: "做完了"}[t.status] || null, track: t.steps.map((s) => ({name: null, state: s.status === "pending" ? "" : s.status})), progress: t.steps.length ? "第 2 步，共 3 步" : null}};
+  };
   const f = window.fixture = {
     calls: [], failed: 0, seq: 5, chat: 1, waiting: [], bot: location.search !== "?install", plain: location.search === "?plain", install: [],
     messages: [
@@ -25,7 +35,7 @@ function installBridge() {
     forwards: [{taskId: 4, title: "后台换登录", at: at + 5}],
     tasks: [
       task(1, "优惠券叠加算错", "shop-api", "bot/1-fix-coupon", "awaiting_merge", {
-        diff: {files: 3, added: 52, removed: 8}, check: {ok: true, command: "npm test"}, review: {at, summary: "提了 1 个问题：金额可能为负。已修。"},
+        notes: ["没审查"], diff: {files: 3, added: 52, removed: 8}, check: {ok: true, command: "npm test"}, review: {at, summary: "提了 1 个问题：金额可能为负。已修。"},
         reports: [{id: 7, status: "done", summary: "满减和折扣的计算顺序写反了，和项目规则不一致，已改正。", at: at + 8}],
         decisions: [
           {id: 21, taskId: 1, kind: "choice", question: "沿用现有的舍入方式", reason: "项目里其他金额都这样算", options: [], by: "bot", status: "answered", answer: "沿用现有的舍入方式"},
@@ -38,6 +48,7 @@ function installBridge() {
         {index: 1, text: "先搭登录接口", status: "passed", result: "接口好了"}, {index: 2, text: "再换页面", status: "running", result: null}, {index: 3, text: "清理旧代码", status: "pending", result: null}]}),
       task(5, "推个分支", "admin", "bot/5", "awaiting_user"),
       task(6, "旧任务", "admin", "bot/6", "merged"),
+      task(7, "番茄钟", null, null, "done", {files: [{path: "/home/u/.pi/agent/pi-bot/files/tomato/番茄 钟.html"}], reports: [{id: 9, status: "done", summary: "做好了", at: at + 4}]}),
     ],
     decisions: [
       {id: 31, taskId: 2, kind: "choice", question: "连点登录时，第二次点击怎么处理？", reason: "用户感觉不到变化", by: "user", status: "pending", system: false, recommended: "ignore", createdAt: at + 20,
@@ -45,8 +56,9 @@ function installBridge() {
       {id: 32, taskId: 5, kind: "confirm", question: "伙伴要推送，允许吗？\ngit push origin HEAD:refs/heads/next", reason: "在 /w/5 执行。允许后由 bot 服务执行一次。", by: "user", status: "pending", system: false, createdAt: at + 30,
         options: [{id: "allow", label: "允许这一次"}, {id: "deny", label: "不允许"}]},
     ],
+    persona: {"SOUL.md": "# 你是谁\n", "USER.md": "- 用两格缩进\n", "AGENTS.md": ""},
     schedules: [
-      {id: 1, title: "看 CI", when: "每天 9:00", enabled: true, nextTime: "12月31日 9:00", project: "shop-api", last: {time: "12月30日 9:00", summary: "没有变化，没有调用模型", wokeBot: false}},
+      {id: 1, title: "看 CI", when: "每天 9:00", enabled: true, nextTime: "12月31日 9:00", project: "shop-api", last: {time: "12月30日 9:00", summary: "没有变化", wokeBot: false}},
       {id: 2, title: "跟进 PR 评论", when: "每 30 分钟", enabled: false, nextTime: "12月31日 9:00", project: null, last: null},
     ],
     change() { f.seq++; for (const wake of f.waiting.splice(0)) wake(); },
@@ -54,7 +66,14 @@ function installBridge() {
   const get = (id) => f.tasks.find((t) => t.id === id);
   const drop = (id) => { f.decisions = f.decisions.filter((d) => d.id !== id); };
   const methods = {
-    "bot.overview": () => ({tasks: f.tasks, decisions: f.decisions, schedules: f.schedules, ready: true, last: f.messages.at(-1), herdrSession: "bot", seq: f.seq, chat: f.chat}),
+    "bot.overview": () => {
+      if (f.old) return {tasks: f.tasks, decisions: f.decisions, schedules: f.schedules, ready: true, seq: f.seq, chat: f.chat};
+      const tasks = f.tasks.map(seen), waiting = [...tasks.filter((t) => t.view.card && !t.merging).map((t) => ({key: "m" + t.id, target: "merge-" + t.id, taskId: t.id, at: t.updatedAt, title: t.title, text: "等你合入 main"})), ...f.decisions.map((d) => ({key: "d" + d.id, target: "decision-" + d.id, taskId: d.taskId, at: d.createdAt, title: "x", text: "等你选"}))];
+      const works = tasks.filter((t) => t.view.tone === "blue").length;
+      return {tasks, decisions: f.decisions, waiting, line: [waiting.length && waiting.length + " 个等你", works && works + " 个进行中"].filter(Boolean).join(" · ") || "现在没有任务", mood: waiting.length ? "look" : works ? "working" : "idle", schedules: f.schedules, ready: true, last: f.messages.at(-1), herdrSession: "bot", seq: f.seq, chat: f.chat};
+    },
+    "persona.list": () => ({files: Object.entries(f.persona).map(([name, text]) => ({name, text}))}),
+    "persona.save": ({name, text}) => { f.persona[name] = text; return {file: {name, text}}; },
     "chat.list": ({task}) => task ? {messages: [], forwards: [], busy: false} : {messages: f.messages, forwards: f.forwards, busy: false},
     "chat.send": ({text, key}) => { if (!f.keys?.[key]) { (f.keys ??= {})[key] = 1; f.messages.push({id: key, role: "user", text, at: Date.now()}); } f.chat++; f.change(); return {ok: true}; },
     "task.merge": ({id}) => { Object.assign(get(id), {status: "merged", updatedAt: Date.now()}); f.change(); return {task: get(id)}; },
@@ -142,6 +161,7 @@ function installBridge() {
     assert.equal(await text(T("bot-badge")), "3");
     assert.equal(await p.locator(T("bot-task-row")).count(), 5, "finished tasks leave the home page");
     assert.match(await text(T("own-agent-row")), /search-ranking/);
+    assert.match(await text(T("bot-entry")), /3 个等你 · 2 个进行中/);
     const status = (id) => `${T("bot-task-row")}[data-task-id="${id}"] .botStatus`;
     assert.equal(await text(status(1)), "等你合入");
     assert.equal(await amber(status(1)), await amber(status(2)));
@@ -153,7 +173,7 @@ function installBridge() {
     await see(T("card-merge"));
     const merge = `${T("card-merge")}[data-task-id="1"]`;
     const card = await text(merge);
-    for (const part of [/优惠券叠加算错/, /计算顺序写反了/, /检查通过/, /审查做过了/, /替你定了 2 件事/, /3 个文件/, /\+52/, /合入 main/]) assert.match(card, part);
+    for (const part of [/优惠券叠加算错/, /计算顺序写反了/, /检查通过/, /审查做过了/, /替你定了 2 件事/, /没审查/, /3 个文件/, /\+52/, /合入 main/]) assert.match(card, part);
     assert.ok(card.indexOf("计算顺序") < card.indexOf("检查通过"), "the result comes first");
     assert.doesNotMatch(await text(merge + " " + T("merge-confirm")), /推送/);
     assert.match(await text(T("bot-forwarded")), /已转给「后台换登录」/);
@@ -161,8 +181,6 @@ function installBridge() {
     assert.match(await text(confirm), /git push origin HEAD:refs\/heads\/next/);
     assert.equal(await p.locator(confirm + " " + T("merge-confirm")).count(), 0);
     await p.locator(merge).scrollIntoViewIfNeeded(); await shot("chat-merge");
-    assert.deepEqual(await p.evaluate(() => [{diff: {files: 1}, check: null}, {diff: {files: 1}, check: {ok: true}}, {diff: {files: 0}, check: null, repos: [{}]}, {diff: {files: 1}, check: {later: true}}].map((t) => uncheckedLine(t).replace(/<[^>]+>/g, ""))),
-      ["这个项目还没有自动检查，只靠审查", "", "里面 1 个仓库的改动没有自动检查", "检查是这个任务开始后才加的，合入前会跑"]);
     await p.locator(T("card-choice")).scrollIntoViewIfNeeded(); await shot("chat-choice");
     await p.locator(confirm).scrollIntoViewIfNeeded(); await shot("chat-confirm");
     console.log("PASS Conversation shows merge, choice, confirm cards and the forward note");
@@ -190,7 +208,7 @@ function installBridge() {
     await p.evaluate(() => { fixture.tasks[0].merging = true; fixture.change(); });
     await p.locator(merge + ".calm").waitFor();
     assert.equal(await p.locator(merge + " button" + T("merge-confirm")).count(), 0);
-    assert.match(await text("#botBar"), /2 个等你/);
+    assert.match(await text("#botBar"), /2 个等你 · 3 个进行中/);
     await shot("chat-merging");
     await p.evaluate(() => { fixture.tasks[0].merging = false; fixture.change(); });
     await see(merge + " button" + T("merge-confirm"));
@@ -204,18 +222,16 @@ function installBridge() {
       await old;
     });
     assert.equal(await p.evaluate(() => hosts[0].bot.tasks[2].title), "更新安装说明 3", "an older answer never wins");
-    // The conversation cannot be read: tasks still follow. An answered question asks for nothing.
+    // The conversation cannot be read: tasks still follow.
     await p.evaluate(async () => {
-      const f = fixture, kept = f.decisions;
-      f.broken = "chat.list";
-      f.decisions = [];
+      fixture.broken = "chat.list";
+      fixture.tasks[2].title = "更新安装说明 4";
       await readBot(hosts[0]).catch(() => {});
-      window.answered = [botStatus(taskOf(hosts[0].bot, 2)), botWaits(hosts[0].bot).length];
-      f.broken = "";
-      f.decisions = kept;
+      window.follows = hosts[0].bot.tasks[2].title;
+      fixture.broken = "";
       await readBot(hosts[0]);
     });
-    assert.deepEqual(await p.evaluate(() => [/处理中/.test(answered[0]), answered[1]]), [true, 1]);
+    assert.equal(await p.evaluate(() => follows), "更新安装说明 4");
     console.log("PASS Cards leave without disturbing others; late answers and running merges are told apart");
     await tap(T("choice-always"));
     assert.equal(await p.locator(T("choice-always")).getAttribute("aria-checked"), "true");
@@ -326,6 +342,39 @@ function installBridge() {
     await tap(T("back"));
     console.log("PASS Activity and schedules");
 
+    // Addresses go to the browser, files open in a window of their own; markup in a message stays text.
+    await p.evaluate(() => { fixture.messages.push({id: "l", role: "assistant", at: Date.now(), text: "看 https://example.invalid/a?b=1&c=2。还有 [文档](https://example.invalid/doc)，`https://example.invalid/code` <img src=x onerror=alert(1)> javascript:alert(1)"}); fixture.chat++; fixture.change(); });
+    const links = T("bot-chat") + " a[href]";
+    await see(links);
+    assert.deepEqual(await p.locator(links).evaluateAll((all) => all.map((a) => [a.getAttribute("href"), a.textContent])), [["https://example.invalid/a?b=1&c=2", "https://example.invalid/a?b=1&c=2"], ["https://example.invalid/doc", "文档"], ["https://example.invalid/code", "https://example.invalid/code"]]);
+    assert.equal(await p.locator(T("bot-chat") + " img").count(), 0);
+    await tap(links);
+    await tap(T("bot-file"));
+    const native = await p.evaluate(() => fixture.calls.filter((c) => ["link", "preview"].includes(c[0])).map((c) => [c[0], c[2].url || c[2].path]));
+    assert.deepEqual(native, [["link", "https://example.invalid/a?b=1&c=2"], ["preview", "/home/u/.pi/agent/pi-bot/files/tomato/番茄 钟.html"]]);
+    await shot("links-and-files");
+    console.log("PASS Links and files open outside the page; markup stays text");
+
+    await tap(T("bot-activity-open"));
+    await tap(T("persona-open"));
+    await tap(T("persona-file") + '[data-name="SOUL.md"]');
+    await p.locator(T("persona-text")).fill("短一点");
+    const wide = await p.locator(T("persona-text")).evaluate((e) => [e.getBoundingClientRect().right, innerWidth]);
+    assert.ok(wide[0] < wide[1], "the editor fits the screen");
+    await shot("persona");
+    await tap(T("back"));
+    await p.getByText("还没保存").waitFor();
+    await p.getByText("不保存").click();
+    await tap(T("persona-file") + '[data-name="SOUL.md"]');
+    assert.equal(await p.locator(T("persona-text")).inputValue(), "# 你是谁\n", "not saved means not saved");
+    await p.locator(T("persona-text")).fill("短一点");
+    await tap(T("persona-save"));
+    await see(T("persona-file"));
+    assert.deepEqual(await calls("persona.save"), [{name: "SOUL.md", text: "短一点", before: "# 你是谁\n"}]);
+    await tap(T("back"));
+    await tap(T("back"));
+    console.log("PASS The bot's files can be read and changed; nothing typed is lost by accident");
+
     await tap(T("bot-stop-all"));
     await shot("stop-all");
     await tap(T("stop-all-confirm"));
@@ -343,6 +392,12 @@ function installBridge() {
     await p.evaluate(() => { back(); });
     await see(T("bot-entry"));
     await shot("light-home");
+    // A computer that still runs 0.1.0.
+    await p.evaluate(() => { fixture.old = true; fixture.change(); });
+    await p.getByText("Bot 要更新").waitFor();
+    assert.equal(await p.locator(T("bot-task-row")).count(), 0);
+    await tap(T("bot-entry"));
+    await see(T("bot-install"));
     assert.deepEqual(errors, []);
     console.log("PASS A notification opens its card; light theme and a small screen fit");
   });

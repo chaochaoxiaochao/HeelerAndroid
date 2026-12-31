@@ -12,32 +12,13 @@ internal class BotWatch(private val remote: Remote) {
 
     companion object {
         private const val MAX_LINE = 256 * 1024
-        private const val MAX_TEXT = 160
 
-        /** The same list the app shows as cards. A new report on a returned task is a new thing to decide. */
+        /** What the service says waits for the user, the same list the app shows as cards. */
         @JvmStatic fun waiting(overview: JSONObject): List<Waiting> {
-            val out = mutableListOf<Waiting>()
-            val titles = HashMap<Long, String>()
-            val tasks = overview.getJSONArray("tasks")
-            for (i in 0 until tasks.length()) {
-                val task = tasks.getJSONObject(i)
-                val id = task.getLong("id")
-                // Name the project too. It also keeps a short title clear of the bell Android draws after it, which takes taps.
-                val title = "${task.getString("title").ifBlank { "任务 #$id" }} · ${task.optString("project")}"
-                titles[id] = title
-                if (task.getString("status") != "awaiting_merge" || task.optBoolean("merging")) continue
-                val reports = task.getJSONArray("reports")
-                val report = if (reports.length() > 0) reports.getJSONObject(reports.length() - 1).getLong("id") else 0
-                out += Waiting("merge:$id:$report", "merge-$id", title, "等你合入 ${task.optString("base", "main")}")
-            }
-            val decisions = overview.getJSONArray("decisions")
-            for (i in 0 until decisions.length()) {
-                val row = decisions.getJSONObject(i)
-                val id = row.getLong("id")
-                val question = row.getString("question").lineSequence().first().take(MAX_TEXT)
-                out += Waiting("decision:$id", "decision-$id", titles[row.optLong("taskId")] ?: "Bot", "等你选：$question")
-            }
-            return out
+            // A service from before 0.2 has no such list; the app asks to update it.
+            val rows = overview.optJSONArray("waiting") ?: return emptyList()
+            return List(rows.length()) { rows.getJSONObject(it) }
+                .map { Waiting(it.getString("key"), it.getString("target"), it.getString("title"), it.getString("text")) }
         }
     }
 
