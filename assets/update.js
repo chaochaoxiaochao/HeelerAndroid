@@ -1,7 +1,7 @@
 "use strict";
 // Updates the app from its GitHub releases. The user's computer looks up and downloads; the phone does it itself only when
 // no computer can. The checks are in Updater.kt.
-const updateState = { info: null, release: null, at: 0 };
+const updateState = { info: null, release: null, at: 0, running: false };
 const updateHosts = () => hosts.filter((h) => h.online && !h.demo && !h.parent);
 /** -1, 0 or 1 like a comparison. A version with a suffix comes before the one without. */
 function compareVersions(a, b) {
@@ -34,7 +34,7 @@ async function eachWay(work) {
     try { return await work(h); } catch (e) {
       const text = e.message || String(e);
       // These say something about the package, and another way brings the same one.
-      if (/已取消|没有安装/.test(text)) throw e;
+      if (/已取消|没有安装|正在安装/.test(text)) throw e;
       why.push((h ? "电脑「" + h.name + "」" : "手机自己") + "：" + (/exit|curl|status/i.test(text) ? "连不上 GitHub" : text));
     }
   }
@@ -73,7 +73,11 @@ async function runUpdate() {
   const panel = $(".sheet");
   panel.dataset.busy = 1;
   try {
-    await eachWay((h) => { updateState.through = !!h; return call("updateFetch", { id: h?.id || "", url: release.url, sums: release.sums }); });
+    updateState.running = true;
+    // Closing the sheet is a way to cancel: nothing goes on that the user cannot see.
+    const gone = setInterval(() => { if (!panel.isConnected) { clearInterval(gone); call("updateCancel"); } }, 300);
+    try { await eachWay((h) => { if (!panel.isConnected) throw Error("已取消"); updateState.through = !!h; return call("updateFetch", { id: h?.id || "", url: release.url, sums: release.sums, version: release.version }); }); }
+    finally { clearInterval(gone); updateState.info = null; }
     if (!panel.isConnected) return void await call("updateClean", { id: "" });
     sheet("等你点安装", "<p>下载好了，校验值和签名都对。在系统弹出的窗口里点“安装”。</p>" + '<p class="sub">第一次会先让你打开“允许安装应用”，打开后返回就行。装好后重新打开 Heeler，主机和密钥都还在。</p>');
     const how = await call("updateInstall");
@@ -85,19 +89,25 @@ async function runUpdate() {
     const text = e.message || String(e);
     if (/已取消/.test(text)) return;
     sheet("没有更新", '<p class="selectable" data-testid="update-failed" style="white-space:pre-wrap">' + esc(text) + '</p><p class="sub">现在的版本照常能用。</p>' + btn("再试一次", openUpdate, "primary"));
-  }
+  } finally { updateState.running = false; }
 }
 const updateRow = () => { const r = updateState.release; return !r || localStorage.updateSkip === r.version ? "" : tbtn("update-row", '<span class="grow"><b>有新版 ' + esc(r.version) + "</b><small>点一下就更新</small></span>" + arrow, openUpdate, "botEntry", "有新版 " + r.version); };
 // Looks once after the app is open and a computer had the time to connect, then twice a day. Quietly: a failure is told only when the user asked.
 async function quietUpdate() {
-  if (!window.Android || demo || document.hidden || Date.now() - updateState.at < 12 * 3600e3) return;
+  if (demo || document.hidden || updateState.running || Date.now() - updateState.at < 12 * 3600e3) return;
   updateState.at = Date.now();
   try {
     updateState.info ??= await call("updateInfo");
-    // A crash during an update can leave the file on the computer.
-    const { leftover } = updateState.info, h = leftover && updateHosts().find((x) => x.id === leftover);
-    if (h) { await call("updateClean", { id: h.id }); updateState.info.leftover = null; }
     if (await checkUpdate()) refresh();
   } catch {}
 }
-if (window.Android) { setTimeout(quietUpdate, 9000); document.addEventListener("visibilitychange", () => setTimeout(quietUpdate, 4000)); }
+/** A crash or a lost connection can leave a package on a computer. It goes as soon as that computer is there again. */
+async function tidyUpdate() {
+  if (demo || document.hidden || updateState.running) return;
+  updateState.info ??= await call("updateInfo");
+  for (const id of [...updateState.info.leftover]) if (updateHosts().some((h) => h.id === id)) {
+    await call("updateClean", { id });
+    updateState.info.leftover = updateState.info.leftover.filter((x) => x !== id);
+  }
+}
+if (window.Android?.hasUpdater?.()) { setInterval(() => tidyUpdate().catch(() => {}), 5000); setTimeout(quietUpdate, 9000); document.addEventListener("visibilitychange", () => setTimeout(quietUpdate, 4000)); }

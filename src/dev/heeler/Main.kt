@@ -170,7 +170,7 @@ class Main : Activity() {
     private val terminalWindow = TerminalWindow(this)
     private var picker: Int = 0
     private val updater by lazy { Updater(this) { stage, done, total -> emit("updateProgress", stage, done, total) } }
-    private var updateReply: Int = 0
+    @Volatile private var updateReply: Int = 0
     private var pending: JSONObject? = null
     private var cameraPhotoRequest: Int = 0
     private var cameraPhotoPending: JSONObject? = null
@@ -307,7 +307,7 @@ class Main : Activity() {
         }
         ConnLog.init(this)
         // An update that a crash cut off starts over.
-        if (bundle == null) Updater.clean(this)
+        Updater.begin(this)
         AgentStatus.ensureChannels(this)
         PushService.resumeEnabled(this)
         if (bundle == null && AgentNotification.isTap(intent)) pendingAgentTap = intent
@@ -731,14 +731,15 @@ class Main : Activity() {
             "updateFetch" -> {
                 val url = p.getString("url")
                 val sums = p.getString("sums")
-                if (id.isEmpty()) updater.fetch(null, null, url, sums) else updater.fetch(remote(id), id, url, sums)
+                if (updateReply != 0) { updater.giveUp(); endUpdate("cancelled") }
+                updater.fetch(if (id.isEmpty()) null else remote(id), id, url, sums, p.getString("version"))
             }
             "updateCancel" -> {
                 updater.cancel()
                 true
             }
             "updateClean" -> {
-                if (id.isEmpty()) Updater.clean(this) else withRemote(id) { updater.cleanComputer(it) }
+                if (id.isEmpty()) Updater.clean(this) else withRemote(id) { updater.cleanComputer(it, id) }
                 true
             }
             "preview" -> {
@@ -1099,6 +1100,12 @@ class Main : Activity() {
         fun hasNativeHostManager(): Boolean = true
 
         @JavascriptInterface
+        fun hasUpdater(): Boolean = true
+
+        @JavascriptInterface
+        fun appVersion(): String = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+
+        @JavascriptInterface
         fun connectionLog(id: String): String = ConnLog.read(id)
 
         @JavascriptInterface
@@ -1201,8 +1208,7 @@ class Main : Activity() {
                 }
                 "updateInstall" -> {
                     runOnUiThread {
-                        if (updateReply != 0) fail(n, IOException("正在安装"))
-                        else {
+                        if (updateReply != 0) fail(n, IOException("正在安装")) else {
                             updateReply = n
                             if (updater.allowed()) installUpdate() else try {
                                 updater.askPermission()

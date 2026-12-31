@@ -36,7 +36,7 @@ function installBridge() {
   const tone = { running: "blue", awaiting_user: "amber", awaiting_merge: "amber", queued: "grey", stopped: "grey", done: "green", merged: "green" };
   const seen = (t) => { const over = ["done", "merged", "stopped"].includes(t.status), names = steps[t.id] || ["开始", "在做", "交付"]; return { ...t, view: { name: t.status, tone: tone[t.status], live: !over, words: t.words, terminal: !over && t.status !== "queued", plan: plan(names, t.status === "queued" ? -1 : ["done", "merged"].includes(t.status) ? 9 : t.status === "awaiting_merge" ? names.length - 1 : t.at, ["awaiting_user", "awaiting_merge"].includes(t.status) ? "wait" : over ? "" : "now") } }; };
   const log = (id, kind, text) => (f.log[id] ??= []).push({ id: "s" + f.id(), kind, text, at: Date.now() });
-  const wish = (id, text) => { let t = f.get(id); if (["done", "merged", "stopped"].includes(t.status)) { t = { ...t, id: f.id(), status: "running", words: "接着改", at: 0, clock: { worked: 0, since: Date.now() } }; f.log[t.id] = [...f.log[id] || []]; f.tasks = f.tasks.map((x) => x.id === +id ? t : x); f.moved = { from: +id, to: t.id }; log(t.id, "event", "接着上次的会话"); } log(t.id, "user", text); (f.sent[t.title] ??= []).push(text); return t; };
+  const wish = (id, text) => { let t = f.get(id); if (["done", "merged", "stopped"].includes(t.status)) { t = { ...t, id: f.id(), versions: [...t.versions || [t.id], +id], status: "running", words: "接着改", at: 0, clock: { worked: 0, since: Date.now() } }; f.log[t.id] = [...f.log[id] || []]; f.tasks = f.tasks.map((x) => x.id === +id ? t : x); f.moved = { from: +id, to: t.id }; log(t.id, "event", "接着上次的会话"); } log(t.id, "user", text); (f.sent[t.title] ??= []).push(text); return t; };
   // What the real bot decides with a model, here with a few words.
   const said = (text, project, key) => {
     const message = f.id(), reply = (words) => setTimeout(() => { f.messages.push({ id: "r" + f.id(), role: "assistant", text: words, at: Date.now() }); f.change(); }, 30);
@@ -66,7 +66,7 @@ function installBridge() {
     "task.message": once(({ id, text }) => { wish(id, text); }),
     "task.merge": once(({ id, report }) => { const c = f.cards.find((x) => x.id === report); c.outcome = "merged"; f.merges = (f.merges || 0) + 1; Object.assign(f.get(id), { status: "merged", words: "已合入，还没推送" }); f.decisions.push({ ...f.ask(0, "推送到远端吗？", "已在你电脑的 main 上，远端还没有。", []), kind: "push", taskId: id, title: c.title, project: c.project, id: f.id() }); f.decisions.splice(-2, 1); }),
     "task.sendBack": once(({ id, reason, report }) => { f.cards.find((x) => x.id === report).outcome = "again"; Object.assign(f.get(id), { status: "running", words: "接着改" }); log(id, "user", reason); }),
-    "task.stop": once(({ id, all }) => { for (const t of f.tasks) if (all || t.id === id) stopped(t); }),
+    "task.stop": once(({ id, ids }) => { for (const t of f.tasks) if ((ids || [id]).includes(t.id)) stopped(t); }),
     "task.session": once(({ id, action }) => { const t = f.get(id); if (action === "new") { t.context = 2; log(id, "event", "新会话，带上了之前的摘要"); } else { t.context = 5; log(id, "event", "整理过上下文"); } }),
     "task.delete": once(({ id }) => { f.tasks = f.tasks.filter((t) => t.id !== id); }),
     "task.diff": () => ({ diff: "diff --git a/style.css b/style.css\n--- a/style.css\n+++ b/style.css\n@@ -1,2 +1,2 @@\n // rules <b>\n-#fff\n+var(--bg)" + "x".repeat(300) + "\n" }),
@@ -96,7 +96,7 @@ function installBridge() {
       if (op === "exec") return ok("");
       if (op === "rpc" && p.method === "session.snapshot") return ok(p.socket ? join([1, 2, 3, 8].map((i) => pane("w9:p" + i, "w9", "term" + i, "p" + i))) : join([pane("w1:p1", "w1", "term0", "search-ranking")]));
       if (op === "rpc") return ok({ read: { text: "" } });
-      if (op === "picture") return ok(GIF);
+      if (op === "picture") return p.path.includes("太大") ? no("too large") : ok(GIF);
       if (op === "coreRpc") {
         if (f.failed) { f.failed--; return no("connection refused"); }
         if (f.broken === p.method) return no("cannot read");
@@ -189,6 +189,8 @@ function installBridge() {
       await words("修一下 CI 的测试");
       assert.equal((await calls("chat.send")).at(-1).text, "修一下 CI 的测试");
       await tap(T("bot-file"));
+      await run(() => { fixture.card(4, { headline: "大图做好了", files: [{ path: "/home/u/files/太大.gif" }] }); fixture.change(); });
+      await p.locator(card("旧网页", "card-done") + " " + T("bot-file"), { hasText: "太大.gif" }).waitFor();
       await run(() => { fixture.messages.push({ id: "l", role: "assistant", at: Date.now(), text: "看 https://example.invalid/a?b=1&c=2。还有 [文档](https://example.invalid/doc) <img src=x onerror=alert(1)> [坏](javascript:alert(1))" }); fixture.change(); });
       const links = T("bot-chat") + " a[href]";
       await see(links);
@@ -495,15 +497,16 @@ function installBridge() {
     await show("one-hop", async () => {
       const peak = (ms) => run(async (span) => { let top = 0, end = performance.now() + span; while (performance.now() < end) { const e = document.querySelector(".botNow .botFace"); top = Math.min(top, new DOMMatrix(getComputedStyle(e).transform).f); await new Promise(requestAnimationFrame); } return top; }, ms);
       assert.equal(await peak(900), 0, "work alone never hops");
-      const hop = peak(1400);
-      await run(() => { fixture.card(3, {}); fixture.change(); });
-      assert.ok(await hop < -3, "it hops when something is done");
+      const hops = (ms) => run(async (span) => { let count = 0, up = false, top = 0, end = performance.now() + span; while (performance.now() < end) { const y = new DOMMatrix(getComputedStyle(document.querySelector(".botNow .botFace")).transform).f; if (y < -1 && !up) { up = true; count++; } if (y > -.2) up = false; top = Math.min(top, y); await new Promise(requestAnimationFrame); } return [count, top < -3]; }, ms);
+      const hop = hops(2600);
+      await run(() => { fixture.card(3, {}); fixture.change(); setTimeout(() => { fixture.change(); paintBot(); }, 250); });
+      assert.deepEqual(await hop, [1, true], "it leaves the ground once when something is done, also when the page is painted meanwhile");
       await p.waitForFunction(() => document.querySelector(".botNow .botFace").dataset.mood === "busy");
       assert.equal(await peak(1500), 0, "once");
-      const quiet = peak(900);
       await p.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+      const quiet = hops(1500);
       await run(() => { fixture.card(2, {}); fixture.change(); });
-      await quiet;
+      assert.deepEqual(await quiet, [0, false]);
       assert.equal(await peak(900), 0, "not at all when the phone asks for less motion");
     });
 
@@ -512,9 +515,14 @@ function installBridge() {
       await run(() => { fixture.failed = 9999; });
       await say("再看下登录");
       await words("没发出去，点这里重试");
+      const key = (await calls("chat.send"))[0].key;
+      await p.locator(T("bot-composer")).fill("还没写完");
       await open();
       await see(T("bot-entry"));
       await tap(T("bot-entry"));
+      await see(T("live-card"));
+      assert.equal(await p.locator(T("bot-composer")).inputValue(), "还没写完", "what was only typed is there too");
+      await p.locator(T("bot-composer")).fill("");
       await words("没发出去，点这里重试");
       await p.locator(".botSaid", { hasText: "再看下登录" }).waitFor();
       assert.equal((await calls("chat.send")).length, 0, "after a restart it waits for the user");
@@ -522,26 +530,39 @@ function installBridge() {
       await gone(T("bot-resend"));
       assert.equal(await p.locator(".botSaid", { hasText: "再看下登录" }).count(), 1);
       // It is kept until the host has it, and not longer.
-      await p.waitForFunction(() => localStorage["botUnsent.pc"] === undefined);
-      assert.deepEqual((await calls("chat.send")).map((x) => x.text), ["再看下登录"]);
+      await p.waitForFunction(() => !Object.keys(localStorage).some((name) => name.startsWith("botUnsent.")));
+      assert.deepEqual((await calls("chat.send")).map((x) => [x.text, x.key]), [["再看下登录", key]], "with the key it had before");
       await run(() => { fixture.failed = 9999; });
       await say("算了");
       await words("没发出去，点这里重试");
       await run(() => { fixture.failed = 0; });
       await p.getByText("不发了").click();
       await p.locator(".botSaid", { hasText: "算了" }).waitFor({ state: "detached" });
+      // Written for a finished task that goes on under a new number meanwhile: the words are still on its page.
+      await run(() => { fixture.failed = 9999; pushBot("task", 4); });
+      await say("换个颜色");
+      await see(T("bot-resend"));
+      await run(() => { fixture.failed = 0; const t = fixture.tasks.find((x) => x.id === 4); Object.assign(t, { id: 44, versions: [44, 4], status: "running" }); fixture.moved = { from: 4, to: 44 }; fixture.log[44] = []; fixture.change(); return readBot(hosts[0]); });
+      await p.waitForFunction(() => botPage().id === 44);
+      await see(T("bot-resend"));
+      // Another account behind the same entry never gets them.
+      await run(() => { hosts[0].user = "somebody"; hosts[0].bot = null; noteBot(hosts[0], true); });
+      assert.equal(await run(() => hosts[0].bot.sending.length), 0);
     });
     await show("retry-key", async () => {
       // The host took it, only the answer got lost.
-      await run(() => { fixture.dropped = 1; });
+      await fresh();
+      await run(() => { fixture.dropped = 1; fixture.broken = "chat.list"; });
       await say("背景再深一点");
-      await p.locator(T("route-label"), { hasText: "深色模式" }).waitFor();
-      if (await count(T("bot-resend"))) await tap(T("bot-resend"));
+      await see(T("bot-resend"));
+      assert.equal(await run(() => fixture.sent.深色模式.length), 1, "the host has it already");
+      await run(() => { fixture.broken = ""; });
+      await tap(T("bot-resend"));
       await gone(T("bot-resend"));
-      await p.waitForTimeout(200);
+      await p.locator(T("route-label"), { hasText: "深色模式" }).waitFor();
       const own = async (method, pick) => (await calls(method)).filter(pick);
       const chat = await own("chat.send", (x) => x.text === "背景再深一点");
-      assert.equal(new Set(chat.map((x) => x.key)).size, 1);
+      assert.deepEqual([chat.length, new Set(chat.map((x) => x.key)).size, !!chat[0].key], [2, 1, true]);
       assert.equal(await run(() => fixture.sent.深色模式.length), 1);
       await tap(T("live-row") + '[data-task-id="1"]');
       await words("新会话，读了项目规矩");
@@ -571,6 +592,16 @@ function installBridge() {
       await words("都停下了");
       const stops = await calls("task.stop");
       assert.deepEqual([stops.length, new Set(stops.map((x) => x.key)).size], [2, 1]);
+      assert.deepEqual([...stops[0].ids].sort(), [1, 2, 3], "the tasks that were named");
+      assert.deepEqual(await run(() => fixture.tasks.filter((t) => t.status === "stopped").map((t) => t.id)), [1, 2, 3]);
+      // Later work: a second confirmation is another request, and what comes after it was opened goes on.
+      await run(() => { for (const id of [1, 2]) Object.assign(fixture.get(id), { status: "running", words: "又在做" }); fixture.change(); return readBot(hosts[0]); });
+      await tap(T("work-open")); await tap(T("bot-stop-all"));
+      await run(() => { Object.assign(fixture.get(3), { status: "running", words: "刚开始" }); fixture.change(); });
+      await tap(T("stop-all-confirm"));
+      await p.waitForFunction(() => fixture.get(1).status === "stopped" && fixture.get(2).status === "stopped");
+      assert.equal(await run(() => fixture.get(3).status), "running");
+      assert.equal(new Set((await calls("task.stop")).map((x) => x.key)).size, 2);
       await run(() => { Object.assign(fixture.messages.find((m) => m.message === 1), { error: "模型额度用完了。" }); fixture.change(); });
       await say("在吗");
       await words("在呢");
@@ -593,6 +624,11 @@ function installBridge() {
     await run((pane) => { go(0); openAgentNotification({ host: "pc", backend: "bot", pane, kind: "bot" }); }, target);
     await see(card("CI 为什么红"));
     assert.ok(await run((key) => { const a = document.querySelector(`[data-key="${key}"]`).getBoundingClientRect(), b = document.querySelector("#botList").getBoundingClientRect(); return a.top >= b.top && a.top < b.bottom - 60; }, target));
+    // An answer that comes late and is an error does not wipe the page the user went to.
+    await run(() => { go(0); openBot(hosts[0]); fixture.broken = "project.get"; pushBot("project", "HeelerAndroid"); back(); });
+    await p.waitForTimeout(300);
+    assert.ok(await count(T("bot-chat") + " .botSaid") > 0 && await p.getByText("读不到").count() === 0);
+    await run(() => { fixture.broken = ""; });
     console.log("PASS A notification opens its card; refreshes disturb nobody");
 
     await show("version-mismatch", async () => {

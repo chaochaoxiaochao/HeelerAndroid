@@ -15,9 +15,11 @@ internal class BotWatch(private val remote: Remote) {
         /** The same number as BOT_PROTOCOL in bot.js. A service with another one is only offered an update. */
         private const val PROTOCOL = 3
 
+        fun matches(overview: JSONObject) = overview.optInt("protocol") == PROTOCOL
+
         /** What the service says waits for the user, the same list the app shows as cards. */
         @JvmStatic fun waiting(overview: JSONObject): List<Waiting> {
-            if (overview.optInt("protocol") != PROTOCOL) return emptyList()
+            if (!matches(overview)) return emptyList()
             val rows = overview.optJSONArray("waiting") ?: return emptyList()
             return List(rows.length()) { rows.getJSONObject(it) }
                 .map { Waiting(it.getString("key"), it.getString("target"), it.getString("title"), it.getString("text")) }
@@ -25,7 +27,7 @@ internal class BotWatch(private val remote: Remote) {
 
         /** Active Bot tasks (or the Bot replying) mapped from `task.view` for the live lockscreen card and Super Island. */
         @JvmStatic fun live(hostId: String, overview: JSONObject): List<AgentStatus.LiveAgent> {
-            if (overview.optInt("protocol") != PROTOCOL) return emptyList()
+            if (!matches(overview)) return emptyList()
             val tasks = overview.optJSONArray("tasks")
             val out = ArrayList<AgentStatus.LiveAgent>()
             if (tasks != null) {

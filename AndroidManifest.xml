@@ -16,6 +16,7 @@
   <service android:name=".PushService" android:exported="false" android:foregroundServiceType="specialUse">
    <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Explicitly enabled SSH subscription to interactive remote terminal approval and completion events"/>
   </service>
+  <receiver android:name=".Updater$Result" android:exported="false"/>
   <receiver android:name=".Updater$Replaced" android:exported="false">
    <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
   </receiver>

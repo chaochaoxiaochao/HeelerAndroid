@@ -56,7 +56,11 @@ try {
     await phone.tap(T("move-to"), "鹈鹕动图");
     await phone.see(T("route-label"), "鹈鹕动图 · 接着做");
     assert.equal(words("鹈鹕动图", "背景再深一点"), 1);
-    assert.ok(words("深色模式", "背景再深一点") === 0 || w.db("SELECT 1 FROM outbox WHERE text LIKE '用户撤回了这句%'").length === 1, "the first one never reads it, or is told to take it back");
+    await until("it reaches its agent", () => w.count("鹈鹕动图", "用户又说：背景再深一点") === 1, 30_000);
+    assert.equal(w.count("CI 为什么红", "背景再深一点"), 0);
+    // The first agent has not read it, or was told to take it back.
+    assert.equal(w.count("深色模式", "用户又说：背景再深一点"), w.db("SELECT 1 FROM outbox JOIN tasks ON tasks.id=outbox.task_id WHERE title='深色模式' AND text LIKE '用户撤回了这句%背景再深一点%'").length);
+    assert.equal(words("深色模式", "背景再深一点"), 0);
   });
   await show("terminal", async () => {
     await phone.tap(T("work-open"));
@@ -78,6 +82,7 @@ try {
     await phone.see(T("card-choice") + '[data-type="stop"]', "停哪件");
     assert.deepEqual(await Promise.all(names.map(state)), ["running", "running", "running"]);
     await phone.shot("08-stop-which");
+    assert.equal(await state("番茄钟"), "queued", "nothing at all is stopped before the tap");
     await phone.tap(T("card-choice") + '[data-type="stop"] ' + T("choice-option"), "番茄钟");
     await until("it stops", async () => await state("番茄钟") === "stopped");
     assert.deepEqual(await Promise.all(names.map(state)), ["running", "running", "running"]);

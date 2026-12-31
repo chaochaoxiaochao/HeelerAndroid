@@ -33,6 +33,7 @@ import java.util.function.BooleanSupplier
 import java.util.function.Consumer
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 
 class Remote @JvmOverloads @Throws(Exception::class) constructor(
@@ -401,10 +402,14 @@ class Remote @JvmOverloads @Throws(Exception::class) constructor(
         }
     }
 
-    /** Copies one file of the host into `out`. */
+    /** Copies one file of the host into `out`. A transfer that is cancelled or stands still for 40 seconds is cut off. */
     @Throws(Exception::class)
-    fun download(path: String, out: OutputStream, progress: Progress) {
+    fun download(path: String, out: OutputStream, limit: Long, cancelled: BooleanSupplier, progress: Progress) {
         val s = session.openChannel("sftp") as ChannelSftp
+        val moved = AtomicLong(System.nanoTime())
+        val watch = deadlines.scheduleWithFixedDelay({
+            if (cancelled.asBoolean || System.nanoTime() - moved.get() > 40_000_000_000L) s.disconnect()
+        }, 1, 1, TimeUnit.SECONDS)
         try {
             s.connect(10000)
             s.get(path).use { input ->
@@ -413,12 +418,15 @@ class Remote @JvmOverloads @Throws(Exception::class) constructor(
                 while (true) {
                     val n = input.read(buffer)
                     if (n == -1) break
-                    out.write(buffer, 0, n)
+                    moved.set(System.nanoTime())
                     total += n
+                    if (total > limit) throw IOException("文件太大")
+                    out.write(buffer, 0, n)
                     progress.sent(total)
                 }
             }
         } finally {
+            watch.cancel(false)
             s.disconnect()
         }
     }

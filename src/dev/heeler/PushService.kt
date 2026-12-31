@@ -499,7 +499,8 @@ class PushService : Service() {
             while (alive.get() && active() && remote.session.isConnected) {
                 var wait = 60_000L
                 try {
-                    if (bot.present()) {
+                    // Another version is left alone until it is updated.
+                    if (bot.present() && BotWatch.matches(bot.overview())) {
                         wait = 3_000L
                         bot.follow {
                             val overview = bot.overview()

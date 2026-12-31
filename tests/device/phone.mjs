@@ -143,6 +143,9 @@ export class Phone {
   }
   /** Adds the temporary computer beside whatever hosts are there, and waits until the app has it. */
   async addHost(pc, name = "我的电脑") {
+    // Another computer that is connected could be asked for the update or show its own Bot.
+    const others = await this.eval((id) => hosts.filter((h) => h.id !== id && h.online).map((h) => h.name), HOST);
+    if (others.length) throw new Error("the app is connected to " + others.join(", ") + "; disconnect it first");
     pc.allow(await this.eval("call('list').then((x) => x.pub)"));
     pc.reverse(true);
     await this.eval((h) => call("connect", h).then(() => { localStorage.removeItem("botUnsent." + h.id); }), { id: HOST, name, addr: "127.0.0.1", port: pc.port, user: pc.user, fp: pc.fingerprint });
@@ -152,7 +155,8 @@ export class Phone {
   }
   connected() { return until("the computer is connected", () => this.eval((id) => !!hosts.find((h) => h.id === id)?.online, HOST), 45_000); }
   async removeHost() {
-    try { await this.eval((id) => call("delete", { id }).then(() => { for (const key of Object.keys(localStorage)) if (key.includes(id) || key === "updateSkip") localStorage.removeItem(key); }), HOST); } catch {}
+    try { await this.eval((id) => call("delete", { id }).then(() => { for (const key of Object.keys(localStorage)) if (key.includes(id) || key === "updateSkip") localStorage.removeItem(key);
+      localStorage.botDrafts = JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(localStorage.botDrafts || "{}")).filter(([key]) => !key.includes(id)))); }), HOST); } catch (e) { console.error("the test computer is still in the app: " + e.message); process.exitCode = 1; }
   }
   /** A window of Android itself, such as the installer: its texts and where they are. */
   system() {

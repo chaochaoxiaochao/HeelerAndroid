@@ -13,19 +13,22 @@ for (const dir of [home, files, join(work, "bin")]) mkdirSync(dir, { recursive: 
 const built = join(root, "build/outputs/apk/debug/HeelerAndroid-debug.apk"), tools = join(SDK, "build-tools/35.0.0"), NEXT = "0.3.0-bot.99", asset = `HeelerAndroid-${NEXT}-release.apk`;
 const env = { ...process.env, JAVA_HOME: process.env.JAVA_HOME || join(homedir(), "software/android-studio/jbr"), ANDROID_HOME: SDK };
 const build = (to, ...options) => { execFileSync("./gradlew", ["--no-daemon", "assembleDebug", "-q", ...options], { cwd: root, env, stdio: ["ignore", "ignore", "inherit"] }); copyFileSync(built, join(work, to)); };
-let pc, server, port, slow = 0, hits = [];
+let pc, server, port, slow = 0, hits = [], had = "default";
 const flag = join(work, "computer-offline"), offline = (on) => on ? writeFileSync(flag, "") : rmSync(flag, { force: true });
 const phoneNet = (on) => { try { adb("reverse", ...(on ? [`tcp:${port}`, `tcp:${port}`] : ["--remove", `tcp:${port}`])); } catch (e) { if (on) throw e; } };
 /** What GitHub would list. `sum` can lie. */
-function publish(apk, { sum } = {}) {
+function publish(apk, { sum, version = NEXT } = {}) {
+  const asset = `HeelerAndroid-${version}-release.apk`;
   copyFileSync(join(work, apk), join(files, asset));
   writeFileSync(join(files, "SHA256SUMS"), `${sum ?? createHash("sha256").update(readFileSync(join(files, asset))).digest("hex")}  ${asset}\n`);
   const url = (name) => `http://127.0.0.1:${port}/${name}`;
-  writeFileSync(join(files, "releases.json"), JSON.stringify([{ tag_name: "v" + NEXT, draft: false, prerelease: true, body: "## 更新内容\n\n- 新的 Bot 界面\n- App 能自己更新\n\n<details><summary>Build record</summary>x</details>", assets: [{ name: asset, size: statSync(join(files, asset)).size, browser_download_url: url(asset) }, { name: "SHA256SUMS", size: 90, browser_download_url: url("SHA256SUMS") }] }]));
+  writeFileSync(join(files, "releases.json"), JSON.stringify([{ tag_name: "v" + version, draft: false, prerelease: true, body: "## 更新内容\n\n- 新的 Bot 界面\n- App 能自己更新\n\n<details><summary>Build record</summary>x</details>", assets: [{ name: asset, size: statSync(join(files, asset)).size, browser_download_url: url(asset) }, { name: "SHA256SUMS", size: 90, browser_download_url: url("SHA256SUMS") }] }]));
 }
-const onPhone = () => inApp("ls cache/update").split("\n").filter(Boolean), remoteDir = join(home, ".cache/heeler-update"), onComputer = () => existsSync(remoteDir) ? readdirSync(remoteDir) : [];
+/** Fails when the app's files cannot be read, so that this is not taken for an empty directory. */
+const onPhone = () => { const seen = inApp("ls cache/update; echo read").split("\n").filter(Boolean); if (seen.pop() !== "read") throw new Error("the app's files cannot be read now"); return seen; }, remoteDir = join(home, ".cache/heeler-update"), onComputer = () => existsSync(remoteDir) ? readdirSync(remoteDir) : [];
 const clean = (when) => until("nothing is left " + when, () => !onPhone().length && !existsSync(remoteDir), 25_000);
 const version = () => /versionName=(\S+)/.exec(shell("dumpsys package " + APP))[1];
+const allowedBefore = () => /REQUEST_INSTALL_PACKAGES: (\w+)/.exec(shell(`appops get ${APP} REQUEST_INSTALL_PACKAGES`))?.[1] || "default";
 const permission = (mode) => shell(`appops set ${APP} REQUEST_INSTALL_PACKAGES ${mode}`);
 const button = (node) => /packageinstaller/.test(node.app) && /^(update|install|更新|安装)$/i.test(node.text), no = (node) => /packageinstaller/.test(node.app) && /^(cancel|取消)$/i.test(node.text);
 // The row with the switch. Android 15 draws it without the class of a switch.
@@ -61,6 +64,7 @@ try {
   assert.equal(pc.run("command -v curl").trim(), join(work, "bin/curl"));
   phone.install(join(work, "base.apk"));
   shell(`run-as ${APP} sh -c 'mkdir -p files; echo http://127.0.0.1:${port} > files/update-source'`);
+  had = allowedBefore();
   permission("allow");
   publish("next.apk");
   await phone.start();
@@ -79,7 +83,8 @@ try {
     assert.deepEqual(pick, ["0.3.0", "0.4.0-bot.1", null, "0.3.0", null], "a release build gets releases only, a test build also prereleases");
     await phone.back();
   });
-  await show("bad-checksum", async () => { publish("next.apk", { sum: "0".repeat(64) }); await start(); await refused("校验值不对"); await phone.shot("21-refused"); });
+  await show("bad-checksum", async () => { publish("next.apk", { sum: "0".repeat(64) }); await start(); await refused("校验值不对"); await phone.shot("21-refused");
+    publish("next.apk", { version: "0.4.0-bot.1" }); await start(); await refused("和说的版本不一致"); });
   await show("wrong-signer", async () => { publish("other.apk"); await start(); await refused("签名和现在的不一样"); });
   await show("older-version", async () => { publish("older.apk"); await start(); await refused("不比现在的版本新"); });
   publish("next.apk");
@@ -136,6 +141,16 @@ try {
     assert.ok(hits.some(([url, agent]) => url === "/" + asset && !/curl/.test(agent)), "the phone fetched it itself");
     assert.ok(!hits.some(([, agent]) => /curl/.test(agent)));
     await clean("after the phone's own download");
+    // A download that was cancelled does not spoil the next look, also without the computer.
+    slow = 120;
+    await start();
+    await until("the phone downloads", () => onPhone().length === 1);
+    await phone.back();
+    await clean("after closing the sheet");
+    slow = 0;
+    await check();
+    await phone.see(".sheet", "有新版 " + NEXT);
+    await phone.back();
     offline(false); phoneNet(false);
   });
   await show("permission-return", async () => {
@@ -169,6 +184,8 @@ try {
     assert.equal(inApp("cat shared_prefs/hosts.xml"), before.hosts);
     assert.equal(await phone.eval("call('list').then((x) => x.pub)"), before.key);
     await phone.connected();
+    await phone.tap('nav [aria-label="设置"]');
+    await phone.see('[aria-label="检查更新"]', NEXT);
   });
   assert.deepEqual(phone.errors, []);
 } catch (e) {
@@ -179,7 +196,7 @@ try {
   offline(false);
   await phone.removeHost();
   phone.leave();
-  try { permission("default"); shell(`run-as ${APP} rm -f files/update-source`); if (existsSync(join(work, "base.apk"))) phone.install(join(work, "base.apk")); } catch (e) { console.error(e.message); }
+  try { permission(had); shell(`run-as ${APP} rm -f files/update-source`); if (existsSync(join(work, "base.apk"))) phone.install(join(work, "base.apk")); } catch (e) { console.error(e.message); }
   if (port) phoneNet(false);
   pc?.close();
   server?.close();
