@@ -76,6 +76,7 @@ function installBridge() {
     "persona.save": ({name, text}) => { f.persona[name] = text; return {file: {name, text}}; },
     "chat.list": ({task}) => task ? {messages: [], forwards: [], busy: false} : {messages: f.messages, forwards: f.forwards, busy: false},
     "chat.send": ({text, key}) => { if (!f.keys?.[key]) { (f.keys ??= {})[key] = 1; f.messages.push({id: key, role: "user", text, at: Date.now()}); } f.chat++; f.change(); return {ok: true}; },
+    "chat.retry": () => { f.messages = f.messages.filter((m) => !m.error); f.chat++; f.change(); return {ok: true}; },
     "task.merge": ({id}) => { Object.assign(get(id), {status: "merged", updatedAt: Date.now()}); f.change(); return {task: get(id)}; },
     "task.sendBack": ({id}) => { get(id).status = "running"; f.change(); return {task: get(id)}; },
     "task.stop": () => { for (const t of f.tasks) if (t.status !== "merged") t.status = "stopped"; f.decisions = []; f.change(); return {ok: true}; },
@@ -341,6 +342,13 @@ function installBridge() {
     await tap(T("back"));
     await tap(T("back"));
     console.log("PASS Activity and schedules");
+
+    await p.evaluate(() => { fixture.messages.push({id: "e", role: "assistant", text: "", error: "额度用完了，15:29 恢复", at: Date.now()}); fixture.chat++; fixture.change(); });
+    await p.getByText("模型现在用不了").waitFor();
+    await shot("model-error");
+    await tap(T("bot-retry"));
+    await p.getByText("模型现在用不了").waitFor({state: "detached"});
+    console.log("PASS A model error can be tried again without typing it again");
 
     // Addresses go to the browser, files open in a window of their own; markup in a message stays text.
     await p.evaluate(() => { fixture.messages.push({id: "l", role: "assistant", at: Date.now(), text: "看 https://example.invalid/a?b=1&c=2。还有 [文档](https://example.invalid/doc)，`https://example.invalid/code` <img src=x onerror=alert(1)> javascript:alert(1)"}); fixture.chat++; fixture.change(); });

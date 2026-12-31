@@ -126,6 +126,8 @@ main.botPage { display:flex; flex-direction:column; padding:0; overflow:hidden; 
 .botTick span { min-width:0; }
 .botNotice { white-space:pre-wrap; padding:10px 12px; border-radius:12px; border:1px solid var(--bot-line); background:var(--card); font-size:14px; }
 .botCard .botNotice { border-color:var(--bot-amber-line); background:var(--bot-amber-soft); }
+.botNotice b { display:block; margin-bottom:2px; }
+.botNotice + .botSecondary { margin-top:10px; }
 .botAgo { color:var(--muted); font-size:13px; }
 .botLinks { margin:8px 0 12px; }
 .botLink { width:100%; min-height:48px; text-align:left; font-size:15px; }

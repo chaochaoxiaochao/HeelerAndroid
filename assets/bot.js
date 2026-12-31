@@ -451,7 +451,7 @@ const pendingItem = (b, p) => p.kind === "merge" ? botItem("merge-" + p.id, p.t,
 
 // ---- conversation ----
 const botSaid = (m) => m.role === "user" ? '<div class="botSaid selectable">' + esc(m.text) + "</div>"
-  : m.error ? '<p class="botNotice">模型报错：' + esc(m.error) + "</p>" : '<div class="botText botBubble selectable">' + botRich(m.text) + "</div>";
+  : m.error ? '<div class="botNotice"><b>模型现在用不了</b>' + esc(m.error) + "</div>" + tbtn("bot-retry", "再试一次", () => botAct("chat.retry"), "botSecondary") : '<div class="botText botBubble selectable">' + botRich(m.text) + "</div>";
 function chatItems(b) {
   const waits = botPending(b), sending = b.sending.map((m) => ({ at: m.at, row: botItem("s-" + m.key, [m.text, m.failed], () => '<div class="botSaid sending">' + esc(m.text) + "</div>" +
     (m.failed ? btn("没发出去，点这里重试", () => deliverToBot(botView.host, m), "botRetry") : "")) }));
