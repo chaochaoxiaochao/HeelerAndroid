@@ -43,7 +43,11 @@ try {
     go("bot");
     await phone.see(T("bot-say"), "3 件在等你回话", 60_000);
     await sleep(3000);
+    // The progress of the same tasks while each of them waits for an answer.
+    await phone.eval(() => { const l = document.querySelector("#botList"); l.stick = false; l.scrollTop = 0; });
+    await sleep(4000);
   });
+  await phone.shot("33-progress-while-asked");
   await film("2-answer-progress-timers", async () => {
     for (const [title, label] of [["深色模式", "跟随系统"], ["CI 为什么红", "先别跑"], ["鹈鹕动图", "就要动图"]]) await phone.tap(card(title) + " " + T("choice-option"), label);
     await phone.eval(() => { const l = document.querySelector("#botList"); l.stick = false; l.scrollTop = 0; });
@@ -82,6 +86,9 @@ try {
   await sleep(2500);
   await phone.attach();
   await still("32-small");
+  shell("cmd uimode night no");
+  await until("the light theme", () => phone.eval(() => document.documentElement.classList.contains("sLight")));
+  await still("34-small-light");
 } catch (e) { console.error(e); process.exitCode = 1; } finally {
   shell("wm size reset; wm density reset; cmd uimode night yes");
   await phone.removeHost();
