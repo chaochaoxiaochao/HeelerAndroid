@@ -1,0 +1,168 @@
+// The real app on the emulator, over real SSH, with the real service, Herdr and Pi. Only the models are scripted.
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { computer, emulator, Phone, results, root, sleep, until } from "./phone.mjs";
+import { START, story } from "./bot-story.mjs";
+
+const bot = resolve(process.env.PI_BOT_DIR || join(root, "../pi-toolkit-bot/packages/pi-bot"));
+const { world } = await import(pathToFileURL(join(bot, "tests/e2e/fixture.mjs")).href);
+const show = results(), phone = new Phone(), T = (id) => `[data-testid="${id}"]`, notes = mkdtempSync(join(tmpdir(), "heeler-story-"));
+writeFileSync(join(notes, "story.json"), JSON.stringify(story));
+let w, pc;
+const names = ["深色模式", "CI 为什么红", "鹈鹕动图"], card = (title, id = "card-choice") => `${T(id)}:has(.botAbout[aria-label="${title}"])`;
+const hold = (name) => writeFileSync(join(w.home, "hold-" + name), ""), go = (name) => rmSync(join(w.home, "hold-" + name), { force: true });
+const state = async (title) => (await w.task(title))?.status, words = (title, text) => w.db("SELECT outbox.state FROM outbox JOIN tasks ON tasks.id=outbox.task_id WHERE title=? AND words=? AND outbox.state<>'dropped'", title, text).length;
+try {
+  await emulator();
+  w = await world({ projects: ["HeelerAndroid", "pi-toolkit"], env: { E2E_STORY: join(notes, "story.json") } });
+  writeFileSync(join(w.repos.HeelerAndroid, "AGENTS.md"), "# 规矩\n\n- 改界面要在模拟器上截图看过\n- 合入前跑 ci/test.sh\n");
+  w.git(w.repos.HeelerAndroid, "add", "."); w.git(w.repos.HeelerAndroid, "commit", "-qm", "rules"); w.git(w.repos.HeelerAndroid, "push", "-q", "origin", "main");
+  names.forEach(hold); hold("番茄钟");
+  pc = await computer(w.home);
+  phone.install(process.env.HEELER_APK || join(root, "build/outputs/apk/debug/HeelerAndroid-debug.apk"));
+  await phone.start();
+  await phone.addHost(pc);
+
+  await show("chat", async () => {
+    await phone.tap(T("bot-entry"));
+    await phone.say(START);
+    await phone.see(T("live-card"), "鹈鹕动图");
+    await until("each has its own agent", async () => (await Promise.all(names.map((name) => w.task(name)))).every((task) => task?.steps.length === 3), 90_000);
+    assert.equal(w.db("SELECT 1 FROM tasks").length, 3);
+  });
+  await show("three-asks", async () => {
+    await phone.see(T("bot-say"), "3 件在等你回话", 60_000);
+    await phone.shot("01-three-asks");
+    await phone.tap(card("鹈鹕动图") + " " + T("choice-option"), "就要动图");
+    await phone.tap(card("深色模式") + " " + T("choice-option"), "跟随系统");
+    await phone.see(card("深色模式") + " " + T("answered"), "跟随系统");
+    await phone.shot("02-answered");
+    await phone.tap(card("CI 为什么红") + " " + T("choice-option"), "先别跑");
+    await until("the answers arrive", () => names.every((name) => w.count(name, "用户决定了") === 1), 30_000);
+    assert.deepEqual([w.count("深色模式", "决定了：跟随系统"), w.count("CI 为什么红", "决定了：先别跑"), w.count("鹈鹕动图", "决定了：就要动图")], [1, 1, 1]);
+    for (const [name, own] of [["深色模式", "跟随系统"], ["CI 为什么红", "先别跑"], ["鹈鹕动图", "就要动图"]]) for (const other of names) if (other !== name) assert.equal(w.count(other, "决定了：" + own), 0);
+    await phone.see(T("live-row"), "在改颜色");
+    await phone.shot("03-working");
+  });
+  await show("move-route", async () => {
+    await phone.say("背景再深一点");
+    await phone.see(T("route-label"), "深色模式 · 接着做 · HeelerAndroid");
+    await phone.shot("04-route");
+    await phone.tap('[aria-label="改这句的归属"]');
+    await phone.shot("05-move");
+    await phone.tap(T("move-to"), "鹈鹕动图");
+    await phone.see(T("route-label"), "鹈鹕动图 · 接着做");
+    assert.equal(words("鹈鹕动图", "背景再深一点"), 1);
+    assert.ok(words("深色模式", "背景再深一点") === 0 || w.db("SELECT 1 FROM outbox WHERE text LIKE '用户撤回了这句%'").length === 1, "the first one never reads it, or is told to take it back");
+  });
+  await show("terminal", async () => {
+    await phone.tap(T("work-open"));
+    await phone.see(T("work-sheet"), "改颜色");
+    await phone.shot("06-work");
+    await phone.tap('.botJob[data-task-id="' + (await w.task("深色模式")).id + '"] ' + T("task-terminal"));
+    await phone.see(".xterm");
+    await until("the agent's own screen", () => phone.eval(() => { const b = terminal?.buffer.active; return !!b && Array.from({ length: b.length }, (_, i) => b.getLine(i).translateToString(true)).join("").replace(/\s/g, "").includes("任务#1：深色模式"); }), 30_000);
+    await sleep(1500);
+    await phone.shot("07-terminal");
+    await phone.back();
+    await phone.see(T("bot-chat"));
+  });
+  await show("stop-one", async () => {
+    await phone.say("帮我做个番茄钟");
+    await phone.see(T("route-label"), "番茄钟 · 新的事");
+    assert.equal(await state("番茄钟"), "queued", "the fourth waits");
+    await phone.say("停一下");
+    await phone.see(T("card-choice") + '[data-type="stop"]', "停哪件");
+    assert.deepEqual(await Promise.all(names.map(state)), ["running", "running", "running"]);
+    await phone.shot("08-stop-which");
+    await phone.tap(T("card-choice") + '[data-type="stop"] ' + T("choice-option"), "番茄钟");
+    await until("it stops", async () => await state("番茄钟") === "stopped");
+    assert.deepEqual(await Promise.all(names.map(state)), ["running", "running", "running"]);
+  });
+  await show("merge-card", async () => {
+    names.forEach(go);
+    await phone.see(T("card-merge"), "深色模式做好了", 90_000);
+    await phone.see(card("CI 为什么红", "card-done"), "写死了年份", 60_000);
+    await phone.see(card("鹈鹕动图", "card-done"), "动图做好了", 60_000);
+    await phone.see(T("bot-picture") + " img");
+    const main = () => w.git(w.repos.HeelerAndroid, "rev-parse", "main"), remote = () => w.git(w.remotes.HeelerAndroid, "rev-parse", "main"), before = main();
+    await phone.eval(() => { const l = document.querySelector("#botList"); l.stick = false; l.scrollTop = document.querySelector('[data-testid="card-done"]').closest("[data-key]").offsetTop - l.offsetTop - 8; });
+    await phone.shot("09-results");
+    await phone.say("合入");
+    await phone.see(".botBubble", "打字不算");
+    assert.equal(main(), before);
+    await phone.see(T("card-merge"), "合入 main");
+    await phone.shot("10-merge");
+    await phone.tap(T("merge-confirm"));
+    await phone.see(T("card-push"), "推送到远端吗", 60_000);
+    assert.notEqual(main(), before);
+    assert.equal(remote(), before, "a merge pushes nothing");
+    await phone.shot("11-push");
+    await phone.tap(T("push-allow"));
+    await until("it is pushed", () => remote() === main(), 30_000);
+    await phone.see(T("card-push"), "已推送");
+  });
+  await show("projects", async () => {
+    await phone.say("以后 Heeler 的按钮都用圆角");
+    await phone.see(T("card-memory"), "只在 HeelerAndroid 里用");
+    await phone.shot("12-memory");
+    await phone.tap(T("projects-open"));
+    await phone.see(T("project-row"), "HeelerAndroid");
+    await phone.shot("13-projects");
+    await phone.tap(T("project-row"), "HeelerAndroid");
+    await phone.see(T("project-page"), "按钮都用圆角");
+    await phone.see(T("project-page"), "合入前跑 ci/test.sh");
+    await phone.shot("14-project");
+    await phone.back(); await phone.back();
+    await phone.see(T("bot-chat"));
+  });
+  await show("schedules", async () => {
+    await phone.say("每天 9:00 看一下 CI，红了告诉我");
+    await until("it is set", () => w.db("SELECT enabled FROM schedules")[0]?.enabled === 1);
+    await phone.tap(T("schedule-open"));
+    await phone.see(T("schedule-row"), "看 CI");
+    await phone.shot("15-schedules");
+    await phone.tap(T("schedule-toggle"));
+    await until("it is off", () => w.db("SELECT enabled FROM schedules")[0].enabled === 0);
+    await phone.back();
+  });
+  await show("persona", async () => {
+    await phone.tap(T("bot-about"));
+    await phone.see(T("bot-tones"));
+    await phone.shot("16-bot");
+    await phone.tap(T("bot-tone"), "活泼");
+    await phone.see(T("bot-tone") + ".on", "活泼");
+    assert.equal((await w.call("persona.list")).tone, "活泼");
+  });
+  await show("context", async () => {
+    await phone.see(T("bot-context"), "%");
+    const { percent } = await w.call("bot.context");
+    await phone.see(T("bot-context"), "约 " + percent + "%");
+    await phone.tap(T("bot-compact"));
+    await phone.see(".sheet", "整理", 60_000);
+    await phone.shot("17-context");
+    await phone.back();
+    await phone.back();
+    await phone.see(T("bot-chat"));
+    assert.equal((await w.call("chat.list")).messages.filter((m) => m.text === START).length, 1, "what was said is still there");
+    await phone.tap(T("live-row"), "深色模式");
+    await phone.see(T("task-page"), "跟随系统");
+    await phone.shot("18-task");
+  });
+  assert.deepEqual(phone.errors, []);
+} catch (e) {
+  console.error(e);
+  try { await phone.shot("failed"); console.error((await phone.eval("document.body.innerText")).slice(0, 1500)); } catch {}
+  if (w) console.error(w.log().slice(-1500));
+  process.exitCode = 1;
+} finally {
+  await phone.removeHost();
+  phone.leave();
+  pc?.close();
+  await w?.close();
+  rmSync(notes, { recursive: true, force: true });
+}
+process.exit(process.exitCode ?? 0);

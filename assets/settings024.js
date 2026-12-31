@@ -136,7 +136,7 @@ function settingsHome() {
         ),
     ) +
     settingGroup(
-      settingRow("检查更新", () => openUpdate(), { symbol: "circle-help", value: "0.3.0-bot.0" }) +
+      settingRow("检查更新", () => openUpdate(), { symbol: "circle-help", value: "0.3.0-bot.1" }) +
         settingRow("电脑端设置", setupGuide, { symbol: "book-open" }) +
         settingRow(
           "Heeler · GitHub",

@@ -105,7 +105,7 @@ internal class Updater(private val context: Activity, private val progress: (Str
         prefs.edit().putString("host", id).commit()
         val size = "wc -c < \"$REMOTE/heeler.apk"
         remote.exec("rm -rf \"$REMOTE\"; mkdir -p \"$REMOTE\" && chmod 700 \"$REMOTE\" && { nohup sh -c " +
-            quote("cd \"$REMOTE\" && if curl -fsSL -m 1500 -o heeler.apk.part ${quote(url)}; then mv heeler.apk.part heeler.apk; else rm -rf \"$REMOTE\"; fi") + " </dev/null >/dev/null 2>&1 & }; :")
+            quote("cd \"$REMOTE\" && if curl -fsSL -m 1500 -o \"$REMOTE/heeler.apk.part\" ${quote(url)}; then mv heeler.apk.part heeler.apk; else rm -rf \"$REMOTE\"; fi") + " </dev/null >/dev/null 2>&1 & }; :")
         var total: Long
         while (true) {
             if (cancelled) throw IOException("已取消")
