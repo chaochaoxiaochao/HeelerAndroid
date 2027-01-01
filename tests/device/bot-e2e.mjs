@@ -35,7 +35,7 @@ try {
     assert.equal(w.db("SELECT 1 FROM tasks").length, 3);
   });
   await show("three-asks", async () => {
-    await phone.see(T("bot-say"), "3 件在等你回话", 60_000);
+    await phone.see(T("bot-say"), "3 项等你处理", 60_000);
     await phone.shot("01-three-asks");
     await phone.tap(card("鹈鹕动图") + " " + T("choice-option"), "就要动图");
     await phone.tap(card("深色模式") + " " + T("choice-option"), "跟随系统");

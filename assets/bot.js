@@ -139,7 +139,7 @@ function botNow(h) {
   const waits = b.waiting.length, results = () => (news.length === 1 && !live.length ? newsLine(b, news[0]) : (bad ? news.length + " 件有结果了" : "✓ " + news.length + " 件做好了") + (live.length ? " · " + b.line : ""));
   if (red.length) return { mood: "stuck", text: red.length > 1 || waits ? b.line : red[0].title + "：" + red[0].view.words, at: b.waiting.at(-1)?.at };
   if (bad) return { mood: "stuck", text: results(), at: news.at(-1).at, card: bad };
-  if (waits) return { mood: "ask", text: waits + (b.decisions.some((d) => d.status === "pending" && d.kind === "choice") ? " 件在等你回话" : " 件等你点"), at: b.waiting.at(-1).at };
+  if (waits) return { mood: "ask", text: waits + " 项等你处理", at: b.waiting.at(-1).at };
   if (news.length) return { mood: "done", text: results(), at: news.at(-1).at, card: news[0] };
   if (live.length) return { mood: "busy", text: b.line, live };
   return b.mood === "think" ? { mood: "think", text: "正在想…" } : { mood: "idle", text: "有事叫我" };
@@ -423,6 +423,8 @@ function paintModel(now, next, open) {
   el.dataset.text = text;
   mount(el, text ? tbtn("model-open", '<span class="clip">' + esc(text) + "</span>" + icon("chevron-down"), open, "botModel", "换模型，现在是 " + text) : "");
 }
+/** A row that slides sideways starts where the chosen one is. */
+function showChosen(row) { const on = row?.querySelector(".on"); if (on) row.scrollLeft = on.offsetLeft - row.offsetLeft - (row.clientWidth - on.offsetWidth) / 2; }
 /** Up and down chooses the model, sideways how deep it thinks. Nothing counts before the button. */
 async function modelSheet(h, { of, title, note, fits = () => true }) {
   toast("正在读取…");
@@ -433,11 +435,11 @@ async function modelSheet(h, { of, title, note, fits = () => true }) {
   if (!model) return toast("电脑上的 Pi 还没登录能用的模型");
   // A model without this level takes the nearest one below.
   const levelFor = (m) => m.levels.includes(level) ? level : m.levels.filter((x) => order.indexOf(x) <= order.indexOf(level)).at(-1) || m.levels[0];
-  sheet(title, '<div data-testid="model-sheet"><div class="botChips modelFrom"></div><div class="modelWheel" role="listbox" aria-label="模型"></div><div class="modelLevel"></div><p class="sub">' + esc(note) + "</p>" +
+  sheet(title, '<div data-testid="model-sheet"><div class="botChips oneRow modelFrom"></div><div class="modelWheel" role="listbox" aria-label="模型"></div><div class="modelLevel"></div><p class="sub">' + esc(note) + '</p><div class="modelUse">' +
     tbtn("model-use", "就用它", async () => {
       await botCall(h, "model.set", follows ? { of, model: null } : { of, model: model.model, thinking: levelFor(model) });
       await modelChosen(h, of, follows ? null : { model: model.model, modelName: model.name, thinking: levelFor(model) });
-    }, "primary") + "</div>");
+    }, "primary") + "</div></div>");
   const panel = $(".sheet"), wheel = panel.querySelector(".modelWheel"), row = 46;
   const paintLevel = () => {
     const now = levelFor(model), at = model.levels.indexOf(now);
@@ -454,6 +456,7 @@ async function modelSheet(h, { of, title, note, fits = () => true }) {
   const paintFrom = () => {
     const standard = of === "tasks" && all.pi ? tbtn("model-default", "Default（" + esc(sayModel(all.pi)) + "）", () => { follows = true; paintFrom(); }, follows ? "on" : "") : "";
     mount(panel.querySelector(".modelFrom"), standard + (providers.length < 2 && !standard ? "" : providers.map((name) => tbtn("model-from", esc(name), () => { follows = false; if (name !== model.provider) model = models.find((m) => m.provider === name); paintFrom(); }, !follows && name === model.provider ? "on" : "", "", { from: name })).join("")));
+    showChosen(panel.querySelector(".modelFrom"));
     wheel.hidden = follows;
     if (follows) { wheel.onscroll = null; mount(panel.querySelector(".modelLevel"), '<p class="sub">跟随电脑上 Pi 的默认设置。在 Pi 里改了默认模型，新任务也跟着变。</p>'); return; }
     const list = models.filter((m) => m.provider === model.provider), first = model;
@@ -782,7 +785,7 @@ function stepsSheet(h, t) {
 /** Its session looks after itself: it goes on, also days later, and sums itself up when it gets long. A new one is for an agent that is on the wrong track. */
 function taskMenu(h, t) {
   const once = uid();
-  sheet(t.title, '<div class="botBox" data-testid="task-menu">' + tbtn("session-new", '<span class="grow">换新会话<small>它越做越偏时用。会带上目标、你的决定和做好的东西</small></span>' + (t.session === "new" ? icon("check") : ""), async () => {
+  sheet(t.title, '<div class="botBox" data-testid="task-menu">' + tbtn("session-new", '<span class="grow">这件事换新会话<small>它越做越偏时用。保留目标、你的决定和做好的东西</small></span>' + (t.session === "new" ? icon("check") : ""), async () => {
     await botDo("task.session", { id: t.id, action: "new" }, once);
     dismiss();
     toast(t.view.live && t.started ? "换了新会话" : t.view.live ? "还没开始，开始时就是新会话" : "下次接着改时用新会话");
@@ -858,7 +861,7 @@ const botPages = {
       botReconcile(box, items);
       paintSay(h);
       paintModel(b.model, null, () => botModelSheet(h));
-      if (count.textContent !== (live ? live + " 件 ›" : "全部 ›")) count.textContent = live ? live + " 件 ›" : "全部 ›";
+      if (count.textContent !== (live ? "进行中 " + live + " ›" : "全部 ›")) count.textContent = live ? "进行中 " + live + " ›" : "全部 ›";
       const scope = $("#botScope");
       if (scope.dataset.name !== (botView.scope || "")) { scope.dataset.name = botView.scope || ""; mount(scope, botView.scope ? '<div class="botScope" data-testid="scope">在 ' + esc(botView.scope) + " 里说" + ib("x", () => { botView.scope = ""; paintBot(); }, "取消") + "</div>" : ""); }
       $(".botComposer").classList.toggle("answering", !!b.answering);
@@ -925,14 +928,16 @@ const botPages = {
     frame: (h) => botHead("Bot") + botListHTML("bot-page"),
     paint(h, b, view) {
       const data = botNeeds(h, view, () => botContext(h)), again = () => { view.data = null; };
-      paintWhole(h, [data, view.pose, view.compacting, h.online], () => '<div class="botBig">' + botFace(84, h) + "</div>" + botSection("它的表情（点着看）", '<div class="botChips" data-testid="bot-poses">' + Object.entries({ idle: "空闲", think: "在想", busy: "在做", ask: "等你", done: "做完了", stuck: "卡住了", off: "断线" }).map(([pose, name]) =>
-        tbtn("bot-pose", name, () => { view.pose = view.pose === pose ? "" : pose; paintBot(); }, view.pose === pose ? "on" : "", "", { pose })).join("") + "</div>") + (!data ? '<p class="sub">正在读取…</p>' :
-        botSection("说话方式", '<div class="botChips" data-testid="bot-tones">' + ["短句", "详细点", "活泼"].map((name) => tbtn("bot-tone", name, async () => { await botCall(h, "persona.tone", { name }); again(); paintBot(); }, data.tone === name ? "on" : "")).join("") + "</div>") +
-        botSection("记住你的，所有项目都用", botBox(memoryRows(data.memory, "", view), "还没有。跟 Bot 说“以后……”就会记下")) +
+      paintWhole(h, [data, view.pose, view.compacting, h.online], () => '<div class="botBig">' + botFace(84, h) + "</div>" + (!data ? '<p class="sub">正在读取…</p>' :
         (data.models ? botSection("模型", botBox([["bot", "Bot 自己", h.bot.model, botModelSheet], ["tasks", "新任务默认", data.models.tasks ? { modelName: data.models.models.find((m) => m.model === data.models.tasks.model)?.name || data.models.tasks.model, thinking: data.models.tasks.thinking } : data.models.pi, newTaskModelSheet]].map(([of, name, m, open]) => [of, name, !m ? "还没设" : of === "tasks" && !data.models.tasks ? "Default（" + sayModel(m) + "）" : sayModel(m), open]).map(([of, name, text, open]) =>
           tbtn("model-" + of, '<span class="grow">' + name + "<small>" + esc(text) + "</small></span>" + arrow, () => open(h), "botLine")))) : "") +
-        botSection("聊天的上下文", botBox([tbtn("context-open", '<span class="grow">用了 ' + usedPercent(data) + "%<small>看用量、压缩" + (data.parts ? "、开新会话" : "") + "</small></span>" + arrow, () => pushBot("context"), "botLine")])) +
-        botSection("更多", botBox([tbtn("persona-open", '<span class="grow">直接改文件<small>SOUL.md、USER.md、AGENTS.md</small></span>' + arrow, () => pushBot("persona"), "botLine")]))));
+        botSection("聊天的上下文", botBox([tbtn("context-open", '<span class="grow">用了 ' + usedPercent(data) + "%<small>看用量、压缩" + (data.parts ? "、Bot 开新会话" : "") + "</small></span>" + arrow, () => pushBot("context"), "botLine")])) +
+        botSection("说话方式", '<div class="botChips" data-testid="bot-tones">' + ["短句", "详细点", "活泼"].map((name) => tbtn("bot-tone", name, async () => { await botCall(h, "persona.tone", { name }); again(); paintBot(); }, data.tone === name ? "on" : "")).join("") + "</div>") +
+        botSection("记住你的，所有项目都用", botBox(memoryRows(data.memory, "", view), "还没有。跟 Bot 说“以后……”就会记下")) +
+        botSection("更多", botBox([tbtn("persona-open", '<span class="grow">直接改文件<small>SOUL.md、USER.md、AGENTS.md</small></span>' + arrow, () => pushBot("persona"), "botLine")])) +
+        botSection("Bot 的表情，点着看", '<div class="botPoses">' + botFace(42, h) + '<div class="botChips oneRow" data-testid="bot-poses">' + Object.entries({ idle: "空闲", think: "在想", busy: "在做", ask: "等你", done: "做完了", stuck: "卡住了", off: "断线" }).map(([pose, name]) =>
+          tbtn("bot-pose", name, () => { view.pose = view.pose === pose ? "" : pose; paintBot(); }, view.pose === pose ? "on" : "", "", { pose })).join("") + "</div></div>")));
+      showChosen($(".botPoses .oneRow"));
       paintFace(h);
     },
   },
@@ -946,7 +951,7 @@ const botPages = {
         return '<div class="botBox botMeterBox" data-testid="bot-context"><b class="botUsed">' + usedPercent(data) + "%</b>" + (parts.length ? "<small>已用 " + count(data.tokens) + " / " + count(data.auto) + " token（" + aboutSize(data.tokens) + "）</small>" : "") +
           '<div class="botMeter">' + (parts.length ? parts.map(([name]) => '<i class="' + name + '" style="width:' + data.parts[name] / Math.max(data.auto, data.tokens) * 100 + '%"></i>').join("") : '<i style="width:' + Number(data.percent) + '%"></i>') + "</div>" +
           parts.map(([name, label]) => '<p class="botPart"><i class="' + name + '"></i><span class="grow">' + label + "</span>约 " + count(data.parts[name]) + "</p>").join("") + "</div>" +
-          '<div class="botPair">' + tbtn("bot-compact", view.compacting ? "正在压缩…" : "现在压缩", () => compactBot(h, view), "botSecondary") + (data.parts ? tbtn("bot-new", "开新会话", () => newBotTalk(h, view), "botSecondary") : "") + "</div>" +
+          '<div class="botPair">' + tbtn("bot-compact", view.compacting ? "正在压缩…" : "现在压缩", () => compactBot(h, view), "botSecondary") + (data.parts ? tbtn("bot-new", "Bot 开新会话", () => newBotTalk(h, view), "botSecondary") : "") + "</div>" + (data.parts ? '<p class="botSec">Bot 开新会话：不再带着前面的聊天。任务、项目、记住的习惯和聊天记录都保留。</p>' : "") +
           (data.most ? contextLimits(h, view, data) : "") + '<p class="botSec">' + (data.most ? "压缩就是把较早的聊天写成摘要，最近说的保留原话。阈值越大，记得越全，也越费额度。" : "满了会自动压缩成摘要。") + "聊天记录一直都在。每件事的会话是分开的，这里只有它的状态和汇报。</p>" +
           botSection("摘要", data.summary ? '<div class="botBox botMeterBox"><div class="botText selectable" data-testid="bot-summary">' + botRich(data.summary) + "</div></div>" : botBox([], "还没压缩过，前面聊的都原样记着"));
       });
@@ -1020,7 +1025,7 @@ function contextChanged(view) {
   if (botPage() === view) paintBot();
 }
 function newBotTalk(h, view) {
-  question("开新会话？", "Bot 不再带着前面的聊天，从头开始。\n任务、项目、记住的习惯和聊天记录都留着。", "开新会话", async () => {
+  question("Bot 开新会话？", "Bot 不再带着前面的聊天，从头开始。\n任务、项目、记住的习惯和聊天记录都留着。", "开新会话", async () => {
     const { done } = await botCall(h, "bot.new");
     toast(done ? "开好了，直接说就行" : "现在就是新的");
     contextChanged(view);

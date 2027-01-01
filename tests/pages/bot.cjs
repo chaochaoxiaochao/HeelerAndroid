@@ -228,7 +228,7 @@ function installBridge() {
       await see(card("鹈鹕动图"));
       assert.equal(await count(T("card-choice")), 3);
       assert.match(await text(card("深色模式")), /HeelerAndroid[\s\S]*等你选[\s\S]*默认跟随系统[\s\S]*12 个页面改好了 7 个[\s\S]*跟随系统[\s\S]*建议[\s\S]*App 跟着变/);
-      assert.match(await text(T("bot-say")), /3 件在等你回话/);
+      assert.match(await text(T("bot-say")), /3 项等你处理/);
       await shot("asks");
       const visible = (sel) => p.locator(sel).evaluate((e) => { const a = e.getBoundingClientRect(), b = document.querySelector("#botList").getBoundingClientRect(); return a.top >= b.top - 2 && a.top < b.bottom - 60; });
       await tap(T("bot-say"));
@@ -409,7 +409,7 @@ function installBridge() {
     await show("sessions", async () => {
       assert.doesNotMatch(await text(T("task-state")), /上下文/, "the session looks after itself and asks nothing");
       await tap(T("task-more"));
-      assert.match(await text(T("task-menu")), /换新会话/);
+      assert.match(await text(T("task-menu")), /这件事换新会话/);
       assert.doesNotMatch(await text(".sheet"), /接着用|整理一下/);
       await shot("session");
       await tap(T("session-new"));
@@ -435,6 +435,10 @@ function installBridge() {
       assert.equal(await text(".modelEnds"), "low\nmedium\nhigh\nxhigh\nmax");
       assert.equal(await count(T("model-default")), 0, "only new tasks follow Pi");
       await shot("model");
+      const sheetFits = () => run(() => { const use = document.querySelector('[data-testid="model-use"]').getBoundingClientRect(), from = document.querySelector(".modelFrom"); return [use.bottom <= innerHeight && use.top >= 0, from.clientHeight < 60]; });
+      assert.deepEqual(await sheetFits(), [true, true], "the button is in sight and the sources take one row");
+      assert.ok(await run(() => document.querySelector('[data-testid="model-sheet"] > .sub').getBoundingClientRect().bottom <= document.querySelector('[data-testid="model-use"]').getBoundingClientRect().top), "it covers no words when there is room");
+      await p.setViewportSize({ width: 320, height: 520 }); assert.deepEqual(await sheetFits(), [true, true], "also on a small screen"); await shot("model-small"); await p.setViewportSize({ width: 390, height: 844 });
       await tap('[data-from="OpenCode Zen"]');
       assert.deepEqual(await chosen(), ["Zen 0", undefined]);
       await words("这个模型不能调思考深度");
@@ -456,6 +460,7 @@ function installBridge() {
       await tap(T("model-tasks"));
       assert.equal(await text(T("model-default") + ".on"), "Default（Gemini 4 Neon · high）", "it opens on what counts now");
       assert.deepEqual([await count(".modelWheel:not([hidden])"), await count(T("model-level"))], [0, 0], "nothing to choose below it");
+      assert.ok(await run(() => { const top = (id) => document.querySelector('[data-testid="' + id + '"]').getBoundingClientRect().top; return top("model-bot") < top("context-open") && top("context-open") < top("bot-tones") && top("bot-tones") < top("persona-open") && top("persona-open") < top("bot-poses"); }), "what one sets often comes first");
       assert.ok(await run(() => { const r = document.querySelector('[data-testid="model-default"]').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }));
       await shot("model-default");
       await tap('[data-from="OpenAI Codex"]'); await tap(T("model-use"));
@@ -769,7 +774,7 @@ function installBridge() {
       // It was sent from the chat, which is closed now: the words that arrived do not keep it thinking.
       await run(() => { fixture.answering = fixture.busy = false; fixture.tasks = fixture.tasks.filter((t) => t.id === 4); Object.assign(fixture.get(4), { status: "running", words: "在画界面" }); fixture.change(); });
       await home("busy", "1 件在做");
-      await run(() => { fixture.ask(4, "?", "", [["a", ""], ["b", ""]]); fixture.change(); }); await home("ask", "1 件在等你回话");
+      await run(() => { fixture.ask(4, "?", "", [["a", ""], ["b", ""]]); fixture.change(); }); await home("ask", "1 项等你处理");
       await run(() => { fixture.decisions = []; fixture.card(4, { headline: "番茄钟好了" }); fixture.change(); }); await home("done", "✓ 做好了：番茄钟好了");
       await run(() => { hosts[0].bot.error = "x"; refresh(); }); await home("off", "没有回应");
     });

@@ -41,7 +41,7 @@ try {
     await phone.say(START);
     await sleep(3000);
     go("bot");
-    await phone.see(T("bot-say"), "3 件在等你回话", 60_000);
+    await phone.see(T("bot-say"), "3 项等你处理", 60_000);
     await sleep(3000);
     // The progress of the same tasks while each of them waits for an answer.
     await phone.eval(() => { const l = document.querySelector("#botList"); l.stick = false; l.scrollTop = 0; });
