@@ -35,7 +35,7 @@ function installBridge() {
     card(taskId, more) { const t = f.get(taskId), c = { id: f.id(), taskId, title: t.title, project: t.project, base: "main", kind: "done", headline: "做好了", summary: "", points: [], code: null, next: null, deviations: null, notes: [], notice: null, check: null, review: null, diff: { files: 0, added: 0, removed: 0 }, repos: [], files: [], clock: { worked: t.clock.worked + 1000 }, at: Date.now(), outcome: null, merging: false, readonly: t.readonly, ...more }; Object.assign(t, c.kind === "merge" ? { status: "awaiting_merge", words: "做好了，等你合入" } : { status: "done", words: c.headline }, { clock: { worked: c.clock.worked, since: null } }); f.cards.push(c); return c; },
   };
   const stopped = (t) => { if (["done", "merged", "stopped"].includes(t.status)) return; Object.assign(t, { status: "stopped", words: "停下了，改动留着", clock: { worked: 90000, since: null } }); for (const d of f.decisions) if (d.taskId === t.id && d.status === "pending") Object.assign(d, { status: "answered", answer: "x", answerLabel: "已停下，不用选了", closed: true, answeredAt: Date.now() }); };
-  const tone = { running: "blue", awaiting_user: "amber", awaiting_merge: "amber", queued: "grey", stopped: "grey", done: "green", merged: "green" };
+  const tone = { unconfirmed: "red", running: "blue", awaiting_user: "amber", awaiting_merge: "amber", queued: "grey", stopped: "grey", done: "green", merged: "green" };
   const seen = (t) => { const over = ["done", "merged", "stopped"].includes(t.status), names = steps[t.id] || ["开始", "在做", "交付"]; return { ...t, view: { name: t.status, tone: tone[t.status], live: !over, words: t.words, terminal: t.status !== "queued", plan: plan(names, t.status === "queued" ? -1 : ["done", "merged"].includes(t.status) ? 9 : t.status === "awaiting_merge" ? names.length - 1 : t.at, ["awaiting_user", "awaiting_merge"].includes(t.status) ? "wait" : over ? "" : "now") } }; };
   const log = (id, kind, text) => (f.log[id] ??= []).push({ id: "s" + f.id(), kind, text, at: Date.now() });
   const wish = (id, text) => { let t = f.get(id); if (["done", "merged", "stopped"].includes(t.status)) { t = { ...t, id: f.id(), versions: [...t.versions || [t.id], +id], status: "running", words: "接着改", at: 0, clock: { worked: 0, since: Date.now() } }; f.log[t.id] = [...f.log[id] || []]; f.tasks = f.tasks.map((x) => x.id === +id ? t : x); f.moved = { from: +id, to: t.id }; log(t.id, "event", "接着上次的会话"); } log(t.id, "user", text); (f.sent[t.title] ??= []).push(text); return t; };
@@ -691,7 +691,7 @@ function installBridge() {
       assert.match(await text(T("bot-summary")), /三件事在做/);
       await tap(T("bot-new"));
       assert.equal((await calls("bot.new")).length, 0, "it asks once more");
-      await words("任务、项目、记住的习惯和聊天记录都留着");
+      await words("之前的聊天会收起来，不会删除");
       await tap(".sheet .primary");
       await p.locator(T("bot-context"), { hasText: "已用 3,600" }).waitFor();
       assert.equal((await calls("bot.new")).length, 1);
@@ -704,9 +704,23 @@ function installBridge() {
       await run(() => { fixture.plainContext = false; });
       await tap(T("back"));
       await tap(T("back"));
-      await words("开了新会话，前面的聊天 Bot 不再带着");
+      // The screen starts where the bot starts. What is in hand stays in sight, the rest is one tap away.
+      await p.locator(T("chat-fresh"), { hasText: /新会话 \d\d:\d\d/ }).waitFor();
+      assert.equal(await p.locator(".botSaid").count(), 0, "what was said before is folded away");
+      const waits = await run(() => hosts[0].bot.waiting.map((w) => w.target)), keys = () => run(() => botRows(document.querySelector("#botList")).map((el) => el.dataset.key));
+      assert.ok((await keys()).filter((k) => waits.includes(k)).length === waits.length, "what waits stays below the line");
+      const live = await run(() => hosts[0].bot.tasks.filter((t) => t.view.live && !hosts[0].bot.waiting.some((w) => w.taskId === t.id)).length);
+      assert.ok(live > 0); assert.equal(await p.locator(T("still-live") + " " + T("live-row")).count(), live, "so does what is being done");
+      await shot("chat-fresh");
+      await tap(T("chat-older"));
       await words("整理了前面的对话，记录都在上面");
       await words("三件一起做");
+      assert.deepEqual([await count(T("chat-older")), await count(T("still-live"))], [0, 0], "nothing twice");
+      await shot("chat-older");
+      // Something folded away that a notification points at is opened.
+      await run(() => { botView.older = false; paintBot(); });
+      await p.locator(T("chat-older")).waitFor();
+      assert.ok(await run(() => botShow("m-" + (hosts[0].bot.messages.find((m) => m.role === "user").message ? "u" + hosts[0].bot.messages.find((m) => m.role === "user").message : hosts[0].bot.messages.find((m) => m.role === "user").id))));
     });
 
     await fresh();
@@ -723,11 +737,11 @@ function installBridge() {
       await run(() => { fixture.card(3, { headline: "动图做好了" }); fixture.change(); });
       assert.equal((await look())[0], "ask", "what waits for the user comes before a result");
       await run(() => { fixture.decisions = []; fixture.tasks = fixture.tasks.filter((t) => t.id >= 3); fixture.routes = []; fixture.change(); });
-      await p.waitForFunction((sel) => document.querySelector(sel).dataset.mood === "idle", now, { timeout: 9000 }); await is("idle", "35,145,255");
+      await p.waitForFunction((sel) => document.querySelector(sel).dataset.mood === "idle", now, { timeout: 9000 }); await is("idle", "148,156,167");
       // At rest it blinks by itself, and a repaint starts nothing again.
       await p.waitForFunction((sel) => botRobots.get(hosts[0].id).now.lid < .5, now, { timeout: 12000, polling: 30 });
       await p.waitForFunction(() => !botDrawing && botResting, null, { timeout: 12000, polling: 20 }); // at rest it costs no frames
-      await run(() => { hosts[0].online = false; paintBot(); }); await is("off", "107,116,128");
+      await run(() => { hosts[0].online = false; paintBot(); }); await is("off", "84,91,102");
       await words("连接断开了");
       await run(() => { hosts[0].online = true; followBot(hosts[0]); paintBot(); });
       await tap(T("bot-about"));
@@ -758,65 +772,153 @@ function installBridge() {
       await p.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
     });
     await fresh();
+    // The face, the words and their colour on the home page or in the chat are one state.
+    const colours = { idle: "--bot-dim", off: "--bot-dim", think: "--bot-think", busy: "--bot-word", ask: "--bot-amber", done: "--bot-add", stuck: "--bot-del" };
+    const coloured = async (sel, mood) => assert.ok(await run(([sel, name]) => { const e = document.querySelector(sel), x = document.createElement("i"); x.style.color = "var(" + name + ")"; e.parentElement.append(x); const same = getComputedStyle(x).color === getComputedStyle(e).color; x.remove(); return same; }, [sel, colours[mood]]), mood + " words have the colour of the face");
+    const homeIs = async (mood, line, tail = "") => {
+      await p.locator(T("bot-entry") + ` .botIs[data-mood="${mood}"]`, { hasText: line }).waitFor();
+      assert.deepEqual(await run(() => { const e = document.querySelector('[data-testid="bot-entry"]'); return [e.querySelector(".botFace").dataset.mood, e.querySelector(".botIs i")?.textContent || ""]; }), [mood, tail]);
+      await p.waitForFunction((m) => document.querySelector('[data-testid="bot-entry"] .botBody').getAttribute("fill") === "rgb(" + botPoses[m][0] + ")", mood, { timeout: 200 });
+      await coloured(T("bot-entry") + " .botIs", mood);
+    };
+    const chatIs = async (mood, line) => {
+      await p.locator(`#botSay[data-mood="${mood}"]`, { hasText: line }).waitFor();
+      assert.equal(await p.locator(".botNow .botFace").getAttribute("data-mood"), mood);
+      await coloured("#botSay", mood);
+      assert.ok(await run(() => document.querySelector("#botSay > .clip").getBoundingClientRect().left - document.querySelector(".botNow .botFace").getBoundingClientRect().right < 24), "the words stand next to the face");
+      assert.ok(await run(() => { const end = document.querySelector("#botSay > b"); return !end || end.getBoundingClientRect().left - document.querySelector("#botSay > .clip").getBoundingClientRect().right < 2; }), "one sentence, without a gap");
+    };
+    const change = (work, value) => p.evaluate(([code, v]) => { (0, eval)("(" + code + ")")(v); fixture.change(); return readBot(hosts[0]); }, [String(work), value]);
+    const home = () => run(() => go(0)), hints = (where) => p.locator(where + ' [data-testid="bot-hint"]').allInnerTexts();
     await show("one-state", async () => {
-      // The face, the line in the chat and the home page tell the same, from the first moment on.
-      const entry = T("bot-entry"), home = async (mood, line) => { await p.locator(entry, { hasText: line }).waitFor(); await p.locator(entry + ` .botFace[data-mood="${mood}"]`).waitFor(); };
-      await run(() => { fixture.tasks = fixture.tasks.filter((t) => t.id === 4); fixture.routes = []; fixture.change(); return readBot(hosts[0]); });
-      await run(() => { fixture.card(4, { headline: "旧网页好了" }); fixture.change(); return readBot(hosts[0]).then(() => keepSeen(hosts[0], hosts[0].bot.cards.map(newsMark))); });
-      await run(() => go(0)); await home("idle", "✓ 做好了：旧网页好了");
-      await tap(entry);
+      await change(() => { fixture.tasks = fixture.tasks.filter((t) => t.id === 4); fixture.routes = []; fixture.card(4, { headline: "旧网页好了" }); });
+      await run(() => keepSeen(hosts[0], hosts[0].bot.cards.map(newsMark)));
+      await home(); await homeIs("idle", "有事叫我");
+      assert.doesNotMatch(await text(T("bot-entry")), /旧网页/, "a result that was seen is not told again");
+      await shot("home-idle");
+      await tap(T("bot-entry"));
       await run(() => { fixture.answering = fixture.busy = true; });
       await say("做个番茄钟");
-      await p.locator(T("bot-say"), { hasText: "正在想…" }).waitFor();
-      await run(() => go(0)); await home("think", "正在想…");
-      assert.doesNotMatch(await text(entry), /旧网页/, "the last result is not what it is at");
+      await chatIs("think", "正在想…");
+      await home(); await homeIs("think", "正在想…");
       await shot("home-think");
       // It was sent from the chat, which is closed now: the words that arrived do not keep it thinking.
-      await run(() => { fixture.answering = fixture.busy = false; fixture.tasks = fixture.tasks.filter((t) => t.id === 4); Object.assign(fixture.get(4), { status: "running", words: "在画界面" }); fixture.change(); });
-      await home("busy", "1 件在做");
-      await run(() => { fixture.ask(4, "?", "", [["a", ""], ["b", ""]]); fixture.change(); }); await home("ask", "1 项等你处理");
-      await run(() => { fixture.decisions = []; fixture.card(4, { headline: "番茄钟好了" }); fixture.change(); }); await home("done", "✓ 做好了：番茄钟好了");
-      await run(() => { hosts[0].bot.error = "x"; refresh(); }); await home("off", "没有回应");
+      await change(() => { fixture.answering = fixture.busy = false; fixture.tasks = fixture.tasks.filter((t) => t.id === 4); Object.assign(fixture.get(4), { status: "running", words: "在画界面" }); });
+      await homeIs("busy", "旧网页：在画界面");
+      await change(() => { fixture.ask(4, "?", "", [["a", ""], ["b", ""]]); }); await homeIs("ask", "1 项等你处理");
+      await change(() => { fixture.decisions = []; fixture.card(4, { headline: "番茄钟好了" }); }); await homeIs("done", "✓ 旧网页做好了");
+      await run(() => { hosts[0].bot.error = "x"; refresh(); }); await homeIs("off", "没有回应");
+      await run(() => { hosts[0].bot.error = ""; hosts[0].online = false; refresh(); }); await homeIs("off", "连接断开了");
+      await run(() => { hosts[0].online = true; refresh(); }); await homeIs("done", "✓ 旧网页做好了");
     });
     await fresh();
     await show("result-seen", async () => {
-      // Done while the user is elsewhere: it stays green until the result itself was on screen for a while.
-      await run(() => go(0));
-      const entry = T("bot-entry"), face = entry + " .botFace";
-      await run(() => { for (const id of [1, 2]) { const t = fixture.get(id); Object.assign(t, { status: "stopped", words: "停下了，改动留着", clock: { worked: 9000 } }); } fixture.card(3, { headline: "鹈鹕会骑车了" }); fixture.change(); });
-      await p.locator(entry, { hasText: "✓ 做好了：鹈鹕会骑车了" }).waitFor();
-      await p.locator(face + '[data-mood="done"]').waitFor();
-      // The app starts again. The computer does not, so it still has the same tasks and cards; here the fixture is new and gets them back.
-      const kept = await run(() => ({ tasks: fixture.tasks, cards: fixture.cards }));
-      const restart = async () => { await open(); await see(entry); await run((had) => { Object.assign(fixture, structuredClone(had)); fixture.change(); }, kept); await p.locator(entry, { hasText: "鹈鹕会骑车了" }).waitFor(); };
-      await p.waitForTimeout(5200);
-      assert.equal(await p.locator(face).getAttribute("data-mood"), "done", "the home page does not count as seen");
+      const stop = (...ids) => change((list) => { for (const id of list) Object.assign(fixture.get(id), { status: "stopped", words: "停下了", clock: { worked: 9000 } }); }, ids);
+      // All done: green first, also after the app starts again, until the user comes to the chat.
+      await home(); await stop(1, 2);
+      await change(() => { fixture.card(3, { headline: "鹈鹕会骑车了" }); });
+      await homeIs("done", "✓ 鹈鹕动图做好了");
+      const restart = async () => { const kept = await run(() => ({ tasks: fixture.tasks, cards: fixture.cards })); await open(); await see(T("bot-entry")); await change((had) => { Object.assign(fixture, structuredClone(had)); }, kept); };
+      await p.waitForTimeout(3200); await homeIs("done", "✓ 鹈鹕动图做好了");
       await shot("home-done");
-      await restart();
-      await p.locator(face + '[data-mood="done"]').waitFor();
-      await tap(entry);
-      await see(card("鹈鹕动图", "card-done") + " .botDone");
-      await p.locator(T("bot-say") + ".good", { hasText: "✓ 做好了：鹈鹕会骑车了" }).waitFor();
+      await restart(); await homeIs("done", "✓ 鹈鹕动图做好了");
+      await tap(T("bot-entry"));
+      await chatIs("done", "✓ 鹈鹕动图做好了");
       await shot("chat-result-new");
+      await chatIs("idle", "有事叫我");
+      await see(card("鹈鹕动图", "card-done") + " .botDone");
       await tap(T("work-open"));
       assert.match(await text('.botJob[data-task-id="3"]'), /鹈鹕动图\s*✓ done/);
-      assert.equal(await count('.botJob[data-task-id="3"] .botPlan.good'), 1);
       assert.equal(await count('.botJob[data-task-id="1"] .botDone, .botJob[data-task-id="1"] .botPlan.good'), 0, "what was stopped is not green");
-      await shot("work-ended");
-      await p.waitForTimeout(4500);
-      assert.equal(await p.locator(".botNow .botFace").getAttribute("data-mood"), "done", "nor does a page under a sheet");
-      await run(() => dismiss());
-      await p.locator('.botNow .botFace[data-mood="idle"]').waitFor({ timeout: 8000 });
-      await p.locator(T("bot-say"), { hasText: "有事叫我" }).waitFor();
-      await see(card("鹈鹕动图", "card-done") + " .botDone");
-      await restart();
-      await p.locator(face + '[data-mood="idle"]').waitFor();
-      await p.locator(entry, { hasText: "✓ 做好了：鹈鹕会骑车了" }).waitFor();
-      // Not finished is not green.
-      await run(() => { fixture.get(2).report = { status: "partial" }; fixture.card(2, { headline: "只查了一半" }); fixture.change(); });
-      await p.locator(entry, { hasText: "没做完：只查了一半" }).waitFor();
-      await p.locator(face + '[data-mood="stuck"]').waitFor();
-      assert.equal(await count(entry + " .botDone"), 0);
+      await shot("work-ended"); await run(() => dismiss());
+      await home(); await homeIs("idle", "有事叫我");
+      await restart(); await homeIs("idle", "有事叫我");
+      // Not finished is red until it was seen.
+      await change(() => { fixture.get(2).report = { status: "partial" }; fixture.card(2, { headline: "只查了一半" }); });
+      await homeIs("stuck", "CI 为什么红：没做完");
+      await tap(T("bot-entry")); await chatIs("stuck", "没做完"); await chatIs("idle", "有事叫我");
+      assert.equal(await count(card("CI 为什么红", "card-done") + " .botDone"), 0, "the card still does not say done");
+    });
+    await fresh();
+    await show("state-order", async () => {
+      // One done and others at work: green, then blue. Leaving while it is still green loses nothing.
+      await home(); await homeIs("busy", "深色模式：在改颜色", "另有 2 件在做");
+      await change(() => { fixture.card(3, {}); }); await homeIs("done", "✓ 鹈鹕动图做好了", "另有 2 件在做");
+      await shot("home-done-busy");
+      await change(() => { fixture.card(2, {}); }); await homeIs("done", "✓ 2 件做好了", "另有 1 件在做");
+      await tap(T("bot-entry")); await chatIs("done", "✓ 2 件做好了");
+      await home(); await homeIs("busy", "深色模式：在改颜色");
+      // It goes on before anybody looked: the earlier round is no result any more.
+      await change(() => { Object.assign(fixture.get(2), { status: "running", words: "在看日志" }); fixture.card(3, {}); }); await homeIs("done", "✓ 鹈鹕动图做好了", "另有 2 件在做");
+      await change(() => { Object.assign(fixture.get(3), { id: 103, status: "running", words: "接着改" }); }); await homeIs("busy", "深色模式：在改颜色", "另有 2 件在做");
+      await change(() => { fixture.card(103, {}); }); await homeIs("done", "✓ 鹈鹕动图做好了", "另有 2 件在做");
+      // A task's page is about that task only.
+      await change(() => { fixture.card(2, {}); }); await homeIs("done", "✓ 2 件做好了", "另有 1 件在做");
+      await run(() => openBot(hosts[0], "task", 103)); await see(T("task-page")); await p.waitForFunction(() => botNews(hosts[0]).length === 1);
+      await home(); await homeIs("done", "✓ CI 为什么红做好了", "另有 1 件在做");
+      // What waits comes first and stays; the results it hides are counted next to it, and go when they were seen.
+      await change(() => { fixture.ask(1, "?", "", [["a", ""], ["b", ""]]); }); await homeIs("ask", "1 项等你处理");
+      assert.deepEqual(await hints(T("bot-entry")), ["✓ 1 件"]);
+      await shot("home-ask-done");
+      await tap(T("bot-entry")); await chatIs("ask", "1 项等你处理");
+      await p.waitForFunction(() => !document.querySelector("#botHints").childElementCount);
+      await chatIs("ask", "1 项等你处理");
+      // A long title is cut, not what came of it.
+      await home();
+      await change(() => { fixture.decisions = []; fixture.get(1).status = "running"; fixture.get(2).title = "一件名字特别特别长长到一行放不下的任务"; fixture.card(2, {}); });
+      await homeIs("done", "做好了", "另有 1 件在做");
+      assert.ok(await run(() => { const e = document.querySelector('[data-testid="bot-entry"] .botIs'), box = e.getBoundingClientRect(), [end, tail] = [e.querySelector("b"), e.querySelector("i")].map((x) => x.getBoundingClientRect()); return end.width > 30 && end.right <= tail.left && tail.right <= box.right + 1; }));
+      await shot("home-long");
+      await change(() => { fixture.get(2).title = "CI 为什么红"; fixture.ask(1, "?", "", [["a", ""], ["b", ""]]); });
+      await tap(T("bot-entry"));
+      await p.waitForFunction(() => !botFresh(hosts[0]).length);
+      // Stuck before waiting, with what waits next to it.
+      await change(() => { fixture.get(2).status = "unconfirmed"; fixture.get(2).words = "卡住了"; });
+      await chatIs("stuck", "CI 为什么红：卡住了"); assert.deepEqual(await hints("#botHints"), ["1 项等你"]);
+      await shot("chat-stuck-ask");
+    });
+    await fresh();
+    await show("seen-only-when-looked-at", async () => {
+      const talk = () => change(() => { for (let i = 0; i < 40; i++) fixture.messages.push({ id: "long" + i, role: "assistant", text: "一句话 " + i, at: Date.now() - 1000 }); });
+      const unseen = () => run(() => botNews(hosts[0]).map((c) => c.title));
+      await talk();
+      // At the end of the chat it is green for a moment.
+      await change(() => { fixture.card(3, {}); }); await chatIs("done", "✓ 鹈鹕动图做好了"); await chatIs("busy", "深色模式");
+      // Reading further up: it stays green until the user is back.
+      await run(() => { document.querySelector("#botList").scrollTop = 0; }); await p.waitForTimeout(200);
+      await change(() => { fixture.card(2, {}); }); await p.waitForTimeout(3300);
+      await chatIs("done", "✓ CI 为什么红做好了");
+      await run(() => { const b = document.querySelector("#botList"); b.scrollTop = b.scrollHeight; }); await chatIs("busy", "深色模式");
+      // In the background, and under a sheet, nothing is seen.
+      await run(() => Object.defineProperty(document, "hidden", { configurable: true, get: () => true }));
+      await change(() => { fixture.card(4, {}); }); await p.waitForTimeout(1500); assert.deepEqual(await unseen(), ["旧网页"]);
+      await run(() => { delete document.hidden; workSheet(); }); await p.waitForTimeout(1500); assert.deepEqual(await unseen(), ["旧网页"]);
+      await run(() => dismiss()); await chatIs("done", "✓ 旧网页做好了"); await chatIs("busy", "深色模式");
+      // A second one while the first is still green gets its own time.
+      await change(() => { Object.assign(fixture.get(3), { id: 203 }); fixture.card(203, {}); }); await chatIs("done", "✓ 鹈鹕动图做好了");
+      await change(() => { Object.assign(fixture.get(2), { id: 202 }); fixture.card(202, {}); }); await chatIs("done", "✓ 2 件做好了"); await chatIs("busy", "深色模式");
+      // A notification leads to one result. Another one that is not on the screen stays new.
+      await home();
+      await change(() => { Object.assign(fixture.get(4), { id: 204 }); fixture.card(204, { summary: Array.from({ length: 60 }, (_, i) => "第 " + i + " 行").join("\n\n") }); });
+      await change(() => { Object.assign(fixture.get(203), { id: 303 }); fixture.card(303, {}); });
+      await run(() => openBotNotification({ host: hosts[0].id, pane: "card-" + fixture.cards.at(-1).id }));
+      await p.waitForFunction(() => botNews(hosts[0]).length === 1); assert.deepEqual(await unseen(), ["旧网页"]);
+      await p.waitForTimeout(2500); await chatIs("done", "✓ 旧网页做好了");
+      await tap(T("bot-say")); await chatIs("busy", "深色模式");
+      // A new conversation folds what was before, but not a result nobody saw.
+      await home();
+      await change(() => { Object.assign(fixture.get(303), { id: 403 }); fixture.card(403, { at: Date.now() - 500 }); fixture.messages.push({ id: "fresh", role: "event", text: "开了新会话，前面的聊天 Bot 不再带着", at: Date.now() }); });
+      await homeIs("done", "✓ 鹈鹕动图做好了", "另有 1 件在做");
+      await tap(T("bot-entry")); await see(T("chat-fresh")); await chatIs("done", "✓ 鹈鹕动图做好了"); await chatIs("busy", "深色模式");
+      await see(card("鹈鹕动图", "card-done"));
+      // One that was seen is folded away when the user starts a new conversation in the same visit.
+      await tap(T("bot-about")); await tap(T("context-open")); await tap(T("bot-new")); await tap(".sheet .primary");
+      await p.waitForFunction(() => hosts[0].bot.messages.at(-1)?.role === "event" || fixture.renewed);
+      await tap(T("back")); await tap(T("back")); await see(T("chat-older"));
+      await gone(card("鹈鹕动图", "card-done"));
+      // Without storage it is still told once only.
+      await run(() => { Storage.prototype.setItem = () => { throw new Error("full"); }; });
+      await change(() => { Object.assign(fixture.get(403), { id: 503 }); fixture.card(503, {}); }); await chatIs("done", "✓ 鹈鹕动图做好了"); await chatIs("busy", "深色模式");
     });
 
     await fresh();

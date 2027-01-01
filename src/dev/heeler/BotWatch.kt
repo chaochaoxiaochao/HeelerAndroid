@@ -27,7 +27,7 @@ internal class BotWatch(private val remote: Remote) {
                 .map { Waiting(it.getString("key"), it.getString("target"), it.getString("title"), it.getString("text")) }
         }
 
-        /** Results that need nothing from the user. Work that waits to be merged is in `waiting`, and merged work was tapped by the user. */
+        /** Results that need nothing from the user. One whose task went on since is over: the list of tasks has only the newest round. Work that waits to be merged is in `waiting`, and merged work was tapped by the user. */
         @JvmStatic fun done(overview: JSONObject): List<Done> {
             if (!matches(overview)) return emptyList()
             val tasks = overview.optJSONArray("tasks")
@@ -35,7 +35,7 @@ internal class BotWatch(private val remote: Remote) {
                 .associate { it.optLong("id") to it.optJSONObject("report")?.optString("status").orEmpty() }
             val cards = overview.optJSONArray("cards") ?: return emptyList()
             return (0 until cards.length()).mapNotNull { cards.optJSONObject(it) }
-                .filter { it.optString("kind") == "done" && it.isNull("outcome") }
+                .filter { it.optString("kind") == "done" && it.isNull("outcome") && it.optLong("taskId") in status }
                 .map {
                     val id = it.getLong("id")
                     val well = status[it.optLong("taskId")].orEmpty().let { said -> said.isEmpty() || said == "done" }

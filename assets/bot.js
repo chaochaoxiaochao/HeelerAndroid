@@ -45,8 +45,8 @@ const botEase = "cubic-bezier(.22,1,.36,1)";
 const botEyes = { open: [0, -9, 0, 0, 0, 9, 10], wide: [0, -8.5, 0, 0, 0, 8.5, 15], focus: [0, -4, 0, 0, 0, 4, 11], smile: [-8, 4, 0, -13, 8, 4, 7.5], worry: [-7, 5, 0, 0, 7, -5, 8], shut: [-8, 0, 0, 0, 8, 0, 6.5] };
 /** Colour, eyes, and where the head turns: sideways, up or down, tilted. */
 const botPoses = {
-  idle: [[35, 145, 255], "open", .12, -.05, 0], think: [[122, 108, 240], "open", .34, -.42, -9], busy: [[35, 145, 255], "focus", 0, .36, 0], ask: [[238, 148, 18], "wide", 0, -.1, 9],
-  done: [[34, 169, 88], "smile", 0, -.06, 0], stuck: [[229, 72, 77], "worry", 0, .12, -4], off: [[107, 116, 128], "shut", 0, .3, 0],
+  idle: [[148, 156, 167], "open", .12, -.05, 0], think: [[122, 108, 240], "open", .34, -.42, -9], busy: [[35, 145, 255], "focus", 0, .36, 0], ask: [[238, 148, 18], "wide", 0, -.1, 9],
+  done: [[34, 169, 88], "smile", 0, -.06, 0], stuck: [[229, 72, 77], "worry", 0, .12, -4], off: [[84, 91, 102], "shut", 0, .3, 0],
 };
 function botGoal(mood) {
   const [color, eyes, yaw, pitch, tilt] = botPoses[mood];
@@ -58,7 +58,8 @@ const botSprings = { lid: [900, 52], y: [260, 15], sx: [300, 15], sy: [300, 15],
 /** The robot of one computer. It lives on when the page around its face is painted anew. */
 class Robot {
   constructor(mood) { this.mood = mood; this.now = botGoal(mood); this.v = {}; this.extra = {}; this.next = botRand(.6, 2); this.blink = botRand(1, 4); this.shut = 0; }
-  set(mood) { if (mood === this.mood) return; this.mood = mood; this.extra = {}; this.next = .3; if (mood === "stuck") this.v.tilt = 260; }
+  /** The colour changes at once, together with the words; a blend of two states would look like a third one. Only the body moves over. */
+  set(mood) { if (mood === this.mood) return; this.mood = mood; this.extra = {}; this.next = .3; botPoses[mood][0].forEach((v, i) => { this.now["c" + i] = v; this.v["c" + i] = 0; }); if (mood === "stuck") this.v.tilt = 260; }
   hop(force = 1) { this.v.y = -330 * force; this.now.sy = .8; this.now.sx = 1.14; }
   poke() { this.hop(.9); this.v.tilt = Math.random() < .5 ? 320 : -320; this.shut = .16; }
   /** What it does by itself. Direction and time vary, so that it never looks like a loop. */
@@ -128,21 +129,25 @@ function botFrame(t) {
   else if (botMoves()) botResting = setTimeout(() => { for (const robot of botRobots.values()) { robot.next -= rest; robot.blink -= rest; } botWake(); }, rest * 1000);
 }
 /**
- * What the bot is at, by what matters most: no connection, an answer on its way, trouble, the user's turn, a result not seen
- * yet, at work, at rest. The face, the line next to it and the home page all show this one, so they never disagree.
+ * What the bot is at. Only what matters most is told: no connection, an answer on its way, trouble, the user's turn, a result
+ * not seen yet, at work, at rest. The face, the line next to it and the home page all show this one in one colour. `tail` is
+ * what else is going on, `end` the part of the words that a long title must not push out, and `hints` count what a more important state would hide.
  */
 function botNow(h) {
-  const b = h.bot, live = b.tasks.filter((t) => t.view.live), news = botNews(h), bad = news.find((c) => !wentWell(b, c)), red = live.filter((t) => t.view.tone === "red");
+  const b = h.bot, waits = b.waiting.length;
   if (!h.online || b.error || b.mismatch) return { mood: "off", text: h.online ? "电脑上的 Bot 没有回应" : "连接断开了" };
+  const live = b.tasks.filter((t) => t.view.live), red = live.filter((t) => t.view.tone === "red"), work = live.filter((t) => ["blue", "grey"].includes(t.view.tone));
+  const news = botFresh(h), bad = news.filter((c) => !wentWell(b, c)), good = news.length - bad.length;
+  const tail = (n) => n > 0 ? "另有 " + n + " 件在做" : "", say = (mood, text, more) => ({ mood, text, hints: [...(waits && mood !== "ask" ? [["ask", waits + " 项等你"]] : []), ...(good && mood !== "done" ? [["done", "✓ " + good + " 件"]] : [])], ...more });
   // Words that arrived are the host's to tell about, also when this page does not read the conversation.
-  if (b.answering || b.sending.some((m) => !m.failed && !m.arrived && !m.task)) return { mood: "think", text: "正在想…" };
-  const waits = b.waiting.length, results = () => (news.length === 1 && !live.length ? newsLine(b, news[0]) : (bad ? news.length + " 件有结果了" : "✓ " + news.length + " 件做好了") + (live.length ? " · " + b.line : ""));
-  if (red.length) return { mood: "stuck", text: red.length > 1 || waits ? b.line : red[0].title + "：" + red[0].view.words, at: b.waiting.at(-1)?.at };
-  if (bad) return { mood: "stuck", text: results(), at: news.at(-1).at, card: bad };
-  if (waits) return { mood: "ask", text: waits + " 项等你处理", at: b.waiting.at(-1).at };
-  if (news.length) return { mood: "done", text: results(), at: news.at(-1).at, card: news[0] };
-  if (live.length) return { mood: "busy", text: b.line, live };
-  return b.mood === "think" ? { mood: "think", text: "正在想…" } : { mood: "idle", text: "有事叫我" };
+  if (b.answering || b.sending.some((m) => !m.failed && !m.arrived && !m.task)) return say("think", "正在想…");
+  if (!b.loaded) return say("idle", "正在读取…");
+  if (red.length) return say("stuck", red.length > 1 ? red.length + " 件卡住了" : red[0].title + "：" + red[0].view.words);
+  if (bad.length) return say("stuck", bad.length > 1 ? bad.length + " 件没做完" : bad[0].title + "：没做完", { end: bad.length > 1 ? "" : "：没做完", at: bad.at(-1).at, card: bad[0] });
+  if (waits) return say("ask", waits + " 项等你处理", { at: b.waiting.at(-1).at });
+  if (good) return say("done", "✓ " + (good > 1 ? good + " 件" : news[0].title) + "做好了", { end: "做好了", at: news.at(-1).at, card: news[0], tail: tail(work.length) });
+  if (live.length) { const first = work.find((t) => t.view.tone === "blue") || live[0]; return say("busy", first.title + "：" + first.view.words, { tail: tail(live.length - 1) }); }
+  return b.mood === "think" ? say("think", "正在想…") : say("idle", "有事叫我");
 }
 const botMood = (h) => botView?.host === h && botPage()?.pose || botNow(h).mood;
 function paintFace(h) {
@@ -166,32 +171,49 @@ document.addEventListener("click", (e) => {
 const reportedWell = (t) => !t?.report?.status || t.report.status === "done";
 const wentWell = (b, c) => reportedWell(taskOf(b, c.taskId));
 const overWell = (t) => t.view.tone === "green" && reportedWell(t);
-const newsMark = (c) => c.id + ":" + c.at, newsStore = (h) => "botSeen." + botWho(h);
-function seenNews(h) { try { return JSON.parse(localStorage[newsStore(h)] || "null"); } catch { return null; } }
-const keepSeen = (h, marks) => { try { localStorage[newsStore(h)] = JSON.stringify(marks); } catch { /* full: it is told once more */ } };
-/** Merged work is no news: the user tapped it. What was there before this phone kept count is none either. */
+const newsMark = (c) => c.id + ":" + c.at, newsStore = (h) => "botSeen." + botWho(h), newsSeen = new Map(); // also here, for a phone whose storage is full
+function seenNews(h) { const name = newsStore(h); if (!newsSeen.has(name)) try { newsSeen.set(name, JSON.parse(localStorage[name] || "null")); } catch { newsSeen.set(name, null); } return newsSeen.get(name); }
+const keepSeen = (h, marks) => { newsSeen.set(newsStore(h), marks); try { localStorage[newsStore(h)] = JSON.stringify(marks); } catch { /* full: it is told once more after the next start */ } };
+/**
+ * Merged work is no news: the user tapped it. What was there before this phone kept count is none either, nor is the result
+ * of an earlier round: a task that goes on has a new number, and the list has only the newest.
+ */
+const isNews = (b, c) => c.kind === "done" && !c.outcome && !!taskOf(b, c.taskId);
 function botNews(h) {
   const seen = seenNews(h);
-  return seen ? h.bot.cards.filter((c) => c.kind === "done" && !c.outcome && !seen.includes(newsMark(c))) : [];
+  return seen ? h.bot.cards.filter((c) => isNews(h.bot, c) && !seen.includes(newsMark(c))) : [];
 }
-/** Seen is a result whose title stood on the open page for a few seconds, not one that was only loaded. */
-let newsWatched = {};
-setInterval(() => {
-  const h = botView?.host, box = $("#botList"), watched = {};
-  if (h?.bot && box && !current && !document.hidden && !overlay.childElementCount && ["chat", "task"].includes(botPage().page)) {
-    const view = box.getBoundingClientRect(), done = [];
-    for (const c of botNews(h)) {
-      const at = box.querySelector('[data-card-id="' + c.id + '"] h2')?.getBoundingClientRect();
-      if (!at || at.top < view.top - 4 || at.bottom > view.bottom + 4) continue;
-      const mark = newsMark(c);
-      if ((watched[mark] = (newsWatched[mark] || 0) + 1) >= 4) { done.push(mark); window.Android?.clearBotNotice?.(h.id, "done:" + c.id); }
-    }
-    if (done.length) { const there = new Set(h.bot.cards.map(newsMark)); keepSeen(h, [...seenNews(h).filter((m) => there.has(m)), ...done]); paintFace(h); paintSay(h); }
-  }
-  newsWatched = watched;
-}, 1000);
-/** The result in a few words. */
-const newsLine = (b, c) => wentWell(b, c) ? "✓ " + (/^(做好|做完|完成|找到)/.test(c.headline) ? c.headline : "做好了：" + c.headline) : "没做完：" + c.headline;
+/** In the chat a result stays green for a moment after it was seen. That only changes the look: leaving loses nothing. */
+const NEWS_GLOW = 2000;
+function botFresh(h) {
+  const news = botNews(h), { glow } = h.bot;
+  if (!(glow?.until > Date.now()) || botView?.host !== h || botPage()?.page !== "chat") return news;
+  return h.bot.cards.filter((c) => news.includes(c) || glow.marks.has(newsMark(c)) && isNews(h.bot, c));
+}
+const titleShows = (box, c) => { const at = box.querySelector('[data-card-id="' + c.id + '"] h2')?.getBoundingClientRect(), view = box.getBoundingClientRect(); return !!at && at.top >= view.top - 4 && at.bottom <= view.bottom + 4; };
+/**
+ * Opening the chat is seeing all its results, opening a task is seeing that one. In the open chat a new one counts when the
+ * user follows at the end, or has its title on the screen. Nothing counts under a sheet, in the background or while the
+ * page is not read yet; a notification leads to one thing and leaves the others.
+ */
+function seeNews() {
+  const h = botView?.host, b = h?.bot, box = $("#botList"), view = botPage(), chat = view?.page === "chat";
+  if (!b?.loaded || !h.online || b.error || !box || current || document.hidden || overlay.childElementCount || botView.focus) return;
+  if (chat ? !b.chatLoaded : view.page !== "task" || b.taskChat?.task !== view.id) return;
+  const seen = botNews(h).filter((c) => !chat ? c.taskId === view.id : botView.arriving || box.stick !== false && c.at - b.skew > botView.since || titleShows(box, c));
+  if (botView.read) botView.arriving = false;
+  if (!seen.length) return;
+  const there = new Set(b.cards.map(newsMark)), marks = seen.map(newsMark);
+  keepSeen(h, [...seenNews(h).filter((m) => there.has(m)), ...marks]);
+  for (const c of seen) window.Android?.clearBotNotice?.(h.id, "done:" + c.id);
+  if (!chat) return;
+  for (const m of marks) botView.shown.add(m);
+  b.glow = { marks: new Set([...(b.glow?.until > Date.now() ? b.glow.marks : []), ...marks]), until: Date.now() + NEWS_GLOW };
+  const look = () => { if (botView?.host === h && !current) { paintFace(h); paintSay(h); } };
+  look();
+  setTimeout(look, NEWS_GLOW + 50);
+}
+setInterval(seeNews, 1000); // after a sheet closed, the app came back or the user scrolled
 
 // ---- data ----
 function noteBot(h, present) {
@@ -228,7 +250,7 @@ async function followBot(h) {
     }
   } catch (e) {
     b.error = e.message || String(e);
-    if (botView?.host === h) paintBot();
+    if (botView?.host === h) paintBot(); else if (!botView && activeView() === "tab" && tab === 0) refresh();
   } finally {
     b.following = false;
   }
@@ -278,6 +300,7 @@ async function readBotOnce(h, b) {
     b.sending = b.sending.filter((m) => !there.has(m.key));
     keepUnsent(h);
   }
+  if (botView?.host === h && chat && !page.task) botView.read = true;
   if (botView?.host === h) paintBot();
   else if (activeView() === "tab" && tab === 0) refresh();
   if (finished && (botView ? botView.host === h && !current : true)) botCheer();
@@ -293,10 +316,11 @@ async function botAct(method, params) {
 }
 
 // ---- navigation ----
-function openBot(h, page = "chat", id) {
+/** `focus` is the one thing a notification is about. Without it the user comes to see everything. */
+function openBot(h, page = "chat", id, focus = "") {
   if (current) stopDetail();
   dismiss();
-  botView = { host: h, stack: [{ page, id }] };
+  botView = { host: h, stack: [{ page, id }], focus, arriving: page === "chat" && !focus, since: Date.now(), shown: new Set() };
   showBot();
 }
 function pushBot(page, id) {
@@ -325,8 +349,7 @@ async function openBotNotification({ host, pane }) {
   if (!h) return toast("找不到这台主机");
   // A cold start can deliver the tap before the first poll found the bot.
   noteBot(h, true);
-  openBot(h);
-  botView.focus = pane;
+  openBot(h, "chat", undefined, pane);
 }
 
 // ---- keyed painting: a row whose data did not change is left alone ----
@@ -394,6 +417,7 @@ function paintBot() {
   // What the first complete read brings is not news.
   if (b.loaded && $("#botList") && (view.page === "chat" ? b.chatLoaded : view.page !== "task" || b.taskChat?.task === view.id)) $("#botList").settled = true;
   paintFace(h);
+  seeNews();
   const note = $("#botNote");
   const text = !h.online ? "连接断开了，正在重连。电脑上的活照常做。" : b.error ? "电脑上的 Bot 没有回应，正在重试。" : "";
   if (note && note.textContent !== text) note.textContent = text;
@@ -477,7 +501,7 @@ async function modelChosen(h, of, chosen) {
   toast(of === "tasks" ? "新任务默认用 " + name : of === "bot" ? "Bot 换成 " + name + " 了" : !read || !t ? "已经告诉电脑了，还没收到结果" : !t.started ? "开始做时就用 " + name : t.nextModel ? switchWhen(t) + "就换成 " + name : t.model === chosen.model ? "换成 " + name + " 了" : "没换成 " + name + "，还用原来的");
 }
 const botModelSheet = (h) => modelSheet(h, { of: "bot", title: "Bot 用的模型", note: "下一句起一直用它。前面的聊天都在，它会重新读一遍，会多花些额度。", fits: (m) => !m.own });
-const taskModelSheet = (h, t) => modelSheet(h, { of: t.id, title: "这件事用的模型", note: "只管这件事，不改默认。" + (t.started ? "会话不断，它会把前面的重新读一遍" + (t.context > 30 ? "，这件聊得长了，会多花些额度。" : "。") : ""), fits: (m) => !t.readonly || !m.own });
+const taskModelSheet = (h, t) => modelSheet(h, { of: t.id, title: "这件事用的模型", note: "只管这件事，不改默认。" + (t.started ? "会话不断，它会把前面的重新读一遍" + (t.context > 30 ? "，这件聊得长了，会多花些额度。" : "。") : "") });
 const newTaskModelSheet = (h) => modelSheet(h, { of: "tasks", title: "新任务默认用的模型", note: "只管以后新派的任务，已经有的不变。派活时你点名了别的模型，就听你的。" });
 const draftKey = (h, view) => "say-" + botWho(h) + "-" + view.page + (view.id ?? "");
 const sayKey = () => draftKey(botView.host, botPage());
@@ -689,11 +713,14 @@ const routeWords = (r) => esc(r.title) + " · " + (r.how === "new" ? "新的事"
 function routeHTML(h, message, routes) {
   const b = h.bot, move = (r) => () => moveSheet(message, r);
   if (routes.length === 1) return '<div class="botRoute">' + tbtn("route-label", "↩ " + routeWords(routes[0]), () => openTaskPage(routes[0].taskId), "clip") + tbtn("route-change", "改", move(routes[0]), "blue", "改这句的归属") + "</div>";
-  return '<section class="botCard botLive" data-testid="live-card">' + routes.map((r) => {
+  return '<section class="botCard botLive" data-testid="live-card">' + liveRows(b, routes) + tbtn("route-change", "分错了，改一下", () => sheet("哪件分错了？", '<div class="botBox">' + routes.map((r) => tbtn("route-pick", '<span class="grow">' + esc(r.title) + "</span>" + arrow, move(r), "botLine")).join("") + "</div>"), "botOther") + "</section>";
+}
+function liveRows(b, routes) {
+  return routes.map((r) => {
     const t = taskOf(b, r.taskId);
     return tbtn("live-row", '<span class="botTwo"><b class="clip">' + esc(r.title) + "</b><small>" + esc(r.project || "") + "</small></span>" + (t ? '<span class="botTwo"><small class="clip">' + esc(t.view.words) + "</small><small>" + botTimer(t) + "</small></span>" + (t.view.live ? botBar(t) : "") : '<span class="botTwo"><small>已经有新的一版</small></span>'),
       () => openTaskPage(r.taskId), "", r.title, { "task-id": r.taskId });
-  }).join("") + tbtn("route-change", "分错了，改一下", () => sheet("哪件分错了？", '<div class="botBox">' + routes.map((r) => tbtn("route-pick", '<span class="grow">' + esc(r.title) + "</span>" + arrow, move(r), "botLine")).join("") + "</div>"), "botOther") + "</section>";
+  }).join("");
 }
 function moveSheet(message, route) {
   const h = botView.host, others = h.bot.tasks.filter((t) => t.id !== route.taskId), once = uid();
@@ -701,20 +728,42 @@ function moveSheet(message, route) {
   sheet("这句应该算哪件事？", '<p class="sub">“' + esc(message.text) + '”</p><div class="botBox">' + others.map((t) => tbtn("move-to", '<span class="grow clip">' + esc(t.title) + '<small class="clip">' + esc([t.project, t.view.words].filter(Boolean).join(" · ")) + "</small></span>", to(t.id), "botLine", t.title, { "task-id": t.id })).join("") +
     (route.how === "new" ? "" : tbtn("move-new", '<span class="grow">都不是，新的事</span>', to(0), "botLine")) + "</div>");
 }
-function chatItems(h) {
-  const b = h.bot;
-  const rows = [
+/** The service tells events only in words. */
+const startsAfresh = (m) => m.role === "event" && m.text.startsWith("开了新会话");
+/** What the bot no longer knows is folded away, except what still waits for the user, is being done, or was not seen before this visit. */
+function foldOlder(b, rows, line, unseen) {
+  const at = rows.indexOf(line), waits = new Set([...b.waiting.map((w) => w.target), ...b.cards.filter((c) => unseen.has(newsMark(c))).map((c) => "card-" + c.id)]), old = rows.slice(0, at), after = rows.slice(at + 1);
+  const kept = old.filter((x) => waits.has(x.row.key)).map((x) => ({ ...x, at: line.at }));
+  const inHand = (list) => new Set(list.flatMap((x) => x.routes || []).map((r) => r.taskId)), shown = new Set([...inHand(after), ...b.waiting.map((w) => w.taskId)]);
+  const live = [...inHand(old)].map((id) => taskOf(b, id)).filter((t) => t?.view.live && !shown.has(t.id));
+  if (live.length) kept.push({ at: line.at, row: botItem("still", live.map((t) => [t.id, t.title, t.view, t.clock]), () => '<section class="botCard botLive" data-testid="still-live">' + liveRows(b, live.map((t) => ({ taskId: t.id, title: t.title, project: t.project }))) + "</section>") });
+  const open = { at: line.at, row: botItem("older", 0, () => tbtn("chat-older", "看之前的聊天 ›", showOlder, "botOther")) };
+  return [...(old.length > kept.length ? [open] : []), line, ...kept, ...after];
+}
+function showOlder() {
+  const box = $("#botList"), key = botRows(box).find((el) => el.querySelector(".botFresh")).dataset.key;
+  botView.older = true;
+  paintBot();
+  botShow(key);
+  box.scrollTop -= box.clientHeight / 2; // what came before is in sight
+}
+function chatItems(h, older = botView.older) {
+  const b = h.bot, fresh = b.messages.findLast(startsAfresh);
+  let rows = [
     ...b.messages.map((m) => {
+      if (startsAfresh(m)) return { at: m.at, id: m.id, line: true, row: botItem("m-" + m.id, m, () => '<div class="botEv botFresh" data-testid="chat-fresh"><span>新会话 ' + (new Date().toDateString() === new Date(m.at).toDateString() ? "" : botClock(m.at) + " ") + new Date(m.at).toTimeString().slice(0, 5) + "</span></div>") };
       if (m.role === "event") return { at: m.at, row: botItem("m-" + m.id, m, () => '<div class="botEv">' + esc(m.text) + "</div>") };
       if (m.role !== "user") return { at: m.at, row: botItem("m-" + m.id, m, () => '<div class="botText botBubble selectable">' + botRich(m.text) + "</div>") };
       const routes = b.routes.filter((r) => r.message === m.message), live = routes.length > 1 ? routes.map((r) => { const t = taskOf(b, r.taskId); return t && [t.view.words, t.view.plan, t.clock]; }) : 0;
-      return { at: m.at, row: botItem("m-" + (m.message ? "u" + m.message : m.id), [m.text, m.error, routes, live], () => '<div class="botSaid selectable">' + esc(m.text) + "</div>" + (routes.length ? routeHTML(h, m, routes) : "") +
+      return { at: m.at, routes, row: botItem("m-" + (m.message ? "u" + m.message : m.id), [m.text, m.error, routes, live], () => '<div class="botSaid selectable">' + esc(m.text) + "</div>" + (routes.length ? routeHTML(h, m, routes) : "") +
         (m.error ? '<div class="botFailed" data-testid="unanswered"><span>没处理成：' + esc(m.error) + "</span>" + tbtn("bot-retry", "再试一次", () => botAct("chat.retry", { id: m.id }), "blue") + "</div>" : "")) };
     }),
     ...b.decisions.filter((d) => !d.taskId || d.status === "pending" || !d.closed).map((d) => decisionItem(h, d)), ...b.cards.map((c) => resultItem(h, c)),
-  ].sort((x, y) => x.at - y.at).flatMap((x, i, all) => {
-    // The time stands above the first row after a pause.
-    if (i && x.at - all[i - 1].at < 30 * 60000) return [x.row];
+  ].sort((x, y) => x.at - y.at);
+  if (fresh && !older) rows = foldOlder(b, rows, rows.find((x) => x.line && x.id === fresh.id), new Set([...botNews(h).map(newsMark), ...botView.shown]));
+  rows = rows.flatMap((x, i, all) => {
+    // The time stands above the first row after a pause. A new conversation tells its own.
+    if (x.line || x.row.key === "older" || i && x.at - all[i - 1].at < 30 * 60000) return [x.row];
     const today = new Date().toDateString() === new Date(x.at).toDateString();
     return [botItem("at-" + x.at, today, () => '<div class="botEv">' + (today ? "今天 " : botClock(x.at) + " ") + new Date(x.at).toTimeString().slice(0, 5) + "</div>"), x.row];
   });
@@ -730,7 +779,12 @@ function botToBottom(force) {
   box.scrollTop = tall ? last.offsetTop - box.offsetTop - 6 : box.scrollHeight;
 }
 function botShow(key) {
-  const box = $("#botList"), row = botRows(box).find((el) => el.dataset.key === key);
+  const box = $("#botList"), find = () => botRows(box).find((el) => el.dataset.key === key);
+  let row = find();
+  if (!row && botPage()?.page === "chat" && !botView.older) {
+    const all = chatItems(botView.host, true);
+    if (all.some((x) => x.key === key)) { botView.older = true; botReconcile(box, all); row = find(); }
+  }
   if (!row) return false;
   box.stick = false;
   box.scrollTop = row.offsetTop - box.offsetTop - 8;
@@ -738,12 +792,6 @@ function botShow(key) {
 }
 /** Takes the user to the first thing that waits; answering it brings the next one here. */
 const jumpToWaiting = () => { const first = botView.host.bot.waiting[0]; if (first && !botShow(first.target)) toast("这件事已经处理过了"); };
-let botTicks = 0;
-/** The line next to the face. At work it tells in turn what each task is doing. */
-function sayLine(h) {
-  const { mood, text, live } = botNow(h), t = live?.[botTicks % live.length];
-  return t ? t.title + "：" + t.view.words : text + (mood === "ask" ? " ↑" : "");
-}
 /** What the line is about: the first thing that waits, or a result that was not seen, or everything in hand. */
 function followSay() {
   const { mood, card } = botNow(botView.host);
@@ -753,12 +801,12 @@ function followSay() {
 function paintSay(h) {
   const say = $("#botSay");
   if (!say) return;
-  const text = sayLine(h), { mood } = botNow(h);
-  if (say.textContent !== text) say.textContent = text;
-  say.classList.toggle("waits", mood === "ask");
-  say.classList.toggle("good", mood === "done");
+  const { mood, text, end = "", hints = [] } = botNow(h), line = text + (mood === "ask" ? " ↑" : ""), box = $("#botHints"), sig = JSON.stringify(hints);
+  if (say.textContent !== line) mount(say, '<span class="clip">' + esc(line.slice(0, line.length - end.length)) + "</span>" + (end ? "<b>" + esc(end) + "</b>" : ""));
+  say.dataset.mood = mood;
+  // How many are at work stands at the end of the line already.
+  if (box.dataset.sig !== sig) { box.dataset.sig = sig; mount(box, hints.map(([kind, words]) => tbtn("bot-hint", words, kind === "ask" ? jumpToWaiting : () => { const c = botFresh(h).find((c) => wentWell(h.bot, c)); if (c) botShow("card-" + c.id); }, "", "", { mood: kind })).join("")); }
 }
-setInterval(() => { if (!document.hidden && botPage()?.page === "chat" && !current) { botTicks++; paintSay(botView.host); } }, 2600);
 const byProject = (b, list) => [...b.projects.map((p) => p.name), null].map((name) => [name, list.filter((t) => t.project === name)]).filter(([, tasks]) => tasks.length);
 /** Everything in hand, with the way to each terminal. The one place that stops all of it. */
 function workSheet() {
@@ -853,7 +901,7 @@ const botPages = {
   chat: {
     frame: (h) => '<header class="botTop">' + backButton() + tbtn("bot-about", "<b>Bot</b>" + icon("chevron-right"), () => pushBot("bot"), "botName still", "Bot 的性格和记忆") + '<span class="grow"></span>' +
       tbtn("projects-open", icon("folder"), () => pushBot("projects"), "round", "项目") + tbtn("schedule-open", icon("clock"), () => pushBot("schedules"), "round", "定时") + "</header>" + botListHTML("bot-chat") +
-      '<div class="botNow">' + botFace(32, h) + tbtn("bot-say", "", followSay, "grow clip", "现在在做什么").replace("<button ", '<button id="botSay" ') + tbtn("work-open", "", workSheet, "", "手上的事") + '</div><div id="botScope"></div>' + botComposer("跟 Bot 说…"),
+      '<div class="botNow">' + botFace(32, h) + tbtn("bot-say", "", followSay, "grow clip", "现在在做什么").replace("<button ", '<button id="botSay" ') + '<span id="botHints"></span>' + tbtn("work-open", "", workSheet, "", "手上的事") + '</div><div id="botScope"></div>' + botComposer("跟 Bot 说…"),
     paint(h, b) {
       const box = $("#botList"), items = chatItems(h), live = b.tasks.filter((t) => t.view.live).length, count = $('[data-testid="work-open"]');
       box.onscroll ??= () => { box.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60; };
@@ -871,7 +919,9 @@ const botPages = {
         if (!there && botView.focusTries > 3) toast("这件事已经处理过了");
         if (there || botView.focusTries > 3) { botView.focus = ""; botView.focusTries = 0; return; }
       }
-      botToBottom();
+      const first = botView.arriving && b.chatLoaded && botNews(h)[0];
+      botToBottom(!!first);
+      if (first && !titleShows(box, first)) botShow("card-" + first.id);
     },
   },
   task: {
@@ -951,7 +1001,7 @@ const botPages = {
         return '<div class="botBox botMeterBox" data-testid="bot-context"><b class="botUsed">' + usedPercent(data) + "%</b>" + (parts.length ? "<small>已用 " + count(data.tokens) + " / " + count(data.auto) + " token（" + aboutSize(data.tokens) + "）</small>" : "") +
           '<div class="botMeter">' + (parts.length ? parts.map(([name]) => '<i class="' + name + '" style="width:' + data.parts[name] / Math.max(data.auto, data.tokens) * 100 + '%"></i>').join("") : '<i style="width:' + Number(data.percent) + '%"></i>') + "</div>" +
           parts.map(([name, label]) => '<p class="botPart"><i class="' + name + '"></i><span class="grow">' + label + "</span>约 " + count(data.parts[name]) + "</p>").join("") + "</div>" +
-          '<div class="botPair">' + tbtn("bot-compact", view.compacting ? "正在压缩…" : "现在压缩", () => compactBot(h, view), "botSecondary") + (data.parts ? tbtn("bot-new", "Bot 开新会话", () => newBotTalk(h, view), "botSecondary") : "") + "</div>" + (data.parts ? '<p class="botSec">Bot 开新会话：不再带着前面的聊天。任务、项目、记住的习惯和聊天记录都保留。</p>' : "") +
+          '<div class="botPair">' + tbtn("bot-compact", view.compacting ? "正在压缩…" : "现在压缩", () => compactBot(h, view), "botSecondary") + (data.parts ? tbtn("bot-new", "Bot 开新会话", () => newBotTalk(h, view), "botSecondary") : "") + "</div>" + (data.parts ? '<p class="botSec">Bot 开新会话：不再带着前面的聊天，之前的会收起来，不会删除。任务、项目和记住的习惯都保留。</p>' : "") +
           (data.most ? contextLimits(h, view, data) : "") + '<p class="botSec">' + (data.most ? "压缩就是把较早的聊天写成摘要，最近说的保留原话。阈值越大，记得越全，也越费额度。" : "满了会自动压缩成摘要。") + "聊天记录一直都在。每件事的会话是分开的，这里只有它的状态和汇报。</p>" +
           botSection("摘要", data.summary ? '<div class="botBox botMeterBox"><div class="botText selectable" data-testid="bot-summary">' + botRich(data.summary) + "</div></div>" : botBox([], "还没压缩过，前面聊的都原样记着"));
       });
@@ -989,7 +1039,7 @@ function contextLimits(h, view, data) {
     return '<label class="botSlide" data-testid="limit-' + name + '"><span>' + title + "<b>" + say + '</b></span><input type="range" min="0" max="' + (stops.length - 1) + '" step="1" value="' + stops.indexOf(now) + '" data-limit="' + name + '" data-stops="' + stops.join() + '" aria-label="' + title + '" aria-valuetext="' + say + '"' + (stops.length > 1 ? "" : " disabled") + "></label>";
   };
   const group = (id, title, note, rows) => '<div class="botBox botMeterBox botRule" data-testid="' + id + '"><b>' + title + "</b><small>" + note + "</small>" + rows + "</div>";
-  return botSection("上下文压缩配置", group("rule-full", "聊得太多时压缩", "超过这个数，下次说话时就压缩。", row("用量超过", "auto", auto, [...contextSizes.filter((n) => n >= 20000 && n <= top), top])) +
+  return botSection("上下文压缩配置", group("rule-full", "聊得太多时压缩", "超过这个数，下次说话时就压缩。", row("用量超过", "auto", auto, top < 20000 ? [] : [...contextSizes.filter((n) => n >= 20000 && n <= top), top])) +
     group("rule-rest", "空闲时提前压缩", rest.minutes ? "下面两条都满足才压缩。任务的汇报也算新消息。" : "已关闭，只按上面那条压缩。",
       row("没有新消息满", "minutes", rest.minutes, [0, 15, 30, 60, 120, 180, 360, 720, 1440]) +
       (rest.minutes ? row("并且用量达到", "rest", rest.tokens, contextSizes.filter((n) => n <= auto - 5000)) : "")));
@@ -1025,8 +1075,9 @@ function contextChanged(view) {
   if (botPage() === view) paintBot();
 }
 function newBotTalk(h, view) {
-  question("Bot 开新会话？", "Bot 不再带着前面的聊天，从头开始。\n任务、项目、记住的习惯和聊天记录都留着。", "开新会话", async () => {
+  question("Bot 开新会话？", "Bot 不再带着前面的聊天，从头开始。\n之前的聊天会收起来，不会删除。任务、项目和记住的习惯都留着。", "开新会话", async () => {
     const { done } = await botCall(h, "bot.new");
+    if (botView) { botView.older = false; botView.shown.clear(); } // what was seen is folded away with the rest
     toast(done ? "开好了，直接说就行" : "现在就是新的");
     contextChanged(view);
   });
@@ -1163,18 +1214,14 @@ async function runBotSetup(h) {
 // ---- home ----
 /** One way in per computer. What the bot has in hand is inside. */
 function botHome() {
-  const owners = hosts.filter((h) => h.online && h.bot && hostVisible(h));
+  const owners = hosts.filter((h) => h.bot && hostVisible(h)); // also without a connection: then it says so
   const offers = hosts.filter(offersBot).map((h) => tbtn("bot-offer", botFace(48) + '<span class="grow clip"><b>安装 Bot</b><small class="clip">说一句话，它在「' + esc(h.name) + "」上派活、盯进度</small></span>" + arrow, () => botSetup(h), "botEntry", "安装 Bot")).join("");
   setTimeout(() => owners.forEach(paintFace));
   return owners.map((h) => {
-    const b = h.bot, waits = b.waiting.length, name = "<b>Bot" + (owners.length > 1 ? " · " + esc(h.name) : "") + "</b>";
+    const b = h.bot, name = "<b>Bot" + (owners.length > 1 ? " · " + esc(h.name) : "") + "</b>";
     if (b.mismatch === "app") return tbtn("bot-entry", botFace(48, h) + '<span class="grow">' + name + "<small>电脑上的 Bot 更新，先更新这个 App</small></span>" + arrow, () => openUpdate(), "botEntry", "更新 App", { mismatch: "app" });
     if (b.mismatch) return tbtn("bot-entry", botFace(48, h) + '<span class="grow">' + name + "<small>电脑上的 Bot 要更新，点一下就行</small></span>" + arrow, () => botSetup(h), "botEntry", "更新 Bot", { mismatch: "computer" });
-    // At rest it is a conversation like any other: the last thing that came from it.
-    const now = botNow(h), rests = now.mood === "idle", latest = rests && b.cards.filter((c) => !c.outcome || c.outcome === "merged").at(-1), result = latest?.kind === "done" && latest.at > (b.last?.at || 0) ? latest : null;
-    const at = rests ? result?.at || b.last?.at : now.at, good = result ? wentWell(b, result) : now.mood === "done";
-    const line = !rests ? now.text : result ? newsLine(b, result) : b.last?.text?.split("\n")[0] || (b.loaded ? "想做什么，直接说" : "正在读取…");
-    return tbtn("bot-entry", botFace(48, h) + '<span class="grow clip">' + name + '<small class="clip' + (good ? " botDone" : "") + '">' + esc(line) + "</small></span>" +
-      '<span class="botEnd"><small>' + (at ? botClock(at) : "") + "</small>" + (waits ? '<em data-testid="bot-badge" aria-label="' + waits + ' 件在等你">' + waits + "</em>" : "") + "</span>", () => openBot(h), "botEntry", "Bot");
+    const { mood, text, at, tail = "", end = "", hints = [] } = botNow(h);
+    return tbtn("bot-entry", botFace(48, h) + '<span class="grow clip"><span class="botTwo">' + name + "<small>" + (at ? botClock(at) : "") + '</small></span><span class="botTwo"><small class="botIs" data-mood="' + mood + '"><span class="clip">' + esc(text.slice(0, text.length - end.length)) + "</span>" + (end ? "<b>" + esc(end) + "</b>" : "") + (tail ? "<i>" + esc(tail) + "</i>" : "") + '</small><span class="botEnd">' + hints.map(([kind, words]) => '<em data-testid="bot-hint" data-mood="' + kind + '">' + esc(words) + "</em>").join("") + "</span></span></span>", () => openBot(h), "botEntry", "Bot");
   }).join("") + offers;
 }

@@ -43,8 +43,8 @@ App 和电脑上的 `@maxiaochao/pi-bot` 协议号不同时，Bot 页只提示�
 | App | Pi Bot |
 |---|---|
 | 0.2.19-bot.2 及以前 | 0.2.0 及以前 |
-| 0.3.0-bot.1 起 | 协议 3，npm 上还没有（0.2.0 之后的版本） |
+| 0.3.0-bot.1 起 | 0.3.0 起（协议 3） |
 
 - Pi Bot 在 pi-toolkit 仓库，按那边 `AGENTS.md` 的“发布”做，不在本地 `npm publish`。先发 Pi Bot，再让用户装 App，Bot 页断开的时间最短。
-- 电脑上更新：`pi update npm:@maxiaochao/pi-bot`，再运行 `/pi-bot install` 重启服务。App 里的更新按钮做的是同一件事，所以新版没发到 npm 之前，点了也没用。
+- 电脑上更新：`pi update npm:@maxiaochao/pi-bot`，再运行 `/pi-bot install` 重启服务。App 里的更新按钮做的是同一件事。
 - 从 0.2.0 升级：性格、项目和定时保留；任务和对话从空的开始，旧文件在 `~/.pi/agent/pi-bot/backup-0.2/`。换之前先确认没有任务在跑，并另存一份 `~/.pi/agent/pi-bot/`。

@@ -192,6 +192,8 @@ try {
     await phone.back();
     await phone.see(T("bot-chat"));
     assert.equal((await w.call("chat.list")).messages.filter((m) => m.text === START).length, 1, "what was said is still there");
+    assert.equal(await phone.eval(() => document.querySelectorAll('[data-testid="card-done"]').length), 0, "what was seen is folded away");
+    await phone.tap(T("chat-older"));
     await phone.tap(T("live-row"), "深色模式");
     await phone.see(T("task-page"), "跟随系统");
     await phone.see(T("talk-dispatch"), "派活");
@@ -239,16 +241,16 @@ try {
     await phone.attach();
     await phone.see(card("生日贺卡", "card-done") + " .botDone", "✓", 30_000);
     await phone.shot("19-done-opened");
-    // Earlier results went by too fast to count as seen. The line leads to each of them, and then the face rests.
+    // A notification leads to one result. The line leads to any other that is new, and then the face rests.
     // Both are read at once: a card that is on screen can be seen at any moment.
     const look = () => phone.eval(() => [document.querySelector(".botNow .botFace").dataset.mood, botNews(botView.host).map((c) => c.title)]);
     await until("the card that was opened is seen", async () => !(await look())[1].includes("生日贺卡"), 15_000);
     await until("green until all are seen, then it rests", async () => {
       const [mood, left] = await look();
-      assert.equal(mood, left.length ? "done" : "idle", left.join());
+      if (left.length) assert.equal(mood, "done", left.join());
       if (left.length) await phone.eval(() => { if (botNews(botView.host).length) document.querySelector("#botSay").click(); });
       await sleep(1000);
-      return !left.length;
+      return !left.length && mood === "idle"; // green for a moment after the last one was seen
     }, 40_000);
   });
   assert.deepEqual(phone.errors, []);

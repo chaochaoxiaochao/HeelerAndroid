@@ -1,5 +1,5 @@
-:root { --bot-bg:#0d1117; --bot-bub:#1c2129; --bot-dim:#949ca6; --bot-line:#2b323b; --bot-edge:#3a434f; --bot-blue:#1677e0; --bot-word:#8fc8ff; --bot-amber:#ffb84d; --bot-soft:#14304d; --bot-off:#262c35; --bot-code:#0b0f14; --bot-bar:#39424d; --bot-past:#7a8694; --bot-add:#74d69b; --bot-del:#ff9b93; --bot-sheet:#242427; }
-:root.sLight { --bot-bg:#fff; --bot-bub:#f0f2f5; --bot-dim:#5f6873; --bot-line:#dce0e6; --bot-edge:#b9c1cb; --bot-word:#0b63c4; --bot-amber:#955800; --bot-soft:#dcebfd; --bot-off:#e4e8ed; --bot-code:#fff; --bot-bar:#cfd5dd; --bot-past:#8d97a3; --bot-add:#1c7a3e; --bot-del:#b3261e; --bot-sheet:#fff; }
+:root { --bot-bg:#0d1117; --bot-bub:#1c2129; --bot-dim:#949ca6; --bot-line:#2b323b; --bot-edge:#3a434f; --bot-blue:#1677e0; --bot-word:#8fc8ff; --bot-amber:#ffb84d; --bot-soft:#14304d; --bot-off:#262c35; --bot-code:#0b0f14; --bot-bar:#39424d; --bot-past:#7a8694; --bot-add:#74d69b; --bot-del:#ff9b93; --bot-think:#b3a8ff; --bot-sheet:#242427; }
+:root.sLight { --bot-bg:#fff; --bot-bub:#f0f2f5; --bot-dim:#5f6873; --bot-line:#dce0e6; --bot-edge:#b9c1cb; --bot-word:#0b63c4; --bot-amber:#955800; --bot-soft:#dcebfd; --bot-off:#e4e8ed; --bot-code:#fff; --bot-bar:#cfd5dd; --bot-past:#8d97a3; --bot-add:#1c7a3e; --bot-del:#b3261e; --bot-think:#5a49c9; --bot-sheet:#fff; }
 
 /* The bot's face. The script draws it: see Robot. */
 .botFace { --s:44px; display:block; flex:none; width:var(--s); height:var(--s); }
@@ -12,9 +12,8 @@ main:is(.home024,.botPage) ~ #toast { top:auto; bottom:98px; }
 .botEntry { width:100%; text-align:left; gap:14px; padding:14px 16px; margin-bottom:10px; border-radius:24px; background:var(--card); border:1px solid #7f7f8826; }
 .botEntry b { font-size:19px; line-height:24px; }
 .botEntry small { font-size:14px; margin-top:2px; }
-.botEnd { flex:none; display:flex; flex-direction:column; align-items:flex-end; gap:3px; min-height:42px; }
-.botEnd small { font-size:13px; }
-.botEnd em { font:700 13px/1.55 sans-serif; min-width:1.55em; padding:0 .4em; border-radius:99px; background:var(--bot-blue); color:#fff; text-align:center; }
+.botEnd { display:flex; gap:8px; }
+.botEnd em { font-size:13px; font-style:normal; font-weight:600; white-space:nowrap; }
 .botSection { font-size:14px; font-weight:500; color:var(--muted); margin:18px 0 6px; }
 
 /* Pages: a fixed header and composer around one scrolling list */
@@ -62,6 +61,7 @@ main.botPage { --bg:var(--bot-bg); display:flex; flex-direction:column; padding:
 [data-testid="bot-chat"] .botText.botBubble { width:auto; max-width:none; margin:0 2px 14px; padding:0; border-radius:0; background:none; }
 .botText .chat-file { display:inline; color:inherit; font:inherit; text-align:left; white-space:normal; pointer-events:none; overflow-wrap:anywhere; }
 .botPage a { color:var(--bot-word); text-decoration:underline; text-underline-offset:3px; overflow-wrap:anywhere; }
+.botFresh { display:flex; align-items:center; gap:12px; } .botFresh::before, .botFresh::after { content:""; flex:1; height:1px; background:var(--bot-off); }
 .botEv { margin:12px 0; text-align:center; color:var(--bot-dim); font-size:12.5px; }
 .botRoute { display:flex; align-items:center; gap:4px; margin:-4px 0 4px 4px; color:var(--bot-dim); font-size:13px; }
 .botRoute button { min-height:36px; } .botRoute .clip { display:block; flex:0 1 auto; min-width:0; text-align:left; line-height:36px; } .botRoute .blue { flex:none; min-width:40px; }
@@ -118,7 +118,11 @@ time { font-variant-numeric:tabular-nums; }
 
 /* Under the list */
 .botNow { flex:none; display:flex; align-items:center; gap:10px; width:100%; min-height:44px; padding:4px 14px; color:var(--bot-dim); font-size:14px; text-align:left; }
-.botNow button { min-height:40px; } .botNow .grow { display:block; text-align:left; line-height:40px; } .botNow span.grow { line-height:inherit; } .botNow > :last-child { flex:none; } .botNow .waits { color:var(--bot-amber); } .botNow .good { color:var(--bot-add); }
+.botNow button { min-height:40px; } .botNow .grow { display:block; text-align:left; line-height:40px; } .botNow span.grow { line-height:inherit; } .botNow > :last-child { flex:none; } #botHints { display:flex; gap:8px; } #botHints button { font-size:13px; white-space:nowrap; }
+/* The words have the colour of the face. */
+:is(.botIs,#botSay)[data-mood] { color:var(--bot-dim); } [data-mood="think"]:is(.botIs,#botSay) { color:var(--bot-think); } [data-mood="busy"]:is(.botIs,#botSay) { color:var(--bot-word); }
+[data-mood="ask"]:is(.botIs,#botSay,#botHints button,.botEnd em) { color:var(--bot-amber); } [data-mood="done"]:is(.botIs,#botSay,#botHints button,.botEnd em) { color:var(--bot-add); } [data-mood="stuck"]:is(.botIs,#botSay) { color:var(--bot-del); }
+.botIs, .botNow #botSay { display:flex; justify-content:flex-start; gap:0; } :is(.botIs,#botSay) > .clip { min-width:0; } :is(.botIs,#botSay) b { flex:none; font:inherit; } .botIs i { flex:none; margin-left:8px; color:var(--bot-dim); font-style:normal; }
 .botScope { display:flex; align-items:center; gap:4px; padding:0 18px; color:var(--bot-word); font-size:13.5px; } .botScope button { width:36px; height:36px; }
 .botComposer { flex:none; display:flex; align-items:flex-end; gap:6px; margin:4px 12px 12px; padding:5px; border-radius:26px; background:var(--bot-bub); border:1px solid transparent; }
 .botComposer:focus-within { border-color:var(--bot-blue); } .botPage .botComposer textarea:focus-visible { outline:none; }
