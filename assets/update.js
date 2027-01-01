@@ -1,6 +1,6 @@
 "use strict";
-// Updates the app from its GitHub releases. The user's computer looks up and downloads; the phone does it itself only when
-// no computer can. A package the Bot delivered in the chat is installed the same way. The checks are in Updater.kt.
+// Updates the app from its GitHub releases. The phone looks up and downloads by itself; a connected computer does it only
+// when the phone cannot, and hands the package over through SSH. A package the Bot delivered in the chat is installed the same way. The checks are in Updater.kt.
 const updateState = { info: null, release: null, at: 0, running: false };
 const updateHosts = () => hosts.filter((h) => h.online && !h.demo && !h.parent);
 /** -1, 0 or 1 like a comparison. A version with a suffix comes before the one without. */
@@ -27,10 +27,10 @@ function newerRelease(list, version) {
 }
 /** What GitHub wrote around the changes is not for the user. */
 const plainNotes = (text) => text.replace(/<details[\s\S]*?<\/details>/g, "").replace(/^直接下载下方.*$/m, "").replace(/^\*\*Full Changelog.*$/gm, "").replace(/^#+\s*/gm, "").replace(/\s*(by @\S+)?\s+in https?:\/\/\S+/g, "").replace(/\*\*|`/g, "").trim() || "没有写改了什么";
-/** Tries every connected computer, then the phone's own connection. Tells why when nothing worked. */
+/** Tries the phone's own connection, then every connected computer. Tells why when nothing worked. */
 async function eachWay(work) {
   const why = [];
-  for (const h of [...updateHosts(), null]) {
+  for (const h of [null, ...updateHosts()]) {
     try { return await work(h); } catch (e) {
       const text = e.message || String(e);
       // These say something about the package, and another way brings the same one.

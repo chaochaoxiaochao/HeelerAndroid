@@ -27,8 +27,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Updates the app from its GitHub releases. A computer the user is connected to looks up and downloads; the phone does it
- * itself only when no computer can. The page decides which way, this class does the work and trusts neither way: what is
+ * Updates the app from its GitHub releases. The phone looks up and downloads by itself; a computer the user is connected to
+ * does it only when the phone cannot. The page decides which way, this class does the work and trusts neither way: what is
  * installed has the announced checksum, the signer of the running app and a higher version. A package the Bot delivered in
  * the chat goes the same way, without an announced checksum.
  */

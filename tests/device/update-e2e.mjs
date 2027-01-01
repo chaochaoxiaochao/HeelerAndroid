@@ -147,7 +147,8 @@ try {
     await clean("after both failed");
   });
   await show("direct-fallback", async () => {
-    phoneNet(true); hits = [];
+    // The computer could do it as well: the phone goes first and the computer is not asked.
+    offline(false); phoneNet(true); hits = [];
     await start();
     await phone.tapSystem("the system asks", no, 60_000);
     assert.ok(hits.some(([url, agent]) => url === "/" + asset && !/curl/.test(agent)), "the phone fetched it itself");

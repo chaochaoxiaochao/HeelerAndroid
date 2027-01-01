@@ -74,7 +74,7 @@ Heeler Android is the phone side of **[Pi Bot](https://github.com/chaochaoxiaoch
 
 - **Multi-Host Agent Console**: Aggregates coding agents across your machines (Claude Code, Codex, Pi, Gemini, OpenCode, Grok, OMP, Devin, Droid, Agy, and more) sorted by status rings (Waiting / Running / Done / Idle). Supports pinning agents and workspaces, swipe-to-close panes, multi-select host/status filters, and a per-host **3-row left/right field editor**.
 - **Bot Console**: the phone side of [Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.md) over the same SSH connection; see [Bot](#bot).
-- **Updates itself**: **设置 → 检查更新** looks for a new GitHub Release and installs it, by default through a connected computer.
+- **Updates itself**: **设置 → 检查更新** looks for a new GitHub Release and installs it. The phone downloads by itself; when it cannot, a connected computer does.
 - **Live Terminal and Dual Input Modes**:
   - Built on xterm.js 6.0.0 (with a local CJK IME fast-commit fix), supporting **Direct Input**, **Inline Composer (draft-then-send)**, and a **6-row full terminal keyboard**, plus 30 dark/light themes, JetBrains Mono / IBM Plex Mono fonts, and pinch-to-zoom.
   - Supports touch scrolling with momentum across all input modes, long-press text selection and copy, a draggable right-edge jump tab for sent prompts, and syncing Herdr's `done` marker via `agent.focus` when opening a completed agent.
@@ -148,7 +148,7 @@ npx -y heeler-pair@0.1.0
 
 Go to **[GitHub Releases](https://github.com/chaochaoxiaochao/HeelerAndroid/releases)** to download the latest signed release `.apk` along with `SHA256SUMS` and release notes.
 
-Once a version with **检查更新** (0.3.0-bot.1 or later) is installed, the app updates itself. A connected computer downloads the package with `curl` and hands it over through SSH, so the phone needs no access to GitHub; the phone downloads by itself only when no computer can. The app checks the SHA-256, the signer and the version before it asks Android to install, and keeps no package afterwards. Android asks you to allow Heeler to install apps the first time; some vendors, such as Xiaomi, add a check of their own. A stable version is offered stable releases only, a `-bot.N` version also prereleases.
+Once a version with **检查更新** (0.3.0-bot.1 or later) is installed, the app updates itself. The phone downloads the package from GitHub by itself. When it cannot, a connected computer downloads it with `curl` and hands it over through SSH. The app checks the SHA-256, the signer and the version before it asks Android to install, and keeps no package afterwards. Android asks you to allow Heeler to install apps the first time; some vendors, such as Xiaomi, add a check of their own. A stable version is offered stable releases only, a `-bot.N` version also prereleases.
 
 A Heeler package that the Bot delivers in the chat installs with one tap, without a GitHub release: the app fetches it over the existing SSH connection and accepts only a newer Heeler with the same signer. There is no published checksum to compare in this case. The file on the computer stays.
 

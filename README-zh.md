@@ -74,7 +74,7 @@ Heeler Android 是 **[Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blo
 
 - **多主机 Agent 控制台**：在一个列表中汇总多台电脑上的编程 Agent（Claude Code、Codex、Pi、Gemini、OpenCode、Grok、OMP、Devin、Droid、Agy 等），按「等待回应 / 运行中 / 已完成 / 空闲」状态环排序；支持置顶 Agent 与工作区、左滑关闭窗格、主机/状态多选筛选，以及按主机独立配置的 **3 行左右字段编辑器**。
 - **Bot 控制台**：[Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.zh-CN.md) 的手机端，用同一条 SSH 连接，见上方 [Bot](#bot)。
-- **自己更新**：在 **设置 → 检查更新** 查 GitHub 上有没有新版并安装，默认由连着的电脑下载。
+- **自己更新**：在 **设置 → 检查更新** 查 GitHub 上有没有新版并安装。手机先自己下载，不行再由连着的电脑下载。
 - **实时终端与双输入模式**：
   - 基于 xterm.js 6.0.0（含中文 IME 快速提交补丁），支持 **直接输入**、**内嵌输入框（先写后发）** 与 **六排终端全键盘**，以及 30 套深/浅配色、JetBrains Mono / IBM Plex Mono 字体和双指缩放。
   - 支持触控上下滑动与惯性滚动、长按划词复制、右侧消息跳转浮窗（可长按拖动停靠），以及打开已完成 Agent 时通过 `agent.focus` 同步清除 Herdr 的 `done` 标记。
@@ -148,7 +148,7 @@ npx -y heeler-pair@0.1.0
 
 前往 **[Releases 页面](https://github.com/chaochaoxiaochao/HeelerAndroid/releases)** 下载最新版本的签名 `.apk` 安装包（附 `SHA256SUMS` 校验与版本变更说明）。
 
-装上带 **检查更新** 的版本（0.3.0-bot.1 及以后）后，App 就能自己更新。默认由连着的电脑用 `curl` 下载，再经 SSH 传到手机，手机不用能访问 GitHub；电脑下不了，手机才自己下载。安装前会核对 SHA-256、签名和版本，装完不留安装包。第一次 Android 会让你允许 Heeler 安装应用；小米等厂商可能还有自己的检查。正式版只收正式版，`-bot.N` 版也收测试版。
+装上带 **检查更新** 的版本（0.3.0-bot.1 及以后）后，App 就能自己更新。手机先自己从 GitHub 下载；下不了，再由连着的电脑用 `curl` 下载，经 SSH 传到手机。安装前会核对 SHA-256、签名和版本，装完不留安装包。第一次 Android 会让你允许 Heeler 安装应用；小米等厂商可能还有自己的检查。正式版只收正式版，`-bot.N` 版也收测试版。
 
 Bot 在聊天里交付的 Heeler 安装包，点一下就能装，不用先发 GitHub：App 经现有的 SSH 连接取过来，只接受签名相同、版本更新的 Heeler。这种包没有公布的校验值可以核对。电脑上的原文件会保留。
 
