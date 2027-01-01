@@ -41,22 +41,91 @@ setInterval(() => { if (!document.hidden) for (const el of document.querySelecto
 // ---- the face: one bot, one face. Tasks have none ----
 const botCalm = matchMedia("(prefers-reduced-motion:reduce)"), botMoves = () => !botCalm.matches;
 const botEase = "cubic-bezier(.22,1,.36,1)";
-/** A small dog with one ear folded. Every state has its own colour, eyes and mouth, so that a still picture tells them apart without colour too. */
+/** An eye is one thick line with a bend, so every look flows into the next: start, bend, end around its centre, and the width. */
+const botEyes = { open: [0, -9, 0, 0, 0, 9, 10], wide: [0, -8.5, 0, 0, 0, 8.5, 15], focus: [0, -4, 0, 0, 0, 4, 11], smile: [-8, 4, 0, -13, 8, 4, 7.5], worry: [-7, 5, 0, 0, 7, -5, 8], shut: [-8, 0, 0, 0, 8, 0, 6.5] };
+/** Colour, eyes, and where the head turns: sideways, up or down, tilted. */
 const botPoses = {
-  idle: ["#becddc", "M10 14v1 M22 14v1", "M13 24q3 2 6 0"], think: ["#8bcaff", "M10 10l4-1 M13 13v1 M23 11v1", "M17 25h4"],
-  busy: ["#60b4ff", "M8 11l5 3.5L8 18 M19 11l5 3.5-5 3.5", "M13 25h6"], ask: ["#ffca55", "M12.5 14a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M18 11c0-4 7-4 7 0 0 2.5-3.5 2.5-3.5 4 M21.5 18v.1", "M16 25v1"],
-  done: ["#61dc9f", "M6.8 15q3.2-6 6.4 0 M18.8 15q3.2-6 6.4 0", "M11 24l3.5 3 7-5"], stuck: ["#ff857b", "M7 11l6 6 M13 11l-6 6 M19 11l6 6 M25 11l-6 6", "M11 26q5-5 10 0"], off: ["#929faa", "M7 16h6 M19 16h6", "M12 26l8-4"],
+  idle: [[35, 145, 255], "open", .12, -.05, 0], think: [[122, 108, 240], "open", .34, -.42, -9], busy: [[35, 145, 255], "focus", 0, .36, 0], ask: [[238, 148, 18], "wide", 0, -.1, 9],
+  done: [[34, 169, 88], "smile", 0, -.06, 0], stuck: [[229, 72, 77], "worry", 0, .12, -4], off: [[107, 116, 128], "shut", 0, .3, 0],
 };
-function botDog(mood) {
-  const [coat, eyes, mouth] = botPoses[mood], line = (d, width, name) => '<path class="' + name + '" d="' + d + '" fill="none" stroke="currentColor" stroke-width="' + width + '" stroke-linecap="round" stroke-linejoin="round"/>';
-  return '<svg viewBox="0 0 32 32"><g class="dogHead"><path class="dogCoat" fill="' + coat + '" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" d="M4 12Q1 14 1 11L3 6Q4 3 8 4L13 5Q16 4 20 5L26 1.6Q29 0 29 4L28 11Q31 15 31 20C31 27 24 30.6 16 30.6S1 27 1 20Q1 16 4 12Z"/>' +
-    '<path fill="currentColor" opacity=".28" d="M2 11L4 6Q5 4 10 6L4 13Z M23 6L27 3.8 26.5 9Z"/><ellipse cx="16" cy="23.3" rx="7.9" ry="5.9" fill="#fff" opacity=".55"/>' + line(eyes, mood === "idle" ? 3.8 : 2.45, "dogEyes") +
-    '<path fill="currentColor" d="M13.2 19.7Q13.2 18.7 16 18.7T18.8 19.7Q18.8 21 16 22Q13.2 21 13.2 19.7Z"/>' + line(mouth, 2.1, "") + "</g></svg>";
+function botGoal(mood) {
+  const [color, eyes, yaw, pitch, tilt] = botPoses[mood];
+  return { yaw, pitch, tilt, lid: 1, sx: 1, sy: mood === "off" ? .9 : 1, y: 0, aerial: { off: 5, ask: 17 }[mood] || 13, bend: mood === "off" ? 12 : 0, ...Object.fromEntries([...botEyes[eyes].map((v, i) => ["e" + i, v]), ...color.map((v, i) => ["c" + i, v])]) };
 }
-/** `--at` keeps a movement in step when the page around the face is painted anew. */
+const botRand = (a, b) => a + Math.random() * (b - a);
+/** Stiffness and damping: lids are at once where they should be, the body swings a little past its place. */
+const botSprings = { lid: [900, 52], y: [260, 15], sx: [300, 15], sy: [300, 15], yaw: [95, 15], pitch: [95, 15], tilt: [120, 12] };
+/** The robot of one computer. It lives on when the page around its face is painted anew. */
+class Robot {
+  constructor(mood) { this.mood = mood; this.now = botGoal(mood); this.v = {}; this.extra = {}; this.next = botRand(.6, 2); this.blink = botRand(1, 4); this.shut = 0; }
+  set(mood) { if (mood === this.mood) return; this.mood = mood; this.extra = {}; this.next = .3; if (mood === "stuck") this.v.tilt = 260; }
+  hop(force = 1) { this.v.y = -330 * force; this.now.sy = .8; this.now.sx = 1.14; }
+  poke() { this.hop(.9); this.v.tilt = Math.random() < .5 ? 320 : -320; this.shut = .16; }
+  /** What it does by itself. Direction and time vary, so that it never looks like a loop. */
+  live() {
+    const x = this.extra, r = Math.random();
+    if (this.mood === "idle") { if (r < .4) { x.yaw = botRand(-.5, .5); x.pitch = botRand(-.2, .16); x.tilt = x.yaw * 10; this.next = botRand(.9, 2.2); } else if (r < .8) { this.extra = {}; this.next = botRand(2.5, 6); } else { this.extra = { tilt: r < .9 ? 11 : -11, pitch: -.12 }; this.next = botRand(1, 1.8); } }
+    else if (this.mood === "think") { x.yaw = x.yaw < 0 ? .05 : botRand(-.78, -.6); x.tilt = x.yaw < 0 ? 17 : 0; this.next = botRand(1.1, 2.1); }
+    else if (this.mood === "busy") { x.yaw = botRand(-.34, .34); x.pitch = r < .16 ? -.42 : 0; this.next = botRand(.6, 1.4); }
+    else if (this.mood === "ask") { this.hop(.5); x.tilt = x.tilt ? 0 : -18; this.next = botRand(2.4, 4); }
+    else if (this.mood === "done") { x.tilt = botRand(-7, 7); this.next = botRand(2, 5); }
+    else if (this.mood === "stuck") { x.yaw = botRand(-.25, .25); x.tilt = botRand(-4, 8); this.next = botRand(2, 4); }
+    else this.next = 60;
+  }
+  /** Moves on by `dt` seconds. False once it is still: then nothing has to be drawn until `rest()` is over. */
+  step(dt) {
+    if ((this.next -= dt) < 0) this.live();
+    if ((this.blink -= dt) < 0) { this.blink = Math.random() < .2 ? .3 : botRand(2, 5.5); if (["idle", "think", "busy", "ask"].includes(this.mood)) this.shut = .09; }
+    const to = botGoal(this.mood);
+    for (const k of ["yaw", "pitch", "tilt"]) to[k] += this.extra[k] || 0;
+    if (this.shut > 0) { this.shut -= dt; to.lid = .08; }
+    let moves = this.shut > 0;
+    for (const k in to) {
+      const [stiff, damp] = botSprings[k] || [150, 23], v = (this.v[k] || 0) + ((to[k] - this.now[k]) * stiff - (this.v[k] || 0) * damp) * dt, size = /^[ce]|tilt|^y$|aerial|bend/.test(k) ? .05 : .002;
+      this.v[k] = v; this.now[k] += v * dt;
+      if (Math.abs(to[k] - this.now[k]) > size || Math.abs(v) > size * 12) moves = true;
+    }
+    if (this.now.y > 2.5) { this.now.y = 2.5; this.v.y *= -.2; }
+    return moves;
+  }
+  rest() { return Math.max(.03, Math.min(this.next, this.blink)); }
+  still(mood) { this.mood = mood; this.now = botGoal(mood); this.v = {}; this.extra = {}; }
+  /** The attributes of its parts, in the order of `botSVG`. */
+  shape() {
+    const n = this.now, w = 40 * n.sx, h = 34 * n.sy, cy = 90 - h + n.y, top = cy - h, fill = "rgb(" + [n.c0, n.c1, n.c2].map((v) => Math.max(0, Math.min(255, Math.round(v)))) + ")", transform = "rotate(" + n.tilt.toFixed(2) + " 50 " + (cy + h / 2).toFixed(2) + ")", f = (v) => v.toFixed(1);
+    let d = "";
+    for (let i = 0; i < 40; i++) { const a = i / 40 * 2 * Math.PI, c = Math.cos(a), z = Math.sin(a); d += (i ? "L" : "M") + f(50 + w * Math.sign(c) * Math.abs(c) ** .645) + " " + f(cy + h * Math.sign(z) * Math.abs(z) ** .645); }
+    // The eyes sit on a ball: turned away they come closer together and get narrower.
+    const eyes = [-1, 1].map((side) => { const a = n.yaw + side * .42, x = 50 + Math.sin(a) * w * .92, y = cy - h * .06 + Math.sin(n.pitch) * h * .72, narrow = Math.max(.35, Math.cos(a) / .913), px = (v) => f(x - side * v * narrow), py = (v) => (y + v * n.lid).toFixed(2);
+      return { d: "M" + px(n.e0) + " " + py(n.e1) + "Q" + px(n.e2) + " " + py(n.e3) + " " + px(n.e4) + " " + (y + n.e5 * n.lid + .01).toFixed(2), "stroke-width": f(n.e6 * (.72 + .28 * narrow) * Math.max(.45, Math.min(1, n.lid * .6 + .4))), transform }; });
+    const tip = 50 + n.bend + Math.max(-16, Math.min(16, -(this.v.tilt || 0) * .05 - (this.v.yaw || 0) * 4));
+    return [{ d: "M50 " + f(top + 3) + "Q50 " + f(top - n.aerial / 2) + " " + f(tip) + " " + f(top - n.aerial), stroke: fill, transform }, { cx: f(tip), cy: f(top - n.aerial), fill, transform }, { d: d + "Z", fill, transform }, ...eyes];
+  }
+}
+const botSVG = (robot) => { const parts = ['path fill="none" stroke-width="5" stroke-linecap="round"', 'circle r="5.5"', 'path class="botBody"', ...[1, 2].map(() => 'path class="botEye" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round"')]; return '<svg viewBox="0 0 100 100">' + robot.shape().map((part, i) => "<" + parts[i] + " " + Object.entries(part).map(([k, v]) => k + '="' + v + '"').join(" ") + "/>").join("") + "</svg>"; };
+const botRobots = new Map(); // one per computer
+function botRobot(h) { const mood = botMood(h); let robot = botRobots.get(h.id); if (!robot) botRobots.set(h.id, robot = new Robot(mood)); if (botMoves()) robot.set(mood); else robot.still(mood); return robot; }
 function botFace(size, host) {
-  const mood = host ? botMood(host) : "idle";
-  return '<span class="botFace" ' + (host ? 'data-host="' + esc(host.id) + '" ' : "") + 'data-mood="' + mood + '" style="--s:' + size + "px;--at:-" + Date.now() % 9600 + 'ms" aria-hidden="true">' + botDog(mood) + "</span>";
+  const robot = host ? botRobot(host) : new Robot("idle");
+  return '<span class="botFace" ' + (host ? 'data-host="' + esc(host.id) + '" ' : "") + 'data-mood="' + robot.mood + '" style="--s:' + size + 'px" aria-hidden="true">' + botSVG(robot) + "</span>";
+}
+const shownFaces = () => document.hidden || current ? [] : [...main.querySelectorAll(".botFace[data-host]")].filter((face) => botRobots.has(face.dataset.host));
+let botDrawing = 0, botResting = 0, botDrawn = 0;
+/** Draws while something moves, then sleeps until the robot wants to do something. */
+function botWake() { clearTimeout(botResting); if (!botDrawing) { botDrawn = 0; botDrawing = requestAnimationFrame(botFrame); } }
+function botFrame(t) {
+  botDrawing = 0;
+  const faces = shownFaces(), dt = Math.min(.034, botDrawn ? (t - botDrawn) / 1000 : .016);
+  botDrawn = t;
+  if (!faces.length) return;
+  let moves = false, rest = 60;
+  for (const face of faces) {
+    const robot = botRobots.get(face.dataset.host);
+    if (botMoves()) { moves = robot.step(dt / 2) || moves; moves = robot.step(dt / 2) || moves; rest = Math.min(rest, robot.rest()); }
+    robot.shape().forEach((part, i) => { const el = face.firstChild.children[i]; for (const k in part) el.setAttribute(k, part[k]); });
+  }
+  if (moves) botDrawing = requestAnimationFrame(botFrame);
+  else if (botMoves()) botResting = setTimeout(() => { for (const robot of botRobots.values()) { robot.next -= rest; robot.blink -= rest; } botWake(); }, rest * 1000);
 }
 /** By what matters most: no connection, an answer on its way, trouble, the user's turn, a result not seen yet, at work, at rest. */
 function botMood(h) {
@@ -69,28 +138,18 @@ function botMood(h) {
 }
 function paintFace(h) {
   if (!h.bot) return;
-  const mood = botMood(h);
-  for (const face of main.querySelectorAll('.botFace[data-host="' + CSS.escape(h.id) + '"]')) if (face.dataset.mood !== mood) { face.dataset.mood = mood; face.innerHTML = botDog(mood); }
+  const { mood } = botRobot(h);
+  for (const face of main.querySelectorAll('.botFace[data-host="' + CSS.escape(h.id) + '"]')) face.dataset.mood = mood;
+  botWake();
 }
-const shownFace = () => document.hidden ? null : main.querySelector(".botFace[data-host]");
 /** Once per result, when it comes. */
 function botCheer() {
-  if (botMoves()) shownFace()?.animate([{ transform: "none" }, { transform: "translateY(-22%)" }, { transform: "none" }], { duration: 420, easing: "ease-in-out" });
+  if (botMoves()) for (const face of shownFaces()) botRobots.get(face.dataset.host).hop(1.2);
+  botWake();
 }
-// At rest it only blinks now and then, and sometimes tilts its head. In between it costs nothing.
-function botBlink() {
-  const face = botMoves() ? shownFace() : null;
-  if (face?.dataset.mood === "idle") {
-    face.classList.add("blink");
-    setTimeout(() => face.classList.remove("blink"), 150);
-    if (Math.random() < .4) face.querySelector(".dogHead").animate([{ transform: "none" }, { transform: "rotate(-9deg)", offset: .25 }, { transform: "rotate(-9deg)", offset: .7 }, { transform: "none" }], { duration: 1500, easing: "ease-in-out" });
-  }
-  setTimeout(botBlink, 3600 + Math.random() * 3000);
-}
-setTimeout(botBlink, 4000);
 document.addEventListener("click", (e) => {
-  const face = e.target.closest?.(".botNow .botFace, .botBig .botFace");
-  if (face && botMoves()) face.animate([{ transform: "none" }, { transform: "rotate(-13deg) scale(1.06)" }, { transform: "rotate(10deg)" }, { transform: "rotate(-5deg)" }, { transform: "none" }], { duration: 460, easing: "ease-out" });
+  const face = e.target.closest?.(".botNow .botFace, .botBig .botFace"), robot = face && botMoves() && botRobots.get(face.dataset.host);
+  if (robot) { robot.poke(); botWake(); }
 });
 
 // ---- results the user has not seen yet ----
@@ -213,7 +272,7 @@ async function readBotOnce(h, b) {
   if (finished && (botView ? botView.host === h && !current : true)) botCheer();
   if (failed) throw failed;
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { for (const h of hosts) if (h.bot) followBot(h); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { botWake(); for (const h of hosts) if (h.bot) followBot(h); } });
 /** Runs an action on the host, then shows its result without waiting for the next event. */
 async function botAct(method, params) {
   const h = botView.host;
@@ -662,6 +721,30 @@ function historyHTML(items) {
     : '<details class="botStepDone" data-testid="history-' + esc(x.kind) + '"><summary' + (x.failed ? ' class="failed"' : "") + ">" + esc(x.kind === "told" ? "Bot 交代的：" + x.text.split("\n")[0] : x.text.split("\n")[0]) + (x.failed ? "<em>失败</em>" : "") + '</summary><pre class="selectable">' + esc(x.kind === "told" ? x.text : [x.text.includes("\n") ? x.text : "", x.output].filter(Boolean).join("\n\n") || "没有输出") + "</pre></details>").join("");
 }
 
+/** What went back and forth: on the left who told the agent something, on the right what the agent of the task answered. */
+function talkItem(h, x) {
+  if (x.side === "event") return botItem(x.id, x.text, () => '<div class="botEv">' + esc(x.text) + "</div>");
+  const row = x.decision ? decisionItem(h, x.decision).row : x.card ? resultItem(h, x.card).row : botItem(x.id, x, () => talkBody(x));
+  const who = x.side === "agent" ? "任务" : x.side === "user" ? "你" : "Bot", what = { dispatch: "派活", return: "退回", pass: "核对", plan: { new: "计划", changed: "计划改了" }[x.how] || "进度", ask: "提问", report: "汇报" }[x.kind];
+  const proof = x.card && x.report?.verification ? '<details class="botMore"><summary>怎么验证的</summary><p class="selectable">' + esc(x.report.verification) + "</p></details>" : "";
+  return { key: row.key, sig: row.sig + who + proof, html: () => '<div class="botTalk ' + x.side + '" data-testid="talk-' + esc(x.kind) + '"><p class="botWho">' + who + (what ? " · " + what : "") + "　" + new Date(x.at).toTimeString().slice(0, 5) + "</p>" + row.html() + proof + "</div>" };
+}
+function talkBody(x) {
+  const more = (title, text) => text ? '<details class="botMore"><summary>' + title + '</summary><p class="selectable">' + esc(text) + "</p></details>" : "";
+  if (x.side === "user") return '<div class="botSaid selectable">' + esc(x.text) + "</div>";
+  if (x.kind === "plan") {
+    const list = '<ol class="botStepsSaid">' + x.steps.map((name, i) => '<li class="' + (i < x.at ? "done" : i === x.at ? "now" : "") + '">' + esc(name) + "</li>").join("") + "</ol>", done = x.steps[x.at - 1];
+    // The plan is shown once. After that only what moved, unless the plan itself changed.
+    return '<div class="botBubble selectable">' + (x.how !== "step" ? list : (done ? '<b class="botDone">✓ ' + esc(done) + "</b>" : "") + (x.note ? "" : "　接着" + esc(x.steps[x.at]))) + (x.note ? '<p class="botStepNote">' + esc(x.note) + "</p>" : "") + "</div>";
+  }
+  if (x.kind === "report") {
+    const r = x.report, state = x.checking ? "Bot 在核对" : "没通过，接着改了";
+    return '<section class="botCard"><div class="botBody"><h2>' + esc(r.headline || r.summary) + "</h2>" + (r.headline ? '<div class="botWhy selectable">' + botRich(r.summary) + "</div>" : "") + (r.points.length ? "<ul>" + r.points.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul>" : "") +
+      (r.deviations ? '<p class="botWhy">和要求不同：' + esc(r.deviations) + "</p>" : "") + '<div class="botRow2"><span>' + state + "</span></div></div></section>" + more("怎么验证的", r.verification);
+  }
+  return '<div class="botText botBubble selectable">' + botRich(x.text) + "</div>" + (x.full && x.full !== x.text ? more("看发出去的原文", x.full) : "");
+}
+
 // ---- lists on the other pages ----
 const botBox = (rows, none = "还没有") => '<div class="botBox">' + (rows.join("") || '<div class="botLine sub">' + none + "</div>") + "</div>";
 const taskRows = (tasks) => tasks.map((t) => '<div class="paneRow botSwipeRow"' + (t.view.live ? "" : ' data-bot-del-task="' + t.id + '"') + ">" + tbtn("task-row", '<span class="grow clip"><span class="clip">' + esc(t.title) + botEnded(t) + '</span><small class="clip">' + esc(t.view.words) + "</small></span><small>" + botTimer(t) + "</small>", () => pushBot("task", t.id), "botLine", t.title, { "task-id": t.id }) + "</div>");
@@ -730,9 +813,8 @@ const botPages = {
       piece($("#botState"), JSON.stringify([t.view.words, t.clock]), () => '<div class="botNow" data-testid="task-state"><span class="grow clip" data-testid="task-words">' + esc(t.view.words) + "</span><span>" + botTimer(t) + "</span></div>");
       const hint = t.view.live ? "补充一句…" : "接着改…";
       if ($("#botDraft").placeholder !== hint) $("#botDraft").placeholder = hint;
-      // Without a connection the page may have no log yet. What the user just wrote still shows.
-      botReconcile(box, [...(chat?.log || []).map((x) => x.kind === "ask" ? decisionItem(h, x.decision).row : x.kind === "result" ? resultItem(h, x.card).row
-        : botItem(x.id, x.text, () => x.kind === "event" ? '<div class="botEv">' + esc(x.text) + "</div>" : x.kind === "user" ? '<div class="botSaid selectable">' + esc(x.text) + "</div>" : '<div class="botText botBubble selectable">' + botRich(x.text) + "</div>")), ...sendingItems(h, unsentFor(h, t)).map((x) => x.row)]);
+      // Without a connection the page may have no log yet. What the user just wrote still shows. An older service has only the log.
+      botReconcile(box, [...(chat?.talk || (chat?.log || []).map((x) => ({ ...x, side: x.kind === "user" || x.kind === "event" ? x.kind : "agent", ...(x.kind === "result" ? { kind: "report", report: null } : {}) }))).map((x) => talkItem(h, x)), ...sendingItems(h, unsentFor(h, t)).map((x) => x.row)]);
       botToBottom();
     },
   },

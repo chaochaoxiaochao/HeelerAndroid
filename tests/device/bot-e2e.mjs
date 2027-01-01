@@ -159,6 +159,9 @@ try {
     assert.equal((await w.call("chat.list")).messages.filter((m) => m.text === START).length, 1, "what was said is still there");
     await phone.tap(T("live-row"), "深色模式");
     await phone.see(T("task-page"), "跟随系统");
+    await phone.see(T("talk-dispatch"), "派活");
+    await phone.see(T("talk-plan"), "找页面");
+    await phone.see(T("talk-report"), "深色模式做好了");
     await phone.shot("18-task");
     const panes = w.panes().panes.length;
     await phone.tap(T("task-history"));

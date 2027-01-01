@@ -58,7 +58,7 @@ function installBridge() {
       return { protocol: 3, version: "0.3.0", now: Date.now(), tasks, decisions: f.decisions, cards: f.cards, waiting, line: live.length ? live.length + " 件在做" : "现在没在做事", mood: f.busy ? "think" : waiting.length ? "ask" : live.length ? "busy" : "idle", busy: f.busy, answering: f.answering, last: null, schedules: f.schedules,
         projects: Object.keys(f.projects).map((name) => ({ name, dir: "/home/u/" + name, tasks: f.tasks.filter((t) => t.project === name).length })), herdrSession: "bot", seq: f.seq, chat: f.chat };
     },
-    "chat.list": ({ task: id }) => { if (id) { if (f.moved?.from === id) id = f.moved.to; return { task: id, log: [...f.log[id] || [], ...f.decisions.filter((d) => d.taskId === id && d.kind === "choice").map((d) => ({ id: "d" + d.id, kind: "ask", at: d.createdAt, decision: d })), ...f.cards.filter((c) => c.taskId === id).map((c) => ({ id: "r" + c.id, kind: "result", at: c.at, card: c }))].sort((a, b) => a.at - b.at), helpers: id === 1 ? f.helpers : [] }; } return { messages: f.messages, routes: f.routes.map((r) => ({ ...r, title: f.get(r.taskId)?.title || "旧的", project: f.get(r.taskId)?.project })), busy: f.busy }; },
+    "chat.list": ({ task: id }) => { if (id) { if (f.moved?.from === id) id = f.moved.to; return { task: id, log: [...f.log[id] || [], ...f.decisions.filter((d) => d.taskId === id && d.kind === "choice").map((d) => ({ id: "d" + d.id, kind: "ask", at: d.createdAt, decision: d })), ...f.cards.filter((c) => c.taskId === id).map((c) => ({ id: "r" + c.id, kind: "result", at: c.at, card: c }))].sort((a, b) => a.at - b.at), helpers: id === 1 ? f.helpers : [], ...(f.oldTalk ? {} : { talk: [...(f.talk?.[id] || []), ...(f.log[id] || []).map((x) => ({ ...x, side: { user: "user", event: "event" }[x.kind] || "agent" })), ...f.decisions.filter((d) => d.taskId === id && d.kind === "choice").map((d) => ({ id: "d" + d.id, side: "agent", kind: "ask", at: d.createdAt, decision: d })), ...f.cards.filter((c) => c.taskId === id).map((c) => ({ id: "r" + c.id, side: "agent", kind: "report", at: c.at, card: c, report: { status: "done", headline: c.headline, summary: c.summary, points: c.points, verification: "跑了 npm test", deviations: "" } }))].sort((a, b) => a.at - b.at) }) }; } return { messages: f.messages, routes: f.routes.map((r) => ({ ...r, title: f.get(r.taskId)?.title || "旧的", project: f.get(r.taskId)?.project })), busy: f.busy }; },
     "chat.send": once(({ text, project, key }) => { said(text, project, key); }),
     "chat.stop": once(() => { f.answering = f.busy = false; }),
     "chat.retry": once(({ id }) => { delete f.messages.find((m) => m.id === id).error; }),
@@ -372,6 +372,34 @@ function installBridge() {
       await words("接着上次的会话");
       assert.equal(await run(() => fixture.tasks.filter((t) => t.title === "深色模式").length), 1, "it goes on as the same thing");
     });
+    await show("task-talk", async () => {
+      // On the left what the bot told the agent, on the right what the agent answered, each in full.
+      await run(() => { const report = (headline, verification) => ({ status: "done", headline, summary: "一页能看", points: ["会动"], verification, deviations: "" });
+        fixture.talk = { 4: [{ id: "o1", side: "bot", kind: "dispatch", text: "做一个网页，手机竖着看。", full: "任务 #4：旧网页\n\n做完用 task_report 汇报。", at: 10 }, { id: "s90", side: "agent", kind: "plan", steps: ["设计", "编写", "验证"], how: "new", at: 0 }, { id: "s91", side: "agent", kind: "plan", steps: ["设计", "编写", "验证"], how: "step", note: "配色定了深蓝", at: 1 }, { id: "r91", side: "agent", kind: "report", report: report("第一版", "只看了一眼"), checking: false, card: null, at: 30 }, { id: "o2", side: "bot", kind: "return", text: "少了返回按钮", full: "退回：少了返回按钮\n\n改完后重新汇报。", at: 40 }] };
+        fixture.card(4, { headline: "网页做好了", summary: "加了返回按钮" }); fixture.change(); pushBot("task", 4); });
+      await see(T("talk-return"));
+      assert.match(await text(T("talk-dispatch")), /Bot · 派活[\s\S]*做一个网页，手机竖着看/);
+      assert.match(await text(T("talk-plan")), /任务 · 计划[\s\S]*设计[\s\S]*编写[\s\S]*验证/);
+      const step = await p.locator(T("talk-plan")).nth(1).innerText();
+      assert.match(step, /任务 · 进度[\s\S]*✓ 设计[\s\S]*配色定了深蓝/); assert.doesNotMatch(step, /验证/, "progress does not repeat the plan");
+      const reports = p.locator(T("talk-report"));
+      assert.match(await reports.first().innerText(), /第一版[\s\S]*没通过，接着改了/, "what was sent back can still be read");
+      assert.match(await reports.last().innerText(), /网页做好了/);
+      await reports.last().locator("summary").click();
+      assert.match(await reports.last().innerText(), /跑了 npm test/);
+      await p.locator(T("talk-dispatch") + " summary").click();
+      assert.match(await text(T("talk-dispatch")), /任务 #4：旧网页/, "the text as it was sent");
+      const edge = (sel) => run((q) => { const list = document.querySelector("#botList").getBoundingClientRect(), e = document.querySelector(q).getBoundingClientRect(); return [Math.round(e.left - list.left), Math.round(list.right - e.right)]; }, sel);
+      const bot = await edge(T("talk-dispatch") + " .botBubble"), agent = await edge(T("talk-plan") + " .botBubble");
+      assert.ok(bot[0] < 20 && bot[1] > 20, "the bot is on the left: " + bot); assert.ok(agent[1] < 20 && agent[0] > 20, "the agent on the right: " + agent);
+      await p.locator(T("talk-dispatch")).scrollIntoViewIfNeeded(); await shot("task-talk");
+      await reports.last().scrollIntoViewIfNeeded(); await shot("task-talk-end");
+      // A service from before this has only the log.
+      await run(() => { fixture.oldTalk = true; fixture.change(); return readBot(hosts[0]); });
+      await see(card("旧网页", "card-done"));
+      await run(() => { fixture.oldTalk = false; fixture.talk = null; fixture.cards = []; fixture.change(); });
+      await tap(T("back"));
+    });
     await show("sessions", async () => {
       assert.doesNotMatch(await text(T("task-state")), /上下文/, "the session looks after itself and asks nothing");
       assert.equal(await count(T("task-history")), 0, "at work there is the terminal");
@@ -522,49 +550,49 @@ function installBridge() {
     await fresh();
     await show("face-states", async () => {
       await p.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
-      const now = ".botNow .botFace", look = async () => { await p.waitForTimeout(500); return run((sel) => { const e = document.querySelector(sel); return [e.dataset.mood, e.querySelector(".dogCoat").getAttribute("fill"), e.querySelector(".dogEyes").getAttribute("d"), getComputedStyle(e.querySelector(".dogHead")).animationName]; }, now); };
+      const now = ".botNow .botFace", look = async () => { await p.waitForTimeout(1100); return run((sel) => { const e = document.querySelector(sel); return [e.dataset.mood, e.querySelector(".botBody").getAttribute("fill"), botPoses[e.dataset.mood][1]]; }, now); };
       const all = [];
-      const is = async (mood, coat, moves) => { const f = await look(); assert.deepEqual([f[0], f[1], f[3]], [mood, coat, moves]); all.push(f); };
-      await is("busy", "#60b4ff", "dogBusy");
-      await run(() => { fixture.busy = fixture.answering = true; fixture.change(); }); await is("think", "#8bcaff", "dogThink");
+      const is = async (mood, color) => { const f = await look(); assert.deepEqual([f[0], f[1]], [mood, "rgb(" + color + ")"]); all.push(f); };
+      await is("busy", "35,145,255");
+      await run(() => { fixture.busy = fixture.answering = true; fixture.change(); }); await is("think", "122,108,240");
       await run(() => { fixture.busy = true; fixture.answering = false; fixture.change(); });
       assert.notEqual((await look())[0], "idle", "work goes on while the bot looks at a report");
-      await run(() => { fixture.busy = false; fixture.ask(1, "?", "", [["a", ""], ["b", ""]]); fixture.change(); }); await is("ask", "#ffca55", "dogAsk");
+      await run(() => { fixture.busy = false; fixture.ask(1, "?", "", [["a", ""], ["b", ""]]); fixture.change(); }); await is("ask", "238,148,18");
       await run(() => { fixture.card(3, { headline: "动图做好了" }); fixture.change(); });
       assert.equal((await look())[0], "ask", "what waits for the user comes before a result");
       await run(() => { fixture.decisions = []; fixture.tasks = fixture.tasks.filter((t) => t.id >= 3); fixture.routes = []; fixture.change(); });
-      await p.waitForFunction((sel) => document.querySelector(sel).dataset.mood === "idle", now, { timeout: 9000 }); await is("idle", "#becddc", "none");
+      await p.waitForFunction((sel) => document.querySelector(sel).dataset.mood === "idle", now, { timeout: 9000 }); await is("idle", "35,145,255");
       // At rest it blinks by itself, and a repaint starts nothing again.
-      await p.waitForFunction((sel) => document.querySelector(sel).classList.contains("blink"), now, { timeout: 9000, polling: 30 });
-      await run(() => { hosts[0].online = false; paintBot(); }); await is("off", "#929faa", "none");
+      await p.waitForFunction((sel) => botRobots.get(hosts[0].id).now.lid < .5, now, { timeout: 12000, polling: 30 });
+      await p.waitForFunction(() => !botDrawing && botResting, null, { timeout: 12000, polling: 20 }); // at rest it costs no frames
+      await run(() => { hosts[0].online = false; paintBot(); }); await is("off", "107,116,128");
       await words("连接断开了");
       await run(() => { hosts[0].online = true; followBot(hosts[0]); paintBot(); });
       await tap(T("bot-about"));
-      for (const pose of ["idle", "think", "busy", "ask", "done", "stuck", "off"]) { await tap(`${T("bot-pose")}[data-pose="${pose}"]`); await p.locator(`.botBig .botFace[data-mood="${pose}"]`).waitFor(); all.push(await run(() => [0, document.querySelector(".botBig .dogCoat").getAttribute("fill"), document.querySelector(".botBig .dogEyes").getAttribute("d")])); await shot("face-" + pose); }
-      assert.equal(new Set(all.map((f) => f[1])).size, 7, "a colour for each state");
-      assert.equal(new Set(all.map((f) => f[2])).size, 7, "and eyes for each, so that colour is not all there is");
+      for (const pose of ["idle", "think", "busy", "ask", "done", "stuck", "off"]) { await tap(`${T("bot-pose")}[data-pose="${pose}"]`); await p.locator(`.botBig .botFace[data-mood="${pose}"]`).waitFor(); await p.waitForTimeout(700); await shot("face-" + pose); }
+      assert.ok(await run(() => new Set(Object.values(botPoses).map((x) => x.slice(1).join())).size) === 7, "each state has a look of its own, so that colour is not all there is");
       await tap(T("back"));
     });
     await fresh();
     await show("one-hop", async () => {
-      await run(() => { window.hops = []; const old = Element.prototype.animate; Element.prototype.animate = function (frames, options) { if (this.classList?.contains("botFace")) hops.push(frames[1].transform); return old.call(this, frames, options); }; });
+      await run(() => { window.hops = []; const old = Robot.prototype.hop; Robot.prototype.hop = function (force) { if (force > 1) hops.push(force); return old.call(this, force); }; });
       await p.waitForTimeout(600);
       assert.deepEqual(await run(() => hops), [], "work alone never hops");
       await run(() => { fixture.card(3, { headline: "动图做好了" }); fixture.change(); setTimeout(() => { fixture.change(); paintBot(); }, 250); });
       await p.waitForTimeout(1200);
-      assert.deepEqual(await run(() => hops), ["translateY(-22%)"], "it leaves the ground once when something is done, also when the page is painted meanwhile");
+      assert.deepEqual(await run(() => hops), [1.2], "it leaves the ground once when something is done, also when the page is painted meanwhile");
       await run(() => { fixture.get(2).report = { status: "blocked" }; fixture.card(2, { headline: "没有权限" }); fixture.change(); });
       await p.waitForTimeout(600);
       assert.equal(await run(() => hops.length), 1, "not for work that could not be done");
       // Done while the app is in the background: nothing moves and nothing breaks.
-      await run(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); fixture.card(4, { headline: "后台做完的" }); fixture.change(); return readBot(hosts[0]).then(() => { botCheer(); botBlink(); }); });
+      await run(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); fixture.card(4, { headline: "后台做完的" }); fixture.change(); return readBot(hosts[0]).then(() => { botCheer(); botWake(); }); });
       await run(() => { delete document.hidden; });
       assert.equal(await run(() => hops.length), 1);
       await p.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
       await run(() => { fixture.card(4, {}); fixture.change(); });
       await p.waitForTimeout(600);
       assert.equal(await run(() => hops.length), 1, "not at all when the phone asks for less motion");
-      assert.equal(await run(() => getComputedStyle(document.querySelector(".botNow .dogHead")).animationName), "none");
+      const still = () => run(() => document.querySelector(".botNow .botFace").innerHTML), was = await still(); await p.waitForTimeout(900); assert.equal(await still(), was);
       await p.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
     });
     await fresh();
