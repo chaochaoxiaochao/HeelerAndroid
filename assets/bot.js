@@ -294,6 +294,8 @@ function paintBot() {
 }
 const backButton = () => testid(ib("chevron-left", back, "返回", "round"), "back");
 const botListHTML = (id, cls = "", data = "") => '<p id="botNote" role="status" hidden></p><div id="botList" class="' + cls + '" data-testid="' + id + '" ' + data + "></div>";
+/** Above the terminal of a task or a helper, in place of the header of the user's own agents. */
+const botTerminalHead = (p) => '<header class="botTop">' + testid(ib("chevron-left", leave, "返回", "round"), "back") + '<div class="botName still clip" data-testid="terminal-title"><b class="clip">' + esc(p.name) + ' · 终端</b></div><span class="grow"></span>' + ib("ellipsis", () => menu(p), "更多", "round") + "</header>";
 const botHead = (title, more = "") => '<header class="botTop">' + backButton() + "<h1>" + esc(title) + "</h1>" + more + "</header>";
 
 // ---- composer ----

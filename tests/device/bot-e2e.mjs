@@ -63,9 +63,10 @@ try {
     await phone.tap('.botJob[data-task-id="' + (await w.task("深色模式")).id + '"] ' + T("task-terminal"));
     await phone.see(".xterm");
     await until("the agent's own screen", () => phone.eval(() => { const b = terminal?.buffer.active; return !!b && Array.from({ length: b.length }, (_, i) => b.getLine(i).translateToString(true)).join("").replace(/\s/g, "").includes("bot/dark-mode"); }), 30_000); // its branch, in the footer that is always on screen
+    await phone.see(T("terminal-title"), "深色模式 · 终端");
     await sleep(1500);
     await phone.shot("07-terminal");
-    await phone.back();
+    await phone.tap(T("back"));
     await phone.see(T("bot-chat"));
   });
   await show("stop-one", async () => {

@@ -35,6 +35,11 @@ main.botPage { --bg:var(--bot-bg); display:flex; flex-direction:column; padding:
 .botName.still { display:flex; align-items:center; flex:none; padding:6px 16px; } .botName svg { width:16px; height:16px; margin:0 -5px 0 -5px; color:var(--bot-dim); }
 .botPage .empty p { text-wrap:balance; }
 .botName.still.clip { flex:0 1 auto; }
+/* The terminal of a task: the same header, in the flow, so it covers no line of the terminal. */
+.bot-term .botTop { position:relative; z-index:4; } .bot-term .botName .clip { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.bot-term .botTop .round { flex:none; width:42px; height:42px; min-width:42px; border-radius:50%; background:var(--bot-bub); color:var(--ink); border:0; box-shadow:none; backdrop-filter:none; }
+.bot-term.detail #termFloat { top:58px; }
+@media (max-height:380px) { .bot-term.with-dock .botTop { display:none; } .bot-term.with-dock.detail #termFloat { top:0; } }
 #botTools { flex:none; display:flex; gap:8px; }
 .botSquare { width:12px; height:12px; border-radius:3px; background:currentColor; }
 #botNote { flex:none; margin:0 14px 6px; padding:8px 12px; border-radius:12px; background:var(--bot-off); color:var(--bot-dim); font-size:13px; }
@@ -139,7 +144,7 @@ time { font-variant-numeric:tabular-nums; }
 
 @media (prefers-reduced-motion:reduce) { .botFace, .botSwitch, .botSwitch::after { transition:none; } }
 /* Lying on its side a phone is as low as a few lines: leave the height to the list. */
-@media (max-height:430px) and (orientation:landscape) { .botTop { padding:3px 12px; } .botNow { min-height:36px; padding:0 14px; } #botFlow { display:none; } .botComposer { margin:2px 12px 4px; padding:2px 5px; } }
+@media (max-height:430px) and (orientation:landscape) { .botTop { padding:3px 12px; } .bot-term.detail #termFloat { top:48px; } .botNow { min-height:36px; padding:0 14px; } #botFlow { display:none; } .botComposer { margin:2px 12px 4px; padding:2px 5px; } }
 .botPage :is(.botCard,.botPanel) .green { color:var(--bot-add); } .botPage :is(.botCard,.botPanel) .red { color:var(--bot-del); }
 /* A sheet over cards full of text must not let them shine through. */
 .sLight .botPage ~ #overlay .sheet { background:#ebebf0; }

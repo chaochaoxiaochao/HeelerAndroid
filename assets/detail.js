@@ -815,10 +815,12 @@ function openPane(p, view, takeover = false, inherited = null) {
   main.classList.toggle("agent-term", !!live);
   main.classList.toggle("header-open", !!p.agent && localStorage.agentHeader === "open");
   directMode = !chat && (p.agent ? agentPreference("inputMode") !== "composer" : localStorage.shellInputMode !== "composer");
-  const switcher = switcherItems(p);
+  // The terminal of a task belongs to the Bot's pages: their header, and no way from here into the user's own agents.
+  const ofBot = !!p.host.parent, switcher = ofBot ? [] : switcherItems(p);
+  main.classList.toggle("bot-term", ofBot);
   mount(
     main,
-    '<div class="caption">' +
+    (ofBot ? botTerminalHead(p) : '<div class="caption">' +
       ib("chevron-left", leave, "返回", "round").replace("<button ", '<button data-testid="back" ') +
       btn(
         '<span class="clip"><b>' +
@@ -839,7 +841,7 @@ function openPane(p, view, takeover = false, inherited = null) {
             )
           : "") + ib("ellipsis", () => menu(p), "更多"),
       ) +
-      "</div>" +
+      "</div>") +
       '<div id="screen" class="' +
       (chat ? "chat" : "") +
       '"></div>' +
@@ -848,7 +850,7 @@ function openPane(p, view, takeover = false, inherited = null) {
         '<button hidden aria-label="上一条消息" title="长按回到开头">' + icon("chevron-up") + '</button>' +
         '<button hidden aria-label="下一条消息" title="长按跳到最新">' + icon("chevron-down") + '</button></div></div>' : "") +
       (p.agent ? '<aside id="termFloat">' +
-        ib("chevron-left", () => workspaceOverview(p), "工作区终端") +
+        (ofBot ? "" : ib("chevron-left", () => workspaceOverview(p), "工作区终端")) +
         (live ? '<div class="jumpTab" title="长按拖动可移动">' +
           ib("chevron-up", () => jumpTerm(-1), "上一条输出") +
           ib("chevron-down", () => jumpTerm(1), "下一条输出") + '</div>' : "") + '</aside>' : "") +
@@ -1105,14 +1107,14 @@ function menu(p) {
   sheet(
     p.name,
     card(
-      (p.agent ?
+      (p.host.parent ? "" : p.agent ?
         cell("chevron-left","返回列表",leave) +
         cell("maximize-2", main.classList.contains("header-open") ? "收起标题栏" : "展开标题栏", () => {
           localStorage.agentHeader = main.classList.toggle("header-open") ? "open" : "closed";
           dismiss();
         }) + cell("square-terminal","工作区终端",() => workspaceOverview(p)) : "") +
-      (p.agent ? cell("message-square-code", "对话", () => showAgentSurface(p, "chat")) : "") +
-        cell("square-terminal", "实时终端", () => p.agent ? showAgentSurface(p, "terminal") : openPane(p, "terminal")) +
+      (p.host.parent ? "" : (p.agent ? cell("message-square-code", "对话", () => showAgentSurface(p, "chat")) : "") +
+        cell("square-terminal", "实时终端", () => p.agent ? showAgentSurface(p, "terminal") : openPane(p, "terminal"))) +
         (mode === "terminal"
           ? cell("square-pen", "先编辑再发送", () => composeTerminal(p)) +
             cell("keyboard", "终端键盘", () => {
@@ -1132,15 +1134,15 @@ function menu(p) {
               question("接管终端？", "这会接替当前终端控制者。", "接管", () => openPane(p, "terminal", true)),
             )
           : "") +
-        cell("git-branch", "更改与历史", () => changes(p)) +
+        (p.host.parent ? "" : cell("git-branch", "更改与历史", () => changes(p)) +
         cell("folder-git-2", "工作树", () => worktrees(p)) +
         cell("globe", "端口预览", () => previewForm(p.host)) +
         cell("folder", "文件", () => files(p.host, p.cwd)) +
-        cell("terminal", "在此目录新建终端", () => newPane(false, p)) +
+        cell("terminal", "在此目录新建终端", () => newPane(false, p))) +
         cell("palette", "终端外观", appearance) +
         (mode === "chat" ? cell("message-square-code", "对话字体", chatTypeSettings) : "") +
         cell("refresh-cw", "重新加载", () => openPane(p, mode)) +
-        (demo || ["herdr", "tmux", "core"].includes(p.backend)
+        (!p.host.parent && (demo || ["herdr", "tmux", "core"].includes(p.backend))
           ? ((p.agent && p.backend !== "core") || p.backend === "tmux"
               ? cell("square-pen", p.backend === "tmux" ? "重命名窗口" : "重命名", () => renamePane(p))
               : "") +
@@ -4182,6 +4184,7 @@ async function openTerminal(p, takeover, inherited = null) {
         const f = parseFloat(dock);
         group.style.top = Math.round(Math.max(0, group.lowest) * (Number.isFinite(f) ? f : 1)) + "px";
       }
+      if (!drawer) return; // the terminal of a task has none
       // WorkspaceTerminalDrawer: centred, moved clear of the jump tab.
       let top = (height - 68) / 2;
       if (!group.hidden) {

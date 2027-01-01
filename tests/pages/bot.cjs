@@ -327,7 +327,23 @@ function installBridge() {
       await tap('.botJob[data-task-id="2"] ' + T("task-terminal"));
       await see(".xterm");
       assert.match(await opened(1), /sessions\/bot\/herdr\.sock.*attach 'w9:p2'/, "the terminal of this task, in the bot's own Herdr session");
-      await run(() => back());
+      assert.equal(await text(T("terminal-title")), "CI 为什么红 · 终端");
+      assert.deepEqual([await count(".caption"), await count(".switcher .chip"), await count('[aria-label="工作区终端"]')], [0, 0, 0], "no way from here into the user's own agents");
+      const [head, screen] = await run(() => [".botTop", "#screen"].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.top, r.bottom]; }));
+      assert.ok(head[1] <= screen[0] + 1, "the header covers no line: " + head + " / " + screen);
+      await shot("terminal");
+      await tap('.botTop [aria-label="更多"]');
+      const more = await text(".sheet");
+      assert.match(more, /复制本屏/);
+      assert.doesNotMatch(more, /关闭远端窗格|重命名|工作区终端|返回列表|新建终端/, "nothing that would get in the Bot's way");
+      await run(() => dismiss());
+      await tap(T("back"));
+      await see(T("bot-chat"));
+      // The user's own agent keeps its page.
+      await run(() => openPane(hosts[0].items[0], "terminal"));
+      await see(".caption");
+      assert.deepEqual([await count(".botTop"), await count(".switcher .chip"), await run(() => main.classList.contains("bot-term"))], [0, 1, false]);
+      await run(() => { leave(); openBot(hosts[0]); });
       await see(T("bot-chat"));
     });
     await show("task-page", async () => {
@@ -344,7 +360,7 @@ function installBridge() {
       await shot("steps");
       await tap(T("helper-terminal"));
       await see(".xterm");
-      assert.match(await opened(2), /attach 'w9:p8'/, "the helper's own terminal");
+      assert.match(await opened(3), /attach 'w9:p8'/, "the helper's own terminal");
       await run(() => back());
       await see(T("task-page"));
       await tap(T("task-stop"));
