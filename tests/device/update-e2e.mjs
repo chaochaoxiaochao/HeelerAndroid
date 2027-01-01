@@ -165,6 +165,22 @@ try {
     await phone.back();
     offline(false); phoneNet(false);
   });
+  await show("from-chat", async () => {
+    // What the Bot delivered lies on the computer. Neither side can reach a release now.
+    offline(true); phoneNet(false); hits = [];
+    const place = join(home, "从 Bot 来的"), from = async (name) => { await phone.eval(([id, path]) => { dismiss(); void installFile(hosts.find((h) => h.id === id), path); }, [HOST, join(place, name)]); };
+    mkdirSync(place);
+    for (const name of ["next.apk", "other.apk", "older.apk"]) copyFileSync(join(work, name), join(place, name));
+    writeFileSync(join(place, "note.apk"), "no package");
+    for (const [name, why] of [["other.apk", "签名和现在的不一样"], ["older.apk", "不比现在的版本新"], ["note.apk", "不是 Heeler 的安装包"], ["gone.apk", "没有这个文件"]]) { await from(name); await refused(why); }
+    await from("next.apk");
+    await phone.see(".sheet", NEXT + " 传到手机了", 60_000);
+    await phone.tapSystem("the system asks", no, 60_000);
+    await clean("after the installer was refused");
+    assert.deepEqual(readdirSync(place).sort(), ["next.apk", "note.apk", "older.apk", "other.apk"], "the files on the computer are the user's and stay");
+    assert.equal(hits.length, 0);
+    offline(false);
+  });
   await show("permission-return", async () => {
     // Android ends an app whose permission is taken away. Giving it does not.
     permission("default");

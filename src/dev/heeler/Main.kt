@@ -734,6 +734,10 @@ class Main : Activity() {
                 if (updateReply != 0) { updater.giveUp(); endUpdate("cancelled") }
                 updater.fetch(if (id.isEmpty()) null else remote(id), id, url, sums, p.getString("version"))
             }
+            "updateFile" -> {
+                if (updateReply != 0) { updater.giveUp(); endUpdate("cancelled") }
+                updater.fetchFile(remote(id), p.getString("path"))
+            }
             "updateCancel" -> {
                 updater.cancel()
                 true

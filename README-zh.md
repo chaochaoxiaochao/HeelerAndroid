@@ -150,6 +150,8 @@ npx -y heeler-pair@0.1.0
 
 装上带 **检查更新** 的版本（0.3.0-bot.1 及以后）后，App 就能自己更新。默认由连着的电脑用 `curl` 下载，再经 SSH 传到手机，手机不用能访问 GitHub；电脑下不了，手机才自己下载。安装前会核对 SHA-256、签名和版本，装完不留安装包。第一次 Android 会让你允许 Heeler 安装应用；小米等厂商可能还有自己的检查。正式版只收正式版，`-bot.N` 版也收测试版。
 
+Bot 在聊天里交付的 Heeler 安装包，点一下就能装，不用先发 GitHub：App 经现有的 SSH 连接取过来，只接受签名相同、版本更新的 Heeler。这种包没有公布的校验值可以核对。电脑上的原文件会保留。
+
 ### 从 GitHub Actions 下载开发构建
 
 打开仓库的 **[Actions → Android CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/workflows/android.yml)**，进入任意成功的运行记录，在 Artifacts 中下载 `Heeler-*-debug.apk`（保留 14 天）和 `Heeler-test-reports`（保留 7 天，含各视口页面截图与 `SHA256SUMS`）。

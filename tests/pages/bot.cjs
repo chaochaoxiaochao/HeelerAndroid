@@ -96,6 +96,9 @@ function installBridge() {
       if (op === "exec") return ok("");
       if (op === "rpc" && p.method === "session.snapshot") return ok(p.socket ? join([1, 2, 3, 8].map((i) => pane("w9:p" + i, "w9", "term" + i, "p" + i))) : join([pane("w1:p1", "w1", "term0", "search-ranking")]));
       if (op === "rpc") return ok({ read: { text: "" } });
+      if (op === "updateFile") return f.refuse ? no(f.refuse) : ok("0.3.0-bot.2");
+      if (op === "updateInfo") return ok({ version: "0.3.0-bot.1", code: 23, leftover: [] });
+      if (op === "updateInstall") return ok("cancelled");
       if (op === "picture") return p.path.includes("太大") ? no("too large") : ok(GIF);
       if (op === "coreRpc") {
         if (f.failed) { f.failed--; return no("connection refused"); }
@@ -191,6 +194,18 @@ function installBridge() {
       await tap(T("bot-file"));
       await run(() => { fixture.card(4, { headline: "大图做好了", files: [{ path: "/home/u/files/太大.gif" }] }); fixture.change(); });
       await p.locator(card("旧网页", "card-done") + " " + T("bot-file"), { hasText: "太大.gif" }).waitFor();
+      // A package is installed, not shown: fetched from the computer it lies on, and refused in words.
+      await run(() => { fixture.card(4, { headline: "新版做好了", files: [{ path: "/home/u/files/Heeler.apk" }] }); fixture.change(); });
+      const apk = card("旧网页", "card-done") + " " + T("bot-file") + '[aria-label="安装 Heeler.apk"]';
+      assert.match(await text(apk), /安装包 · 点一下安装/);
+      await shot("chat-package");
+      await tap(apk);
+      await words("没有安装，现在的版本照常能用");
+      assert.deepEqual(await run(() => fixture.calls.filter((c) => /^update(File|Install|Fetch)$/.test(c[0])).map((c) => [c[0], c[2].id, c[2].path])), [["updateFile", "pc", "/home/u/files/Heeler.apk"], ["updateInstall", undefined, undefined]]);
+      await run(() => { fixture.refuse = "签名和现在的不一样，没有安装"; });
+      await tap(apk);
+      await p.locator(T("update-failed"), { hasText: "签名和现在的不一样" }).waitFor();
+      await run(() => { fixture.refuse = ""; dismiss(); });
       await run(() => { fixture.messages.push({ id: "l", role: "assistant", at: Date.now(), text: "看 https://example.invalid/a?b=1&c=2。还有 [文档](https://example.invalid/doc) <img src=x onerror=alert(1)> [坏](javascript:alert(1))" }); fixture.change(); });
       const links = T("bot-chat") + " a[href]";
       await see(links);

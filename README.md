@@ -150,6 +150,8 @@ Go to **[GitHub Releases](https://github.com/chaochaoxiaochao/HeelerAndroid/rele
 
 Once a version with **检查更新** (0.3.0-bot.1 or later) is installed, the app updates itself. A connected computer downloads the package with `curl` and hands it over through SSH, so the phone needs no access to GitHub; the phone downloads by itself only when no computer can. The app checks the SHA-256, the signer and the version before it asks Android to install, and keeps no package afterwards. Android asks you to allow Heeler to install apps the first time; some vendors, such as Xiaomi, add a check of their own. A stable version is offered stable releases only, a `-bot.N` version also prereleases.
 
+A Heeler package that the Bot delivers in the chat installs with one tap, without a GitHub release: the app fetches it over the existing SSH connection and accepts only a newer Heeler with the same signer. There is no published checksum to compare in this case. The file on the computer stays.
+
 ### Download CI Development Builds
 
 Open **[Actions → Android CI](https://github.com/chaochaoxiaochao/HeelerAndroid/actions/workflows/android.yml)**, select a passing run, and download `Heeler-*-debug.apk` (retained 14 days) or `Heeler-test-reports` (retained 7 days, including multi-viewport screenshots and `SHA256SUMS`).

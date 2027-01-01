@@ -1,6 +1,6 @@
 "use strict";
 // Updates the app from its GitHub releases. The user's computer looks up and downloads; the phone does it itself only when
-// no computer can. The checks are in Updater.kt.
+// no computer can. A package the Bot delivered in the chat is installed the same way. The checks are in Updater.kt.
 const updateState = { info: null, release: null, at: 0, running: false };
 const updateHosts = () => hosts.filter((h) => h.online && !h.demo && !h.parent);
 /** -1, 0 or 1 like a comparison. A version with a suffix comes before the one without. */
@@ -67,19 +67,26 @@ window.updateProgress = (stage, done, total) => {
   const part = size ? Math.min(1, done / size) : 0;
   $(".updateMeter i").style.width = Math.round(100 * (stage === "check" ? 1 : updateState.through ? (stage === "computer" ? part / 2 : .5 + part / 2) : part)) + "%";
 };
-async function runUpdate() {
+const runUpdate = () => {
   const { release } = updateState;
-  sheet("正在更新到 " + release.version, '<div class="updateMeter"><i></i></div><p role="status" data-testid="update-stage">准备下载…</p>' + tbtn("update-cancel", "取消", async () => { await call("updateCancel"); dismiss(); toast("已取消，现在的版本照常能用"); }, "plain"));
+  return installPackage("正在更新到 " + release.version, (panel) => eachWay((h) => { if (!panel.isConnected) throw Error("已取消"); updateState.through = !!h; return call("updateFetch", { id: h?.id || "", url: release.url, sums: release.sums, version: release.version }); }), openUpdate);
+};
+/** A package of this app that the Bot delivered: it comes through the connection to that computer, without GitHub. */
+const installFile = (h, path) => installPackage("正在取安装包", () => { updateState.through = false; return call("updateFile", { id: h.id, path }); }, () => installFile(h, path));
+/** `fetch` brings a checked package to the phone and tells its version. The system then asks the user. */
+async function installPackage(title, fetch, again) {
+  let version;
+  sheet(title, '<div class="updateMeter"><i></i></div><p role="status" data-testid="update-stage">准备下载…</p>' + tbtn("update-cancel", "取消", async () => { await call("updateCancel"); dismiss(); toast("已取消，现在的版本照常能用"); }, "plain"));
   const panel = $(".sheet");
   panel.dataset.busy = 1;
   try {
     updateState.running = true;
     // Closing the sheet is a way to cancel: nothing goes on that the user cannot see.
     const gone = setInterval(() => { if (!panel.isConnected) { clearInterval(gone); call("updateCancel"); } }, 300);
-    try { await eachWay((h) => { if (!panel.isConnected) throw Error("已取消"); updateState.through = !!h; return call("updateFetch", { id: h?.id || "", url: release.url, sums: release.sums, version: release.version }); }); }
+    try { version = await fetch(panel); }
     finally { clearInterval(gone); updateState.info = null; }
     if (!panel.isConnected) return void await call("updateClean", { id: "" });
-    sheet("等你点安装", "<p>下载好了，校验值和签名都对。在系统弹出的窗口里点“安装”。</p>" + '<p class="sub">第一次会先让你打开“允许安装应用”，打开后返回就行。装好后重新打开 Heeler，主机和密钥都还在。</p>');
+    sheet("等你点安装", "<p>" + esc(version) + " 传到手机了，签名也对。在系统弹出的窗口里点“安装”。</p>" + '<p class="sub">第一次会先让你打开“允许安装应用”，打开后返回就行。装好后重新打开 Heeler，主机和密钥都还在。</p>');
     const how = await call("updateInstall");
     if (how === "installed") return;
     dismiss();
@@ -88,7 +95,7 @@ async function runUpdate() {
   } catch (e) {
     const text = e.message || String(e);
     if (/已取消/.test(text)) return;
-    sheet("没有更新", '<p class="selectable" data-testid="update-failed" style="white-space:pre-wrap">' + esc(text) + '</p><p class="sub">现在的版本照常能用。</p>' + btn("再试一次", openUpdate, "primary"));
+    sheet("没有装上", '<p class="selectable" data-testid="update-failed" style="white-space:pre-wrap">' + esc(text) + '</p><p class="sub">现在的版本照常能用。</p>' + btn("再试一次", again, "primary"));
   } finally { updateState.running = false; }
 }
 const updateRow = () => { const r = updateState.release; return !r || localStorage.updateSkip === r.version ? "" : tbtn("update-row", '<span class="grow"><b>有新版 ' + esc(r.version) + "</b><small>点一下就更新</small></span>" + arrow, openUpdate, "botEntry", "有新版 " + r.version); };

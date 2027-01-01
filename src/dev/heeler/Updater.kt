@@ -29,7 +29,8 @@ import org.json.JSONObject
 /**
  * Updates the app from its GitHub releases. A computer the user is connected to looks up and downloads; the phone does it
  * itself only when no computer can. The page decides which way, this class does the work and trusts neither way: what is
- * installed has the announced checksum, the signer of the running app and a higher version.
+ * installed has the announced checksum, the signer of the running app and a higher version. A package the Bot delivered in
+ * the chat goes the same way, without an announced checksum.
  */
 internal class Updater(private val context: Activity, private val progress: (String, Long, Long) -> Unit) {
     companion object {
@@ -104,17 +105,11 @@ internal class Updater(private val context: Activity, private val progress: (Str
     fun releases(remote: Remote?): JSONArray = JSONArray(if (remote != null) remote.exec("curl -fsSL -m 25 ${quote(list)}") else String(download(list, 8L * 1024 * 1024)))
 
     /** Brings the package of `version` here and checks it. What fails is deleted on both sides. */
-    fun fetch(remote: Remote?, id: String, url: String, sums: String, version: String): Boolean {
-        val mine = Operation()
-        synchronized(this) { cancel(); operation = mine }
-        return turn.withLock {
-            var used = false
-            try {
+    fun fetch(remote: Remote?, id: String, url: String, sums: String, version: String): String {
+        var used = false
+        try {
+            return bring { part, mine ->
                 for (address in listOf(url, sums)) if (!address.startsWith(assets)) throw IOException("下载地址不对")
-                clean(context)
-                approved = null
-                val folder = folder(context).apply { mkdirs() }
-                val part = File(folder, "heeler.apk.part")
                 val announced = if (remote != null) remote.exec("curl -fsSL -m 25 ${quote(sums)}") else String(download(sums, 64 * 1024, mine))
                 val name = url.substringAfterLast('/')
                 val expected = announced.lines().map { it.trim().split(Regex("\\s+\\*?")) }.firstOrNull { it.size == 2 && it[1] == name }?.get(0)?.lowercase()
@@ -125,16 +120,43 @@ internal class Updater(private val context: Activity, private val progress: (Str
                     throughComputer(remote, id, url, part, mine)
                 } else part.outputStream().use { out -> stream(url, MAX_APK, mine) { data, n -> out.write(data, 0, n) } }
                 progress("check", 0, 0)
-                verify(part, expected, version)
+                if (hex(digest(part)) != expected) throw IOException("校验值不对，没有安装")
+                version
+            }
+        } finally {
+            if (remote != null && used) runCatching { cleanComputer(remote, id) }
+        }
+    }
+
+    /** Brings a package that lies on a computer, such as one the Bot delivered. The file there is the user's and stays. */
+    fun fetchFile(remote: Remote, path: String): String = bring { part, mine ->
+        if (!path.startsWith("/")) throw IOException("找不到这个文件")
+        val size = remote.exec("if [ -f ${quote(path)} ]; then wc -c < ${quote(path)}; fi").trim().toLongOrNull() ?: throw IOException("电脑上没有这个文件了")
+        part.outputStream().use { out -> remote.download(path, out, MAX_APK, { mine.cancelled }) { done -> progress("phone", done, size) } }
+        if (part.length() != size) throw IOException("没有传完整，再试一次")
+        progress("check", 0, 0)
+        null
+    }
+
+    /** `work` writes the package and tells which version was announced, if any. Returns the version that is ready to be installed. */
+    private fun bring(work: (File, Operation) -> String?): String {
+        val mine = Operation()
+        synchronized(this) { cancel(); operation = mine }
+        return turn.withLock {
+            try {
+                clean(context)
+                approved = null
+                val folder = folder(context).apply { mkdirs() }
+                val part = File(folder, "heeler.apk.part")
+                val version = verify(part, work(part, mine))
+                val sum = hex(digest(part))
                 if (mine.cancelled) throw IOException("已取消")
                 if (!part.renameTo(File(folder, "heeler.apk"))) throw IOException("安装包保存不了")
-                approved = expected
-                true
+                approved = sum
+                version
             } catch (e: Exception) {
                 clean(context)
                 throw if (mine.cancelled) IOException("已取消") else e
-            } finally {
-                if (remote != null && used) runCatching { cleanComputer(remote, id) }
             }
         }
     }
@@ -173,15 +195,16 @@ internal class Updater(private val context: Activity, private val progress: (Str
         note(id, false)
     }
 
-    /** The package has to be exactly what was offered, not only something the same key once signed. */
-    private fun verify(apk: File, expected: String, version: String) {
-        if (hex(digest(apk)) != expected) throw IOException("校验值不对，没有安装")
+    /** A newer Heeler by the same signer. What a release announced also has to be exactly that version, not only something the same key once signed. */
+    private fun verify(apk: File, announced: String?): String {
         val info = context.packageManager.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES)
         if (info == null || info.packageName != context.packageName) throw IOException("这不是 Heeler 的安装包，没有安装")
         if (signers(info).isEmpty() || signers(info) != signers(own)) throw IOException("签名和现在的不一样，没有安装")
         if (info.longVersionCode <= own.longVersionCode) throw IOException("它不比现在的版本新，没有安装")
         val debug = { flags: Int -> flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }
-        if (info.versionName != version || '-' in version && '-' !in own.versionName.orEmpty() || debug(info.applicationInfo?.flags ?: 0) && !debug(context.applicationInfo.flags)) throw IOException("安装包和说的版本不一致，没有安装")
+        if (debug(info.applicationInfo?.flags ?: 0) && !debug(context.applicationInfo.flags)) throw IOException("这是调试用的安装包，没有安装")
+        if (announced != null && (info.versionName != announced || '-' in announced && '-' !in own.versionName.orEmpty())) throw IOException("安装包和说的版本不一致，没有安装")
+        return info.versionName.orEmpty()
     }
     private fun digest(apk: File): ByteArray = MessageDigest.getInstance("SHA-256").also { sum -> apk.inputStream().use { copy(it) { data, n -> sum.update(data, 0, n) } } }.digest()
     private fun copy(input: InputStream, write: (ByteArray, Int) -> Unit) {

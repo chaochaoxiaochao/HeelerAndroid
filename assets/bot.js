@@ -398,7 +398,7 @@ const sendingItems = (h, list) => list.map((m) => ({ at: Infinity, row: botItem(
 const botPlan = (t) => '<span class="botPlan">' + t.view.plan.map((s) => '<span class="' + esc(s.state) + '">' + esc(s.name) + "</span>").join("") + "</span>";
 const botBar = (t) => '<span class="botBar">' + t.view.plan.map((s) => '<i class="' + esc(s.state) + '"></i>').join("") + "</span>";
 const terminalButton = (h, t) => t.view.terminal ? tbtn("task-terminal", ">_", () => openBotTerminal(h, t.id), "round mono", t.title + " 的终端") : "";
-const fileKinds = { html: "网页", htm: "网页", svg: "图片", png: "图片", jpg: "图片", jpeg: "图片", gif: "动图", webp: "图片" };
+const fileKinds = { html: "网页", htm: "网页", svg: "图片", png: "图片", jpg: "图片", jpeg: "图片", gif: "动图", webp: "图片", apk: "安装包" };
 const fileKind = (path) => fileKinds[path.split(".").pop().toLowerCase()] || "文件";
 const isPicture = (path) => ["图片", "动图"].includes(fileKind(path));
 async function openBotFile(h, path) {
@@ -427,7 +427,7 @@ function showPicture(el, src) {
   el.innerHTML = '<img alt="" src="' + esc(src) + '">';
   el.querySelector("img").onload = () => botToBottom();
 }
-const fileRows = (h, files) => files.map((f) => { const name = f.path.split("/").pop(); return tbtn("bot-file", icon(isPicture(f.path) ? "eye" : "files") + '<span class="grow clip"><b class="clip">' + esc(name) + "</b><small>" + fileKind(f.path) + " · 点开看</small></span>" + icon("chevron-right"), () => openBotFile(h, f.path), "botFile", "打开 " + name, { path: f.path }); }).join("");
+const fileRows = (h, files) => files.map((f) => { const name = f.path.split("/").pop(), apk = fileKind(f.path) === "安装包"; return tbtn("bot-file", icon(isPicture(f.path) ? "eye" : "files") + '<span class="grow clip"><b class="clip">' + esc(name) + "</b><small>" + fileKind(f.path) + (apk ? " · 点一下安装" : " · 点开看") + "</small></span>" + icon("chevron-right"), () => (apk ? installFile : openBotFile)(h, f.path), "botFile", (apk ? "安装 " : "打开 ") + name, { path: f.path }); }).join("");
 /** A bot message: the app's usual formatting, and addresses the user can tap. */
 const botAddress = /(<[^>]+>)|\[([^\]<\n]+)\]\((https?:\/\/[^\s<>()]+)\)|(https?:\/\/(?:(?!&(?:quot|#39|lt|gt);)[^\s<>"'，。；：、！？（）【】「」《》“”‘’])+)/g;
 const botRich = (text) => formatChat(text).replace(botAddress, (all, tag, name, named, bare) => {
