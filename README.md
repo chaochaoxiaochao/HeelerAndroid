@@ -72,7 +72,7 @@ Heeler Android is the phone side of **[Pi Bot](https://github.com/chaochaoxiaoch
 
 ## Key Features
 
-- **Multi-Host Agent Console**: Aggregates coding agents across your machines (Claude Code, Codex, Pi, Gemini, OpenCode, Grok, OMP, Devin, Droid, Agy, and more) sorted by status rings (Waiting / Running / Done / Idle). Supports pinning agents and workspaces, swipe-to-close panes, multi-select host/status filters, and a per-host **3-row left/right field editor**.
+- **Multi-Host Agent Console**: Aggregates coding agents across your machines (Claude Code, Codex, Pi, Gemini, OpenCode, Grok, OMP, Devin, Droid, Agy, and more) sorted by status rings (Waiting / Running / Done / Idle). Agents of one Herdr workspace fold together. Supports pinning agents and workspaces, swipe-to-close panes, multi-select host/status filters, and a per-host **3-row left/right field editor**.
 - **Bot Console**: the phone side of [Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.md) over the same SSH connection; see [Bot](#bot).
 - **Updates itself**: **设置 → 检查更新** looks for a new GitHub Release and installs it. The phone downloads by itself; when it cannot, a connected computer does.
 - **Live Terminal and Dual Input Modes**:

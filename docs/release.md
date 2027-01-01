@@ -21,7 +21,7 @@ push、打 tag、发 Release 都要用户明确同意，同意一次只管这一
 
 ## 发一个测试版
 
-1. 改版本：`build.gradle` 和 `AndroidManifest.xml` 里的 `versionCode` 加一，`versionName` 写成 `0.3.0-bot.N`。带 `-` 的会发成 prerelease，不带的是正式版。发过的版本号不再用。
+1. 改版本：`build.gradle` 和 `AndroidManifest.xml` 里的 `versionCode` 加一，`versionName` 写成 `0.3.0-bot.N`。`assets/NOTICE.txt` 第一行也写着版本。带 `-` 的会发成 prerelease，不带的是正式版。发过的版本号不再用。
 2. 检查：`tests/pages/bot.cjs`、`tests/device/bot-e2e.sh`、`tests/device/update-e2e.sh`、`./gradlew assembleRelease lintRelease`。
 3. 提交后推分支，再推带说明的 tag。tag 必须是 `v` 加 `versionName`：
 

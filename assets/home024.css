@@ -27,6 +27,9 @@ main.sPage > h1 { letter-spacing:-.55px; }
 .machineHeader > .machineIcon svg { width:17px; height:17px; }
 .machineHeader .machineIcon i { width:8px; height:8px; position:absolute; right:-4px; bottom:-4px; background:#248c45; border-radius:50%; box-shadow:0 0 0 2px var(--bg); }
 .machineHeader > svg, .home024.tab1 .group > svg { width:20px; height:20px; stroke-width:2.1; color:var(--muted); }
+.home024 .spaceHeader { display:flex; align-items:center; gap:8px; width:100%; min-height:46px; text-align:left; font-size:15px; }
+.spaceHeader > svg { flex:none; width:18px; height:18px; stroke-width:2.1; color:var(--muted); } .spaceHeader b { min-width:0; font-weight:600; } .spaceHeader .sub { flex:none; font-size:13px; } .spaceHeader em { font-style:normal; }
+.spaceRows { padding-left:10px; }
 .home024 #rows .row { gap:12px; min-height:56.67px; padding:8px 0; }
 .home024 #rows .ring { width:34px; height:34px; padding:2px; }
 .home024 #rows .mark { background:#191a1e; border-width:2px; }

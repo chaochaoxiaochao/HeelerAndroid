@@ -165,6 +165,7 @@ for t in \
   tests/pages/settings029.cjs \
   tests/pages/layout030.cjs \
   tests/pages/home030.cjs \
+  tests/pages/workspaces031.cjs \
   tests/pages/notification-open.cjs \
   tests/pages/stop029.cjs \
   tests/pages/terminal030.cjs \

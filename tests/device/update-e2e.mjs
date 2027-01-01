@@ -10,6 +10,8 @@ import { adb, APP, computer, emulator, HOST, inApp, Phone, results, root, SDK, s
 
 const show = results(), phone = new Phone(), T = (id) => `[data-testid="${id}"]`, work = mkdtempSync(join(tmpdir(), "heeler-update-")), home = join(work, "home"), files = join(work, "release");
 for (const dir of [home, files, join(work, "bin")]) mkdirSync(dir, { recursive: true });
+/** The version under test is the one in build.gradle. */
+const NOW = /versionName '([^']+)'/.exec(readFileSync(join(root, "build.gradle"), "utf8"))[1];
 const built = join(root, "build/outputs/apk/debug/HeelerAndroid-debug.apk"), tools = join(SDK, "build-tools/35.0.0"), NEXT = "0.3.0-bot.99", asset = `HeelerAndroid-${NEXT}-release.apk`;
 const env = { ...process.env, JAVA_HOME: process.env.JAVA_HOME || join(homedir(), "software/android-studio/jbr"), ANDROID_HOME: SDK };
 const build = (to, ...options) => { execFileSync("./gradlew", ["--no-daemon", "assembleDebug", "-q", ...options], { cwd: root, env, stdio: ["ignore", "ignore", "inherit"] }); copyFileSync(built, join(work, to)); };
@@ -39,7 +41,7 @@ const button = (node) => /packageinstaller/.test(node.app) && /^(update|install|
 const source = (node) => /settings/.test(node.app) && (/^(Allow from this source|允许来自此来源的应用)$/.test(node.text) || /switch/i.test(node.kind));
 const check = async () => { await phone.eval("dismiss(), void openUpdate()"); };
 const start = async () => { await check(); await phone.tap(T("update-start")); };
-const refused = async (why) => { await phone.see(T("update-failed"), why, 60_000); assert.equal(version(), "0.3.0-bot.1"); assert.equal(await phone.eval("document.readyState"), "complete"); await clean("after a refusal"); };
+const refused = async (why) => { await phone.see(T("update-failed"), why, 60_000); assert.equal(version(), NOW); assert.equal(await phone.eval("document.readyState"), "complete"); await clean("after a refusal"); };
 try {
   await emulator();
   build("next.apk", "-PheelerVersionCode=99", "-PheelerVersionName=" + NEXT);
@@ -77,7 +79,7 @@ try {
   await show("check-in-settings", async () => {
     await phone.tap('nav [aria-label="设置"]');
     await phone.tap('[aria-label="检查更新"]');
-    await phone.see(T("update-now"), "现在是 0.3.0-bot.1");
+    await phone.see(T("update-now"), "现在是 " + NOW);
     await phone.see(".sheet", "有新版 " + NEXT);
     const notes = await phone.eval(() => document.querySelector('[data-testid="update-notes"]').innerText);
     assert.match(notes, /新的 Bot 界面[\s\S]*App 能自己更新/);
@@ -119,7 +121,7 @@ try {
     assert.ok(!existsSync(remoteDir), "a download that goes on does not bring it back");
     await until("its own curl ended", () => downloads().length === 1);
     alive();
-    assert.equal(version(), "0.3.0-bot.1");
+    assert.equal(version(), NOW);
   });
   await show("crash-cleans", async () => {
     await start();
@@ -143,7 +145,7 @@ try {
     await phone.back();
     await phone.tap('nav [aria-label="主机"]');
     await phone.see("main", "我的电脑");
-    assert.equal(version(), "0.3.0-bot.1");
+    assert.equal(version(), NOW);
     await clean("after both failed");
   });
   await show("direct-fallback", async () => {

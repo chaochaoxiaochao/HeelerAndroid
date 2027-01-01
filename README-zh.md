@@ -72,7 +72,7 @@ Heeler Android 是 **[Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blo
 
 ## 核心功能
 
-- **多主机 Agent 控制台**：在一个列表中汇总多台电脑上的编程 Agent（Claude Code、Codex、Pi、Gemini、OpenCode、Grok、OMP、Devin、Droid、Agy 等），按「等待回应 / 运行中 / 已完成 / 空闲」状态环排序；支持置顶 Agent 与工作区、左滑关闭窗格、主机/状态多选筛选，以及按主机独立配置的 **3 行左右字段编辑器**。
+- **多主机 Agent 控制台**：在一个列表中汇总多台电脑上的编程 Agent（Claude Code、Codex、Pi、Gemini、OpenCode、Grok、OMP、Devin、Droid、Agy 等），按「等待回应 / 运行中 / 已完成 / 空闲」状态环排序；支持置顶 Agent 与工作区、左滑关闭窗格、主机/状态多选筛选，以及按主机独立配置的 **3 行左右字段编辑器**。同一个 Herdr 工作区的 Agent 可以一起展开、收起。
 - **Bot 控制台**：[Pi Bot](https://github.com/chaochaoxiaochao/pi-toolkit/blob/main/packages/pi-bot/README.zh-CN.md) 的手机端，用同一条 SSH 连接，见上方 [Bot](#bot)。
 - **自己更新**：在 **设置 → 检查更新** 查 GitHub 上有没有新版并安装。手机先自己下载，不行再由连着的电脑下载。
 - **实时终端与双输入模式**：

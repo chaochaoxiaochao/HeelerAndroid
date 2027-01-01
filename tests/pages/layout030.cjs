@@ -52,6 +52,8 @@ async function check(browser, width, height, deviceScaleFactor) {
   };
   const regular = width >= 390 && width < 760 && height > 490;
   const title = { y:57.7, height:40.7, size:34, weight:700 };
+  // The pinned iOS version has one flat list. Groups by workspace are ours: see workspaces031.cjs.
+  await p.addInitScript(() => { localStorage.groupWorkspaces = "0"; });
   await p.goto("https://heeler.invalid/index.html");
   await tap("试用演示");
   await checkFrames("01-agents", regular ? {

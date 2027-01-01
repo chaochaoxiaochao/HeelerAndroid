@@ -59,6 +59,7 @@ run_case settings029 node tests/pages/settings029.cjs "$out/settings029"
 run_case hosts024 node tests/pages/hosts024.cjs "$out/hosts024"
 run_case bot node tests/pages/bot.cjs "$out/bot"
 run_case home030 node tests/pages/home030.cjs
+run_case workspaces031 node tests/pages/workspaces031.cjs "$out/workspaces031"
 run_case theme030 node tests/pages/theme030.cjs "$out/theme030"
 run_case layout030 node tests/pages/layout030.cjs "$out/layout030"
 export TERMINAL030_QA="$out/terminal030"

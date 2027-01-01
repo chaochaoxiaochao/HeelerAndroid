@@ -457,7 +457,10 @@ function render() {
               })+cell("server","按主机分组",()=>{
                 localStorage.groupAgents=localStorage.groupAgents==="1"?"0":"1";
                 dismiss();render();
-              },localStorage.groupAgents==="1"?icon("check"):"")));
+              },localStorage.groupAgents==="1"?icon("check"):"")+cell("folder","按工作区分组",()=>{
+                localStorage.groupWorkspaces=groupsSpaces()?"0":"1";
+                dismiss();render();
+              },groupsSpaces()?icon("check"):"")));
             },
             "切换列表",
           ) +
@@ -599,6 +602,23 @@ function sidebarText(p, layout, concise = false, grouped = false, lines = sideba
   }
   return result + '</span>';
 }
+// Agents of one workspace fold together. What is folded is kept, so the list looks the same the next time.
+const groupsSpaces = () => localStorage.groupWorkspaces !== "0";
+const foldedSpaces = new Set((() => { try { const saved = JSON.parse(localStorage.foldedWorkspaces || "[]"); return Array.isArray(saved) ? saved : []; } catch { return []; } })());
+const spaceKey = p => JSON.stringify([workspaceKey(p), p.group]);
+function spaceHeader(items, key, several) {
+  const first = items[0], open = !foldedSpaces.has(key), count = (...states) => items.filter(p => states.includes(normalStatus(p.status))).length;
+  const parts = [["blocked", count("blocked", "error"), "个等你"], ["running", count("running"), "个在做"], ["done", count("done"), "个做完"]].filter(([, n]) => n)
+    .map(([status, n, words]) => '<em style="color:' + palette[status] + '">' + n + " " + words + "</em>");
+  return btn(icon(open ? "chevron-down" : "chevron-right") + '<b class="clip">' + esc(first.group || "未命名") + "</b>" + (isWorkspacePinned(first) ? '<span class="pinMark">' + icon("pin") + "</span>" : "") +
+    '<span class="grow"></span><span class="sub">' + (several ? esc(first.host.name) + " · " : "") + (parts.join(" · ") || items.length + " 个") + "</span>", () => {
+      if (open) foldedSpaces.add(key); else foldedSpaces.delete(key);
+      if (!demo) try { localStorage.foldedWorkspaces = JSON.stringify([...foldedSpaces].slice(-200)); } catch { /* full: it holds until the app closes */ }
+      refresh();
+    }, "spaceHeader").replace("<button ", '<button aria-expanded="' + open + '" ');
+}
+/** The header has the workspace already. A row keeps it only when it has nothing else to say. */
+const withoutSpace = lines => ({ ...lines, leading: lines.leading.map(row => { const rest = row.filter(item => item.token !== "workspace"); return rest.length ? rest : row; }) });
 function agents() {
   let order = ["blocked", "running", "working", "done", "idle", "unknown"];
   const config = new Map(), lines = new Map();
@@ -613,6 +633,9 @@ function agents() {
       ...projected.trailing.flat().map(item => item.text)]
       .join(" ").toLowerCase().includes(query.toLowerCase());
   });
+  // Where a workspace stands does not depend on what its agents are doing.
+  const places = new Map();
+  for (const p of rows) if (!places.has(spaceKey(p))) places.set(spaceKey(p), places.size);
   rows.sort(
     (a, b) =>
       pinOrder(a,b) ||
@@ -635,13 +658,23 @@ function agents() {
       html+=machineHeader(machine,id);
       if (collapsed.has(id) && !query) continue;
     }
-    for(const p of items) {
+    const draw = (p, inSpace) => {
       const host=p.host;
       const fields=config.get(host);
       visible.push(p);
-      const gap = Math.min(fields.rowGap || 0, 3);
-      html += listButton(p, btn(mark(p) + sidebarText(p, fields, compact, grouped, lines.get(p)) + arrow,
+      const gap = Math.min(fields.rowGap || 0, 3), line = lines.get(p);
+      return listButton(p, btn(mark(p) + sidebarText(p, fields, compact, grouped, inSpace ? withoutSpace(line) : line) + arrow,
         () => openPane(p), "row sidebarGap" + gap).replace("<button ", '<button data-testid="own-agent-row" '));
+    };
+    const spaces = new Map();
+    for (const p of items) { const key = spaceKey(p); if (!spaces.has(key)) spaces.set(key, []); spaces.get(key).push(p); }
+    if (query || !groupsSpaces() || spaces.size < 2) { for (const p of items) html += draw(p, false); continue; }
+    const several = !grouped && new Set(items.map(p => p.host)).size > 1, lifted = list => list.some(isPinned) || isWorkspacePinned(list[0]);
+    // The rows are sorted, so pinned groups are in the order of their pins already.
+    const sorted = [...spaces].filter(([, list]) => lifted(list)).concat([...spaces].filter(([, list]) => !lifted(list)).sort(([a], [b]) => places.get(a) - places.get(b)));
+    for (const [key, list] of sorted) {
+      html += spaceHeader(list, key, several);
+      if (!foldedSpaces.has(key)) html += '<div class="spaceRows">' + list.map(p => draw(p, true)).join("") + "</div>";
     }
   }
   const bots = typeof botHome === "function" && !query ? botHome() : "";
