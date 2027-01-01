@@ -260,6 +260,8 @@ async function readBotOnce(h, b) {
   const known = new Set(b.cards.map(newsMark)), pushed = (list) => list.filter((d) => d.kind === "push" && d.execute === "done").length;
   const fresh = overview.cards.filter((c) => c.kind === "done" && !known.has(newsMark(c)));
   const finished = b.loaded && (fresh.some((c) => wentWell(overview, c)) || pushed(overview.decisions) > pushed(b.decisions));
+  // What these pages show can change while they are open, such as when the conversation was summed up.
+  for (const page of botView?.host === h ? botView.stack : []) if (page.page === "context" && b.chat !== overview.chat || page.page === "bot" && b.last?.id !== overview.last?.id) page.stale = true;
   Object.assign(b, overview, { error: "", loaded: true, skew: overview.now - Date.now() });
   if (!seenNews(h)) keepSeen(h, b.cards.map(newsMark));
   if (typeof window.Android?.setBotLive === "function") {
@@ -410,11 +412,13 @@ const botComposer = (hint) => '<div class="botComposer">' + ib("plus", attachToB
   '<textarea id="botDraft" data-testid="bot-composer" rows="1" placeholder="' + hint + '"></textarea>' +
   ib("mic", dictateToBot, "语音", "round") + tbtn("bot-hush", '<i class="botSquare"></i>', () => botAct("chat.stop"), "round", "停止回答") + tbtn("bot-send", icon("arrow-up"), sendToBot, "round botGo", "发送") + '</div><div id="botModel"></div>';
 // ---- models ----
-const levelNames = { off: "不多想", minimal: "很少", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" };
-const sayModel = (m) => m.modelName + (m.thinking && m.thinking !== "off" ? " · " + (levelNames[m.thinking] || m.thinking) : "");
+const levelOrder = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const sayModel = (m) => m.modelName + (m.thinking && m.thinking !== "off" ? " · " + m.thinking : "");
+/** A session changes its model when it rests. One that is over does so when it goes on. */
+const switchWhen = (t) => t.view?.live === false ? "下次接着做时" : "这轮完了";
 /** The model of this page, below what one writes. An older service tells none. */
 function paintModel(now, next, open) {
-  const el = $("#botModel"), text = now?.modelName ? sayModel(now) + (next ? "　这轮完了换成 " + sayModel(next) : "") : "";
+  const el = $("#botModel"), text = now?.modelName ? sayModel(now) + (next ? "　" + switchWhen(now) + "换成 " + sayModel(next) : "") : "";
   if (!el || el.dataset.text === text) return;
   el.dataset.text = text;
   mount(el, text ? tbtn("model-open", '<span class="clip">' + esc(text) + "</span>" + icon("chevron-down"), open, "botModel", "换模型，现在是 " + text) : "");
@@ -423,23 +427,23 @@ function paintModel(now, next, open) {
 async function modelSheet(h, { of, title, note, fits = () => true }) {
   toast("正在读取…");
   const all = await botCall(h, "model.list"); toast("");
-  const models = all.models.filter(fits), own = of === "bot" ? all.bot : of === "tasks" ? all.tasks || all.pi : { model: taskOf(h.bot, of)?.nextModel?.model || taskOf(h.bot, of)?.model, thinking: taskOf(h.bot, of)?.nextModel?.thinking || taskOf(h.bot, of)?.thinking };
-  const providers = [...new Set(models.map((m) => m.provider))], order = Object.keys(levelNames);
-  let model = models.find((m) => m.model === own?.model) || models[0], level = own?.thinking || "medium";
+  const models = all.models.filter(fits), own = of === "bot" ? all.bot : of === "tasks" ? all.tasks || all.pi : { model: taskOf(h.bot, of)?.nextModel?.model || taskOf(h.bot, of)?.model || all.pi?.model, thinking: taskOf(h.bot, of)?.nextModel?.thinking || taskOf(h.bot, of)?.thinking };
+  const providers = [...new Set(models.map((m) => m.provider))], order = levelOrder;
+  let model = models.find((m) => m.model === own?.model) || models[0], level = own?.thinking || all.pi?.thinking || "medium", follows = of === "tasks" && !!all.pi && !all.tasks; // new tasks can follow Pi
   if (!model) return toast("电脑上的 Pi 还没登录能用的模型");
   // A model without this level takes the nearest one below.
   const levelFor = (m) => m.levels.includes(level) ? level : m.levels.filter((x) => order.indexOf(x) <= order.indexOf(level)).at(-1) || m.levels[0];
   sheet(title, '<div data-testid="model-sheet"><div class="botChips modelFrom"></div><div class="modelWheel" role="listbox" aria-label="模型"></div><div class="modelLevel"></div><p class="sub">' + esc(note) + "</p>" +
     tbtn("model-use", "就用它", async () => {
-      await botCall(h, "model.set", { of, model: model.model, thinking: levelFor(model) });
-      await modelChosen(h, model.name, of);
-    }, "primary") + (of === "tasks" && all.pi ? tbtn("model-pi", "跟着 Pi 默认（" + esc(sayModel(all.pi)) + "）", async () => { await botCall(h, "model.set", { of, model: null }); await modelChosen(h, "Pi 默认的模型"); }, "botOther") : "") + "</div>");
+      await botCall(h, "model.set", follows ? { of, model: null } : { of, model: model.model, thinking: levelFor(model) });
+      await modelChosen(h, of, follows ? null : { model: model.model, modelName: model.name, thinking: levelFor(model) });
+    }, "primary") + "</div>");
   const panel = $(".sheet"), wheel = panel.querySelector(".modelWheel"), row = 46;
   const paintLevel = () => {
     const now = levelFor(model), at = model.levels.indexOf(now);
-    mount(panel.querySelector(".modelLevel"), model.levels.length < 2 ? '<p class="sub">这个模型不分想多深</p>' : '<label class="botSlide" data-testid="model-level"><span>想多深<b>' + levelNames[now] + '</b></span><input type="range" min="0" max="' + (model.levels.length - 1) + '" step="1" value="' + at + '" aria-label="想多深" aria-valuetext="' + levelNames[now] + '"></label><div class="modelEnds"><span>快、省额度</span><span>慢、更仔细</span></div>');
+    mount(panel.querySelector(".modelLevel"), model.levels.length < 2 ? '<p class="sub">这个模型不能调思考深度</p>' : '<label class="botSlide" data-testid="model-level"><span>思考深度<b>' + now + '</b></span><input type="range" min="0" max="' + (model.levels.length - 1) + '" step="1" value="' + at + '" aria-label="思考深度" aria-valuetext="' + now + '"></label><div class="modelEnds">' + model.levels.map((x) => "<span>" + x + "</span>").join("") + "</div>");
     const input = panel.querySelector(".modelLevel input");
-    if (input) input.oninput = () => { level = model.levels[input.value]; input.closest("label").querySelector("b").textContent = levelNames[level]; input.setAttribute("aria-valuetext", levelNames[level]); };
+    if (input) input.oninput = () => { level = model.levels[input.value]; input.closest("label").querySelector("b").textContent = level; input.setAttribute("aria-valuetext", level); };
   };
   const choose = (m) => {
     if (m === model && wheel.querySelector('[aria-selected="true"]')) return;
@@ -448,7 +452,10 @@ async function modelSheet(h, { of, title, note, fits = () => true }) {
     paintLevel();
   };
   const paintFrom = () => {
-    mount(panel.querySelector(".modelFrom"), providers.length < 2 ? "" : providers.map((name) => tbtn("model-from", esc(name), () => { if (name !== model.provider) { model = models.find((m) => m.provider === name); paintFrom(); } }, name === model.provider ? "on" : "", "", { from: name })).join(""));
+    const standard = of === "tasks" && all.pi ? tbtn("model-default", "Default（" + esc(sayModel(all.pi)) + "）", () => { follows = true; paintFrom(); }, follows ? "on" : "") : "";
+    mount(panel.querySelector(".modelFrom"), standard + (providers.length < 2 && !standard ? "" : providers.map((name) => tbtn("model-from", esc(name), () => { follows = false; if (name !== model.provider) model = models.find((m) => m.provider === name); paintFrom(); }, !follows && name === model.provider ? "on" : "", "", { from: name })).join("")));
+    wheel.hidden = follows;
+    if (follows) { wheel.onscroll = null; mount(panel.querySelector(".modelLevel"), '<p class="sub">跟随电脑上 Pi 的默认设置。在 Pi 里改了默认模型，新任务也跟着变。</p>'); return; }
     const list = models.filter((m) => m.provider === model.provider), first = model;
     mount(wheel, list.map((m, i) => tbtn("model-row", esc(m.name), () => wheel.scrollTo({ top: i * row, behavior: botMoves() ? "smooth" : "auto" }), "", "", { model: m.model }).replace("<button ", '<button role="option" ')).join(""));
     wheel.onscroll = () => choose(list[Math.max(0, Math.min(list.length - 1, Math.round(wheel.scrollTop / row)))]);
@@ -458,14 +465,15 @@ async function modelSheet(h, { of, title, note, fits = () => true }) {
   };
   paintFrom();
 }
-async function modelChosen(h, name, of) {
+/** Tells what came of it, not what was asked for: a session can refuse, and the connection can be lost. */
+async function modelChosen(h, of, chosen) {
   for (const page of botView?.stack || []) if (page.page === "bot") page.data = null;
-  await readBot(h).catch(() => {});
+  const read = await readBot(h).then(() => true, () => false), t = taskOf(h.bot, of), name = chosen ? sayModel(chosen) : "Default";
   dismiss();
   if (botView?.host === h) paintBot();
-  toast(taskOf(h.bot, of)?.nextModel ? "这轮完了就换成 " + name : "换成 " + name + " 了");
+  toast(of === "tasks" ? "新任务默认用 " + name : of === "bot" ? "Bot 换成 " + name + " 了" : !read || !t ? "已经告诉电脑了，还没收到结果" : !t.started ? "开始做时就用 " + name : t.nextModel ? switchWhen(t) + "就换成 " + name : t.model === chosen.model ? "换成 " + name + " 了" : "没换成 " + name + "，还用原来的");
 }
-const botModelSheet = (h) => modelSheet(h, { of: "bot", title: "Bot 用的模型", note: "下一句起一直用它。前面的聊天都在，它会重新读一遍，多花一次额度。", fits: (m) => !m.own });
+const botModelSheet = (h) => modelSheet(h, { of: "bot", title: "Bot 用的模型", note: "下一句起一直用它。前面的聊天都在，它会重新读一遍，会多花些额度。", fits: (m) => !m.own });
 const taskModelSheet = (h, t) => modelSheet(h, { of: t.id, title: "这件事用的模型", note: "只管这件事，不改默认。" + (t.started ? "会话不断，它会把前面的重新读一遍" + (t.context > 30 ? "，这件聊得长了，会多花些额度。" : "。") : ""), fits: (m) => !t.readonly || !m.own });
 const newTaskModelSheet = (h) => modelSheet(h, { of: "tasks", title: "新任务默认用的模型", note: "只管以后新派的任务，已经有的不变。派活时你点名了别的模型，就听你的。" });
 const draftKey = (h, view) => "say-" + botWho(h) + "-" + view.page + (view.id ?? "");
@@ -777,8 +785,8 @@ function taskMenu(h, t) {
   sheet(t.title, '<div class="botBox" data-testid="task-menu">' + tbtn("session-new", '<span class="grow">换新会话<small>它越做越偏时用。会带上目标、你的决定和做好的东西</small></span>' + (t.session === "new" ? icon("check") : ""), async () => {
     await botDo("task.session", { id: t.id, action: "new" }, once);
     dismiss();
-    toast(t.view.live ? "换了新会话" : "下次接着改时用新会话");
-  }, "botLine") + "</div>" + (t.context === null ? "" : '<p class="sub">这段会话用了 ' + Number(t.context) + "%，太长会自己整理。</p>"));
+    toast(t.view.live && t.started ? "换了新会话" : t.view.live ? "还没开始，开始时就是新会话" : "下次接着改时用新会话");
+  }, "botLine") + "</div>" + (t.context === null ? "" : '<p class="sub">这段会话用了 ' + Number(t.context) + "%，太长会自动压缩。</p>"));
 }
 /** What went back and forth: on the left who told the agent something, on the right what the agent of the task answered. */
 function talkItem(h, x) {
@@ -811,11 +819,15 @@ const taskRows = (tasks) => tasks.map((t) => '<div class="paneRow botSwipeRow"' 
 const scheduleRows = (h, list, project) => list.map((s) => '<div class="paneRow botSwipePanel" data-bot-del-schedule="' + s.id + '">' + '<div class="botLine botSwipeBody" data-testid="schedule-row" data-schedule-id="' + s.id + '"><span class="grow">' + esc(s.title) + "<small>" + esc(s.when) + (project && s.project ? " · " + esc(s.project) : "") + "<br>" +
   (s.last ? esc(s.last.time) + "，" + esc(s.last.summary) : s.enabled ? "下次 " + esc(s.nextTime) : "还没跑过") + "</small></span>" + tbtn("schedule-toggle", '<i class="botSwitch"></i>', () => botAct("schedule.toggle", { id: s.id, enabled: !s.enabled }), "", s.title).replace("<button ", '<button role="switch" aria-checked="' + s.enabled + '" ') + "</div></div>");
 const memoryRows = (lines, project, view) => lines.map((line) => '<div class="botLine" data-testid="memory-row"><span class="grow selectable">' + esc(line) + "</span>" + tbtn("memory-forget", icon("x"), async () => { await botAct("memory.forget", { text: line, ...(project ? { project } : {}) }); view.data = null; paintBot(); }, "sub", "删掉：" + line) + "</div>");
-/** Reads what a page needs besides the overview, once, and again after `view.data = null`. */
+/** Reads what a page needs besides the overview, once, and again after `view.data = null`, or behind what it shows when `stale`. */
 function botNeeds(h, view, read) {
-  if (view.data || view.asking) return view.data;
+  if (view.data && !view.stale || view.asking) return view.data;
+  const mark = view.mark;
   view.asking = true;
-  read().then((data) => { view.data = data; }, (e) => {
+  view.stale = false;
+  // What the user set meanwhile is newer than this answer.
+  read().then((data) => { if (view.mark === mark) view.data = data; }, (e) => {
+    if (view.data) return; // the next change asks again
     // The user may be somewhere else by now.
     const box = botPage() === view && !current && $("#botList");
     if (box) { mount(box, empty("circle-help", "读不到", e.message || String(e), btn("重试", () => { box.sig = ""; paintBot(); }, "blue"))); box.sig = ""; }
@@ -872,7 +884,7 @@ const botPages = {
       piece($("#botFlow"), JSON.stringify(t.view.plan), () => botPlan(t));
       $("#botFlow").onclick = () => stepsSheet(h, taskOf(h.bot, view.id));
       piece($("#botState"), JSON.stringify([t.view.words, t.clock]), () => '<div class="botNow" data-testid="task-state"><span class="grow clip" data-testid="task-words">' + esc(t.view.words) + "</span><span>" + botTimer(t) + "</span></div>");
-      paintModel(t.modelName && t, t.nextModel, () => taskModelSheet(h, taskOf(h.bot, view.id)));
+      paintModel(t.modelName ? t : b.model && { modelName: "Pi 默认模型" }, t.nextModel, () => taskModelSheet(h, taskOf(h.bot, view.id)));
       const hint = t.view.live ? "补充一句…" : "接着改…";
       if ($("#botDraft").placeholder !== hint) $("#botDraft").placeholder = hint;
       // Without a connection the page may have no log yet. What the user just wrote still shows. An older service has only the log.
@@ -917,9 +929,9 @@ const botPages = {
         tbtn("bot-pose", name, () => { view.pose = view.pose === pose ? "" : pose; paintBot(); }, view.pose === pose ? "on" : "", "", { pose })).join("") + "</div>") + (!data ? '<p class="sub">正在读取…</p>' :
         botSection("说话方式", '<div class="botChips" data-testid="bot-tones">' + ["短句", "详细点", "活泼"].map((name) => tbtn("bot-tone", name, async () => { await botCall(h, "persona.tone", { name }); again(); paintBot(); }, data.tone === name ? "on" : "")).join("") + "</div>") +
         botSection("记住你的，所有项目都用", botBox(memoryRows(data.memory, "", view), "还没有。跟 Bot 说“以后……”就会记下")) +
-        (data.models ? botSection("模型", botBox([["bot", "Bot 自己", h.bot.model, botModelSheet], ["tasks", "新任务默认", data.models.tasks ? { modelName: data.models.models.find((m) => m.model === data.models.tasks.model)?.name || data.models.tasks.model, thinking: data.models.tasks.thinking } : data.models.pi, newTaskModelSheet]].map(([of, name, m, open]) =>
-          tbtn("model-" + of, '<span class="grow">' + name + "<small>" + (m ? esc(sayModel(m)) : "还没设") + (of === "tasks" && !data.models.tasks ? "，跟着 Pi" : "") + "</small></span>" + arrow, () => open(h), "botLine")))) : "") +
-        botSection("聊天的上下文", botBox([tbtn("context-open", '<span class="grow">用了 ' + Number(data.percent) + "%<small>看花在哪、整理、开新会话</small></span>" + arrow, () => pushBot("context"), "botLine")])) +
+        (data.models ? botSection("模型", botBox([["bot", "Bot 自己", h.bot.model, botModelSheet], ["tasks", "新任务默认", data.models.tasks ? { modelName: data.models.models.find((m) => m.model === data.models.tasks.model)?.name || data.models.tasks.model, thinking: data.models.tasks.thinking } : data.models.pi, newTaskModelSheet]].map(([of, name, m, open]) => [of, name, !m ? "还没设" : of === "tasks" && !data.models.tasks ? "Default（" + sayModel(m) + "）" : sayModel(m), open]).map(([of, name, text, open]) =>
+          tbtn("model-" + of, '<span class="grow">' + name + "<small>" + esc(text) + "</small></span>" + arrow, () => open(h), "botLine")))) : "") +
+        botSection("聊天的上下文", botBox([tbtn("context-open", '<span class="grow">用了 ' + usedPercent(data) + "%<small>看用量、压缩" + (data.parts ? "、开新会话" : "") + "</small></span>" + arrow, () => pushBot("context"), "botLine")])) +
         botSection("更多", botBox([tbtn("persona-open", '<span class="grow">直接改文件<small>SOUL.md、USER.md、AGENTS.md</small></span>' + arrow, () => pushBot("persona"), "botLine")]))));
       paintFace(h);
     },
@@ -931,12 +943,12 @@ const botPages = {
       paintWhole(h, [data, view.compacting], () => {
         if (!data) return '<p class="sub">正在读取…</p>';
         const count = (n) => Number(n).toLocaleString("en-US"), parts = data.parts ? [["rules", "规则、习惯和工具"], ["summary", "前面聊天的摘要"], ["chat", "你和 Bot 说的话"], ["tasks", "任务的状态和汇报"]].filter(([name]) => data.parts[name] > 0) : []; // an older service tells only the percentage
-        return '<div class="botBox botMeterBox" data-testid="bot-context"><b class="botUsed">' + Number(data.percent) + "%</b>" + (parts.length ? "<small>已用 " + count(data.tokens) + " / " + count(data.limit) + " token</small>" : "") +
-          '<div class="botMeter">' + (parts.length ? parts.map(([name]) => '<i class="' + name + '" style="width:' + data.parts[name] / data.limit * 100 + '%"></i>').join("") + '<u style="left:' + data.auto / data.limit * 100 + '%"></u>' : '<i style="width:' + Number(data.percent) + '%"></i>') + "</div>" +
+        return '<div class="botBox botMeterBox" data-testid="bot-context"><b class="botUsed">' + usedPercent(data) + "%</b>" + (parts.length ? "<small>已用 " + count(data.tokens) + " / " + count(data.auto) + " token（" + aboutSize(data.tokens) + "）</small>" : "") +
+          '<div class="botMeter">' + (parts.length ? parts.map(([name]) => '<i class="' + name + '" style="width:' + data.parts[name] / Math.max(data.auto, data.tokens) * 100 + '%"></i>').join("") : '<i style="width:' + Number(data.percent) + '%"></i>') + "</div>" +
           parts.map(([name, label]) => '<p class="botPart"><i class="' + name + '"></i><span class="grow">' + label + "</span>约 " + count(data.parts[name]) + "</p>").join("") + "</div>" +
-          '<div class="botPair">' + tbtn("bot-compact", view.compacting ? "正在整理…" : "现在整理", () => compactBot(h, view), "botSecondary") + (data.parts ? tbtn("bot-new", "开新会话", () => newBotTalk(h, view), "botSecondary") : "") + "</div>" +
-          (data.most ? contextLimits(h, view, data) : "") + '<p class="botSec">' + (data.most ? "越晚整理，原话记得越多，也越费额度。整理时最近说的保留原话。" : "满了会自己整理成摘要。") + "聊天记录一直都在。每件事有自己的会话，不占这里。</p>" +
-          botSection("摘要", data.summary ? '<div class="botBox botMeterBox"><div class="botText selectable" data-testid="bot-summary">' + botRich(data.summary) + "</div></div>" : botBox([], "还没整理过，前面聊的都原样记着"));
+          '<div class="botPair">' + tbtn("bot-compact", view.compacting ? "正在压缩…" : "现在压缩", () => compactBot(h, view), "botSecondary") + (data.parts ? tbtn("bot-new", "开新会话", () => newBotTalk(h, view), "botSecondary") : "") + "</div>" +
+          (data.most ? contextLimits(h, view, data) : "") + '<p class="botSec">' + (data.most ? "压缩就是把较早的聊天写成摘要，最近说的保留原话。阈值越大，记得越全，也越费额度。" : "满了会自动压缩成摘要。") + "聊天记录一直都在。每件事的会话是分开的，这里只有它的状态和汇报。</p>" +
+          botSection("摘要", data.summary ? '<div class="botBox botMeterBox"><div class="botText selectable" data-testid="bot-summary">' + botRich(data.summary) + "</div></div>" : botBox([], "还没压缩过，前面聊的都原样记着"));
       });
     },
   },
@@ -960,16 +972,22 @@ const botPages = {
 };
 /** When it is summed up by itself. The steps grow with the size; letting go of a slider counts at once. */
 const contextSizes = [1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100].map((n) => n * 10000);
-const sayLimit = (name, n) => name !== "minutes" ? Math.round(n / 1000) / 10 + " 万" : n === 0 ? "不用" : n % 60 ? n + " 分钟" : n / 60 + " 小时";
+/** Nobody can say exactly: a token is about one Chinese character (3 bytes) or four letters. */
+const aboutSize = (tokens) => { const kb = tokens * 3.3 / 1000; return "约 " + (kb >= 1000 ? (kb / 1000).toFixed(1) + " MB" : kb >= 50 ? Math.round(kb / 10) * 10 + " KB" : Math.round(kb) + " KB"); };
+/** Above full it is summed up with the next words. An older service tells only a percentage of its own. */
+const usedPercent = (data) => data.auto ? Math.min(data.tokens < data.auto ? 99 : 100, Math.round(data.tokens / data.auto * 100)) : Number(data.percent);
+const sayLimit = (name, n) => name !== "minutes" ? Math.round(n / 1000) / 10 + " 万 token（" + aboutSize(n) + "）" : n === 0 ? "关闭" : n % 60 ? n + " 分钟" : n / 60 + " 小时";
 function contextLimits(h, view, data) {
   const { auto, most, rest } = data, top = Math.floor(most / 10000) * 10000;
   const row = (title, name, now, list) => {
     const stops = [...new Set([...list, now])].sort((a, b) => a - b), say = sayLimit(name, now);
     return '<label class="botSlide" data-testid="limit-' + name + '"><span>' + title + "<b>" + say + '</b></span><input type="range" min="0" max="' + (stops.length - 1) + '" step="1" value="' + stops.indexOf(now) + '" data-limit="' + name + '" data-stops="' + stops.join() + '" aria-label="' + title + '" aria-valuetext="' + say + '"' + (stops.length > 1 ? "" : " disabled") + "></label>";
   };
-  return botSection("什么时候自动整理", '<div class="botBox botMeterBox">' + row("聊到多少（token）", "auto", auto, [...contextSizes.filter((n) => n >= 20000 && n <= top), top]) +
-    row("没人说话多久，也先整理", "minutes", rest.minutes, [0, 15, 30, 60, 120, 180, 360, 720, 1440]) +
-    (rest.minutes ? row("但至少聊到这么多", "rest", rest.tokens, contextSizes.filter((n) => n <= auto - 5000)) : "") + "</div>");
+  const group = (id, title, note, rows) => '<div class="botBox botMeterBox botRule" data-testid="' + id + '"><b>' + title + "</b><small>" + note + "</small>" + rows + "</div>";
+  return botSection("上下文压缩配置", group("rule-full", "聊得太多时压缩", "超过这个数，下次说话时就压缩。", row("用量超过", "auto", auto, [...contextSizes.filter((n) => n >= 20000 && n <= top), top])) +
+    group("rule-rest", "空闲时提前压缩", rest.minutes ? "下面两条都满足才压缩。任务的汇报也算新消息。" : "已关闭，只按上面那条压缩。",
+      row("没有新消息满", "minutes", rest.minutes, [0, 15, 30, 60, 120, 180, 360, 720, 1440]) +
+      (rest.minutes ? row("并且用量达到", "rest", rest.tokens, contextSizes.filter((n) => n <= auto - 5000)) : "")));
 }
 const limitAt = (el) => Number(el.dataset.stops.split(",")[el.value]);
 document.addEventListener("input", (e) => {
@@ -983,16 +1001,17 @@ document.addEventListener("change", async (e) => {
   const el = e.target, view = botPage();
   if (!el.dataset?.limit || view?.page !== "context") return;
   const { host } = botView;
-  try { view.data = await botCall(host, "bot.limits", { [el.dataset.limit]: limitAt(el) }); } catch (error) { view.data = null; showError(error); } // the page shows again what counts
+  try { view.data = await botCall(host, "bot.limits", { [el.dataset.limit]: limitAt(el) }); view.mark = (view.mark || 0) + 1; } catch (error) { view.data = null; showError(error); } // the page shows again what counts
   for (const page of botView?.stack || []) if (page.page === "bot") page.data = null;
   if (botPage() === view) { $("#botList").sig = ""; paintBot(); }
 });
 async function compactBot(h, view) {
+  const was = view.data && usedPercent(view.data);
   view.compacting = true;
   paintBot();
   try {
-    const { done, before, percent } = await botCall(h, "bot.compact");
-    sheet(done ? "整理好了" : "不用整理", done ? "<p>" + Number(before) + "% → " + Number(percent) + "%。留下了没做完的事、你定过的、做好的结果。聊天记录都在。</p>" : "<p>聊得还不多，都原样记着。</p>");
+    const after = await botCall(h, "bot.compact"), { done } = after, before = was ?? after.before, percent = usedPercent(after);
+    sheet(done ? "压缩好了" : "不用压缩", done ? "<p>" + Number(before) + "% → " + Number(percent) + "%。留下了没做完的事、你定过的、做好的结果。聊天记录都在。</p>" : "<p>聊得还不多，都原样记着。</p>");
   } finally { view.compacting = false; contextChanged(view); }
 }
 /** The pages below show how full it is, too. */

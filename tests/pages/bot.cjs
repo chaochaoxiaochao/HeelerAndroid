@@ -83,7 +83,7 @@ function installBridge() {
     "model.list": () => ({ models: f.models, bot: f.botModel, tasks: f.taskModel || null, pi: { model: "agy/neon", modelName: "Gemini 4 Neon", thinking: "high" } }),
     "model.set": ({ of, model, thinking }) => { const named = { model, modelName: f.models.find((m) => m.model === model)?.name, thinking }; if (of === "bot") f.botModel = named; else if (of === "tasks") f.taskModel = model && { model, thinking }; else { const t = f.get(of); if (t.status === "running") t.nextModel = named; else Object.assign(t, named); } f.change(); return { ok: true }; },
     "bot.new": once(() => { f.renewed = true; f.messages.push({ id: "n" + f.id(), role: "event", text: "开了新会话，前面的聊天 Bot 不再带着", at: Date.now() }); return { done: true }; }),
-    "bot.compact": once(() => { f.compacted++; f.messages.push({ id: "c" + f.id(), role: "event", text: "整理了前面的对话，记录都在上面", at: Date.now() }); return { done: true, before: 30, percent: 11, summary: "三件事在做" }; }),
+    "bot.compact": once(() => { f.compacted++; f.messages.push({ id: "c" + f.id(), role: "event", text: "整理了前面的对话，记录都在上面", at: Date.now() }); return { done: true, before: 30, ...methods["bot.context"]() }; }),
     "persona.list": () => ({ files: Object.entries(f.persona).map(([name, text]) => ({ name, text })), tone: f.tone, memory: lines() }),
     "persona.save": ({ name, text }) => { f.persona[name] = text; return { file: { name, text } }; },
     "persona.tone": ({ name }) => { f.tone = name; return { tone: name }; },
@@ -421,42 +421,57 @@ function installBridge() {
     await show("models", async () => {
       const wheel = ".modelWheel", chosen = () => run(() => [document.querySelector('.modelWheel [aria-selected="true"]').textContent, document.querySelector(".modelLevel b")?.textContent]);
       const drag = async (el, from, to) => { const cdp = await p.context().newCDPSession(p), touch = (type, at) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: at[0], y: at[1] }] }); await touch("touchStart", from); for (let i = 1; i <= 8; i++) { await touch("touchMove", from.map((v, k) => v + (to[k] - v) * i / 8)); await p.waitForTimeout(16); } await p.waitForTimeout(120); await touch("touchEnd"); await p.waitForTimeout(500); };
-      assert.equal(await text(T("model-open")), "GPT-6.3 Astra · 中");
+      assert.equal(await text(T("model-open")), "GPT-6.3 Astra · medium");
       await tap(T("model-open")); await see(T("model-sheet"));
-      assert.deepEqual(await chosen(), ["GPT-6.3 Astra", "中"], "it opens on what is used now");
+      assert.deepEqual(await chosen(), ["GPT-6.3 Astra", "medium"], "it opens on what is used now");
       assert.doesNotMatch(await text(T("model-sheet")), /Antigravity/, "one that cannot be the bot is not offered");
       const r = await p.locator(wheel).boundingBox(), x = r.x + r.width / 2, y = r.y + r.height / 2;
       await drag(wheel, [x, y], [x, y - 46]);
-      assert.deepEqual(await chosen(), ["GPT-6 Luna", "中"], "up and down is the model");
+      assert.deepEqual(await chosen(), ["GPT-6 Luna", "medium"], "up and down is the model");
       const s = await p.locator(T("model-level") + " input").boundingBox();
       await drag("", [s.x + 8 + (s.width - 16) / 4, s.y + s.height / 2], [s.x + s.width - 8, s.y + s.height / 2]);
-      assert.deepEqual(await chosen(), ["GPT-6 Luna", "最高"], "sideways is how deep it thinks");
+      assert.deepEqual(await chosen(), ["GPT-6 Luna", "max"], "sideways is how deep it thinks");
       assert.equal((await calls("model.set")).length, 0, "nothing counts before the button");
+      assert.equal(await text(".modelEnds"), "low\nmedium\nhigh\nxhigh\nmax");
+      assert.equal(await count(T("model-default")), 0, "only new tasks follow Pi");
       await shot("model");
       await tap('[data-from="OpenCode Zen"]');
       assert.deepEqual(await chosen(), ["Zen 0", undefined]);
-      await words("这个模型不分想多深");
+      await words("这个模型不能调思考深度");
       await tap('[data-from="OpenAI Codex"]');
-      assert.deepEqual(await chosen(), ["GPT-6.2 Sol", "最高"], "the depth is kept");
+      assert.deepEqual(await chosen(), ["GPT-6.2 Sol", "max"], "the depth is kept");
       await tap(T("model-use"));
-      await p.locator(T("model-open"), { hasText: "GPT-6.2 Sol · 最高" }).waitFor();
+      await p.locator(T("model-open"), { hasText: "GPT-6.2 Sol · max" }).waitFor();
       // A task at work changes after this turn.
       await tap(T("live-row") + '[data-task-id="1"]');
-      await p.locator(T("model-open"), { hasText: "Gemini 4 Neon · 高" }).waitFor();
+      await p.locator(T("model-open"), { hasText: "Gemini 4 Neon · high" }).waitFor();
       await tap(T("model-open")); await words("只管这件事，不改默认");
       await tap('[data-from="OpenAI Codex"]'); await tap(T("model-use"));
-      await p.locator(T("model-open"), { hasText: "这轮完了换成 GPT-6.2 Sol · 高" }).waitFor();
-      await words("这轮完了就换成 GPT-6.2 Sol");
+      await p.locator(T("model-open"), { hasText: "这轮完了换成 GPT-6.2 Sol · high" }).waitFor();
+      await words("这轮完了就换成 GPT-6.2 Sol · high");
       await shot("model-task");
       await tap(T("back"));
       await tap(T("bot-about"));
-      assert.match(await text(T("model-tasks")), /Gemini 4 Neon · 高，跟着 Pi/);
-      await tap(T("model-tasks")); await tap('[data-from="OpenAI Codex"]'); await tap(T("model-use"));
-      await p.locator(T("model-tasks"), { hasText: "GPT-6.2 Sol · 高" }).waitFor();
+      assert.match(await text(T("model-tasks")), /Default（Gemini 4 Neon · high）/);
+      await tap(T("model-tasks"));
+      assert.equal(await text(T("model-default") + ".on"), "Default（Gemini 4 Neon · high）", "it opens on what counts now");
+      assert.deepEqual([await count(".modelWheel:not([hidden])"), await count(T("model-level"))], [0, 0], "nothing to choose below it");
+      assert.ok(await run(() => { const r = document.querySelector('[data-testid="model-default"]').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }));
+      await shot("model-default");
+      await tap('[data-from="OpenAI Codex"]'); await tap(T("model-use"));
+      await p.locator(T("model-tasks"), { hasText: "GPT-6.2 Sol · high" }).waitFor();
       await shot("model-defaults");
-      await tap(T("model-tasks")); await tap(T("model-pi"));
-      await p.locator(T("model-tasks"), { hasText: "跟着 Pi" }).waitFor();
-      assert.deepEqual(await calls("model.set"), [{ of: "bot", model: "codex/sol", thinking: "max" }, { of: 1, model: "codex/sol", thinking: "high" }, { of: "tasks", model: "codex/sol", thinking: "high" }, { of: "tasks", model: null }]);
+      await tap(T("model-tasks")); assert.equal(await count(T("model-default") + ".on"), 0); await tap(T("model-default")); await tap(T("model-use"));
+      await p.locator(T("model-tasks"), { hasText: "Default（" }).waitFor();
+      // One that waits in the queue and follows Pi can be changed as well; one that refused is not called changed.
+      await run(() => { Object.assign(fixture.get(3), { status: "queued", started: false, model: null, modelName: null, thinking: null }); fixture.change(); pushBot("task", 3); });
+      await p.locator(T("model-open"), { hasText: "Pi 默认模型" }).waitFor();
+      await tap(T("model-open")); await tap('[data-from="OpenAI Codex"]'); await tap(T("model-use"));
+      await words("开始做时就用 GPT-6.2 Sol · high");
+      await run(() => { Object.assign(fixture.get(3), { status: "awaiting_user", started: true, model: "agy/neon", modelName: "Gemini 4 Neon" }); fixture.change(); return modelChosen(hosts[0], 3, { model: "codex/sol", modelName: "GPT-6.2 Sol", thinking: "high" }); });
+      await words("没换成 GPT-6.2 Sol · high，还用原来的");
+      await tap(T("back"));
+      assert.deepEqual((await calls("model.set")).filter(({ of }) => of !== 3), [{ of: "bot", model: "codex/sol", thinking: "max" }, { of: 1, model: "codex/sol", thinking: "high" }, { of: "tasks", model: "codex/sol", thinking: "high" }, { of: "tasks", model: null }]);
       await tap(T("back"));
     });
     await fresh();
@@ -629,15 +644,15 @@ function installBridge() {
       await tap(T("back"));
     });
     await show("context", async () => {
-      assert.match(await text(T("context-open")), /用了 30%/);
+      assert.match(await text(T("context-open")), /用了 40%/);
       await tap(T("context-open"));
-      assert.match(await text(T("bot-context")), /30%[\s\S]*已用 12,000 \/ 40,000[\s\S]*规则、习惯和工具\s*约 3,400[\s\S]*你和 Bot 说的话\s*约 600[\s\S]*任务的状态和汇报\s*约 8,000/);
-      assert.match(await text(T("context-page")), /聊到多少[\s\S]*没人说话多久[\s\S]*还没整理过/);
-      const bar = await run(() => { const m = document.querySelector(".botMeter").getBoundingClientRect(), parts = [...document.querySelectorAll(".botMeter i")].reduce((n, e) => n + e.getBoundingClientRect().width, 0); return [parts / m.width, (document.querySelector(".botMeter u").getBoundingClientRect().left - m.left) / m.width]; });
-      assert.ok(Math.abs(bar[0] - .3) < .01 && Math.abs(bar[1] - .75) < .01, "as full as it says: " + bar);
+      assert.match(await text(T("bot-context")), /40%[\s\S]*已用 12,000 \/ 30,000 token（约 40 KB）[\s\S]*规则、习惯和工具\s*约 3,400[\s\S]*你和 Bot 说的话\s*约 600[\s\S]*任务的状态和汇报\s*约 8,000/);
+      assert.match(await text(T("context-page")), /上下文压缩配置[\s\S]*聊得太多时压缩[\s\S]*空闲时提前压缩[\s\S]*两条都满足才压缩[\s\S]*还没压缩过/);
+      const bar = await run(() => { const m = document.querySelector(".botMeter").getBoundingClientRect(), parts = [...document.querySelectorAll(".botMeter i")].reduce((n, e) => n + e.getBoundingClientRect().width, 0); return parts / m.width; });
+      assert.ok(Math.abs(bar - .4) < .01, "as full as it says: " + bar);
       await shot("context");
       const slides = () => run(() => [...document.querySelectorAll(".botSlide")].map((e) => [e.querySelector("b").textContent, e.querySelector("input").dataset.stops.split(",").at(-1)]));
-      assert.deepEqual(await slides(), [["3 万", "480000"], ["1 小时", "1440"], ["2 万", "25000"]], "up to what the model can read; the last one stays below the first");
+      assert.deepEqual(await slides(), [["3 万 token（约 100 KB）", "480000"], ["1 小时", "1440"], ["2 万 token（约 70 KB）", "25000"]], "up to what the model can read; the last one stays below the first");
       // A finger drags it: the number follows, and only letting go is sent.
       const slide = async (name, to, held) => {
         const el = p.locator(T("limit-" + name) + " input"); await el.scrollIntoViewIfNeeded();
@@ -651,17 +666,23 @@ function installBridge() {
         await p.locator(T("limit-auto") + " b", { hasText: "6 万" }).waitFor();
         assert.equal((await calls("bot.limits")).length, 0, "nothing is sent while it is held");
       });
-      await p.locator(T("bot-context"), { hasText: "/ 70,000" }).waitFor();
+      await p.locator(T("bot-context"), { hasText: "/ 60,000" }).waitFor();
+      assert.equal(await count(T("rule-rest") + " .botSlide"), 2, "the two that belong together stand together");
       await shot("context-slide");
       await slide("minutes", 0);
       await p.waitForFunction(() => !document.querySelector('[data-testid="limit-rest"]'));
       await slide("minutes", 180); await see(T("limit-rest")); await slide("auto", 30000);
-      await p.locator(T("bot-context"), { hasText: "/ 40,000" }).waitFor();
+      await p.locator(T("bot-context"), { hasText: "/ 30,000" }).waitFor();
       assert.deepEqual(await calls("bot.limits"), [{ auto: 60000 }, { minutes: 0 }, { minutes: 180 }, { auto: 30000 }]);
+      // Summed up while the page is open: it shows that by itself.
+      await run(() => { fixture.compacted = 1; fixture.change(); });
+      await p.locator(T("bot-context"), { hasText: "15%" }).waitFor();
+      await run(() => { fixture.compacted = 0; fixture.change(); });
+      await p.locator(T("bot-context"), { hasText: "40%" }).waitFor();
       await tap(T("bot-compact"));
-      await words("30% → 11%");
+      await words("40% → 15%");
       await run(() => dismiss());
-      await p.locator(T("bot-context"), { hasText: "11%" }).waitFor();
+      await p.locator(T("bot-context"), { hasText: "15%" }).waitFor();
       assert.match(await text(T("bot-summary")), /三件事在做/);
       await tap(T("bot-new"));
       assert.equal((await calls("bot.new")).length, 0, "it asks once more");
@@ -670,7 +691,7 @@ function installBridge() {
       await p.locator(T("bot-context"), { hasText: "已用 3,600" }).waitFor();
       assert.equal((await calls("bot.new")).length, 1);
       await tap(T("back"));
-      await p.locator(T("context-open"), { hasText: "用了 9%" }).waitFor();
+      await p.locator(T("context-open"), { hasText: "用了 12%" }).waitFor();
       // A computer with an older bot tells only the percentage.
       await run(() => { fixture.plainContext = true; pushBot("context"); });
       await p.locator(T("bot-context"), { hasText: "30%" }).waitFor();

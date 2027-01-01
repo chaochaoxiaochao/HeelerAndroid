@@ -158,26 +158,29 @@ try {
   });
   await show("models", async () => {
     await phone.tap(T("model-tasks"));
+    await phone.see(T("model-default") + ".on", "Default（");
+    await phone.tap(T("model-from"));
     await phone.see(T("model-sheet"), "other");
     // A real finger moves the wheel elsewhere; here its place is set and its own scroll event chooses.
     await phone.eval(() => { const wheel = document.querySelector(".modelWheel"); wheel.scrollTop = [...wheel.children].findIndex((e) => e.textContent === "other") * 46; });
     await phone.see('.modelWheel [aria-selected="true"]', "other");
-    await phone.see(T("model-level"), "想多深");
+    await phone.see(T("model-level"), "思考深度");
     await phone.shot("16-model");
     await phone.tap(T("model-use"));
     await phone.see(T("model-tasks"), "other");
     assert.equal((await w.call("model.list")).tasks.model, "offline/other");
     await phone.tap(T("model-tasks"));
-    await phone.tap(T("model-pi"));
-    await phone.see(T("model-tasks"), "跟着 Pi");
+    await phone.tap(T("model-default"));
+    await phone.tap(T("model-use"));
+    await phone.see(T("model-tasks"), "Default（");
   });
   await show("context", async () => {
     await phone.tap(T("context-open"));
-    const { percent, tokens } = await w.call("bot.context");
-    await phone.see(T("bot-context"), percent + "%");
+    const { auto, tokens } = await w.call("bot.context");
+    await phone.see(T("bot-context"), Math.round(tokens / auto * 100) + "%");
     await phone.see(T("bot-context"), "已用 " + tokens.toLocaleString("en-US"));
     await phone.tap(T("bot-compact"));
-    await phone.see(".sheet", "整理", 60_000);
+    await phone.see(".sheet", "压缩", 60_000);
     await phone.back();
     await phone.shot("17-context");
     await phone.eval(() => { const e = document.querySelector('[data-limit="auto"]'); e.value = e.dataset.stops.split(",").indexOf("60000"); for (const type of ["input", "change"]) e.dispatchEvent(new Event(type, { bubbles: true })); });
