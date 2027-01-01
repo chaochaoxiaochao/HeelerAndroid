@@ -196,7 +196,7 @@ Huge thanks to **[@ZingerLittleBee](https://github.com/ZingerLittleBee)** and al
 
 - **Upstream iOS / iPadOS Repository**: [https://github.com/ZingerLittleBee/Heeler](https://github.com/ZingerLittleBee/Heeler) ([Website](https://heelerapp.com) · [App Store](https://apps.apple.com/us/app/id6797263135))
 - Product design, visual guidelines, Herdr/Core protocol rules, icons, and selected test vectors originate from `ZingerLittleBee/Heeler`. Android Ed25519 framing and JSch integration also referenced [xadcv/Heeler](https://github.com/xadcv/Heeler/tree/182bf44/android).
-- Thanks to the open-source libraries and fonts bundled in this project: JSch (mwiede), Bouncy Castle, ZXing, xterm.js, Lucide, iTerm2-Color-Schemes, JetBrains Mono, and IBM Plex Mono. Full attributions and license texts are in [NOTICE](NOTICE) and [licenses/](licenses/).
+- Thanks to the open-source libraries and fonts bundled in this project: JSch (mwiede), Bouncy Castle, ZXing, xterm.js, Pele, Lucide, iTerm2-Color-Schemes, JetBrains Mono, and IBM Plex Mono. Full attributions and license texts are in [NOTICE](NOTICE) and [licenses/](licenses/).
 
 ## License
 

@@ -96,6 +96,16 @@ try {
     await phone.see(T("card-merge"), "深色模式做好了", 90_000);
     await phone.see(card("CI 为什么红", "card-done"), "写死了年份", 60_000);
     await phone.see(card("鹈鹕动图", "card-done"), "动图做好了", 60_000);
+    // A diagram in a report is drawn by the real WebView, and opens in full.
+    const diagram = card("CI 为什么红", "card-done") + " .chat-diagram";
+    await phone.see(diagram, "系统时钟");
+    await phone.eval((at) => { const l = document.querySelector("#botList"); l.stick = false; document.querySelector(at).scrollIntoView({ block: "center" }); }, diagram);
+    await phone.shot("06-diagram");
+    await phone.tap(diagram);
+    await phone.see(".diagram-canvas", "系统时钟");
+    assert.ok(await phone.eval(() => document.querySelector(".diagram-canvas svg").getBoundingClientRect().width > innerWidth * .6), "as large as the screen allows");
+    await phone.shot("06-diagram-full");
+    await phone.back();
     await phone.see(T("bot-picture") + " img");
     const main = () => w.git(w.repos.HeelerAndroid, "rev-parse", "main"), remote = () => w.git(w.remotes.HeelerAndroid, "rev-parse", "main"), before = main();
     await phone.eval(() => { const l = document.querySelector("#botList"); l.stick = false; l.scrollTop = document.querySelector('[data-testid="card-done"]').closest("[data-key]").offsetTop - l.offsetTop - 8; });

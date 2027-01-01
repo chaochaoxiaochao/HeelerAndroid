@@ -448,6 +448,48 @@ function installBridge() {
     });
 
     await fresh();
+    await show("reading", async () => {
+      // A reply with everything an agent writes: each part has its own look, and a drawing of characters keeps its columns.
+      const fence = "\x60\x60\x60", seq = "sequenceDiagram\n  participant B as 盒子\n  participant I as IotCenter\n  participant N as 导航\n  I->>N: 去待梯\n  N-->>I: 接近/到达\n  B->>I: 本层到达\n  I-->>B: 确认\n  Note over I: 转下一段";
+      const reply = ["# 结论", "盒子先报到层，**IotCenter 确认后**才进梯，见 \x60Elevator.kt\x60。", "## 谁发给谁", "- 第一条", "  - 里面一条", "1. 先这样", "> 引用一句", "| 步骤 | 谁 |\n|---|:-:|\n| 呼梯 | 盒子 \\| IoT |\n| 进梯 | <b>x</b> |", fence + "mermaid\n" + seq + "\n" + fence, fence + "\n盒子        IoT\n |--连接成功>|\n |<--确认----|\n |<--abc-----|\n" + fence, fence + "mermaid\nsequenceDiagram\n A->>\n" + fence, fence + "js\nconst a = 1;\n" + fence].join("\n\n");
+      assert.equal(await run(() => !!window.pele), false, "the renderer is not loaded before there is something to draw");
+      await run((text) => { fixture.messages.push({ id: "z", role: "assistant", text, at: Date.now() }); fixture.change(); return readBot(hosts[0]); }, reply);
+      const box = T("bot-chat") + " .botText";
+      await p.locator(box + " .chat-diagram svg").waitFor();
+      const drawn = await p.locator(box + " .chat-diagram").innerText();
+      for (const word of ["盒子", "IotCenter", "导航", "去待梯", "转下一段"]) assert.ok(drawn.includes(word), word);
+      assert.equal(await p.locator(box + " [data-pending]").count(), 0);
+      await p.locator(box + " pre", { hasText: "画不出来" }).waitFor();
+      assert.deepEqual(await run((sel) => [...document.querySelectorAll(sel + " tbody tr")].map((r) => [...r.cells].map((c) => c.textContent)), box), [["呼梯", "盒子 | IoT"], ["进梯", "<b>x</b>"]]);
+      const look = await run((sel) => { const px = (q) => { const c = getComputedStyle(document.querySelector(sel + " " + q)); return [c.fontSize, c.lineHeight]; }; const list = [...document.querySelectorAll(sel + " .chatItem")].map((e) => e.getBoundingClientRect().left); return { h1: px("[aria-level='1']")[0], h2: px("[aria-level='2']")[0], p: px(".chat-paragraph"), code: px("pre:not(.chat-grid)"), nested: list[1] - list[0], b: document.querySelector(sel + " .chat-paragraph b code, " + sel + " .chat-paragraph code").textContent }; }, box);
+      assert.deepEqual(look, { h1: "21px", h2: "19px", p: ["16px", "24px"], code: ["13px", "19px"], nested: 16, b: "Elevator.kt" });
+      // The right border of the drawing stands in one line, however wide the phone draws a Chinese character.
+      const right = await run((sel) => { const code = document.querySelector(sel + " .chat-grid code"), walk = document.createTreeWalker(code, NodeFilter.SHOW_TEXT), ends = []; for (let n; (n = walk.nextNode());) for (let i = 0; i < n.data.length; i++) if (n.data[i] === "|") { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1); ends.push(r.getBoundingClientRect().left); } return ends; }, box);
+      assert.equal(right.length, 6);
+      assert.ok(Math.max(right[1], right[3], right[5]) - Math.min(right[1], right[3], right[5]) < 1, "columns: " + right);
+      await shot("reading-end");
+      await run((sel) => { document.querySelector("#botList").stick = false; document.querySelector(sel + " [aria-level='1']").scrollIntoView(); }, box); await shot("reading");
+      assert.ok(await run(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector("#botList").scrollWidth <= document.querySelector("#botList").clientWidth), "nothing makes the page wider");
+      await run((sel) => document.querySelector(sel + " .chat-diagram").scrollIntoView(), box);
+      await p.locator(box + " .chat-diagram").tap();
+      await p.locator(".diagram-view .diagram-canvas svg").waitFor();
+      const size = () => run(() => { const r = document.querySelector(".diagram-canvas svg").getBoundingClientRect(), v = document.querySelector(".diagram-canvas svg").viewBox.baseVal, name = [...document.querySelectorAll(".diagram-canvas text")].find((t) => t.textContent.includes("IotCenter")).getBoundingClientRect(); return { w: r.width, h: r.height, in: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, name: name.width }; });
+      const whole = await size();
+      assert.ok(whole.w > 250 && whole.in, "all of it, as large as the screen allows: " + JSON.stringify(whole));
+      await shot("diagram");
+      // Two fingers apart.
+      const cdp = await p.context().newCDPSession(p), fingers = (type, gap) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 195 - gap, y: 300, id: 1 }, { x: 195 + gap, y: 300, id: 2 }] });
+      await fingers("touchStart", 30); for (const gap of [45, 60, 75, 90]) await fingers("touchMove", gap); await fingers("touchEnd");
+      await p.waitForTimeout(300);
+      assert.ok((await size()).name > whole.name * 1.8, "two fingers make it larger: " + JSON.stringify(await size()));
+      await shot("diagram-zoomed");
+      await run(() => back());
+      await p.locator(".diagram-view").waitFor({ state: "detached" });
+      await see(T("bot-chat"));
+      await run(() => { fixture.card(4, { headline: "画好了", summary: fixture.messages.at(-1).text }); fixture.change(); return readBot(hosts[0]); });
+      await p.locator(card("旧网页", "card-done") + " .chat-diagram svg").waitFor();
+    });
+    await fresh();
     await show("timers", async () => {
       const time = () => text(T("live-row") + '[data-task-id="1"] time'), first = await time();
       assert.match(first, /^1 分 \d+ 秒$/);

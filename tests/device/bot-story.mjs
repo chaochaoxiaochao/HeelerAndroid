@@ -27,7 +27,7 @@ export const story = {
     "CI 为什么红": {
       say: "在看日志，只看不改。", steps: ["看日志", "找原因", "给结论"], work: "git log -1 --format=%h",
       ask: { question: "能重跑一次 CI 吗？", reason: "日志像是时区问题，但只红过一次。重跑能确认是不是必现。", options: [{ label: "跑这一次", detail: "约 4 分钟，不改代码" }, { label: "先别跑", detail: "直接按时区问题下结论" }], recommended: "跑这一次" },
-      report: { headline: "找到了：测试写死了年份", summary: "跨年那天就会失败，和代码改动无关。", code: { file: "tests/when.test.mjs:42", text: "- assert.equal(year, 2026)\n+ assert.equal(year, now.getUTCFullYear())" }, next: "修一下 CI 的测试" },
+      report: { headline: "找到了：测试写死了年份", summary: "跨年那天就会失败，和代码改动无关。\n\n```mermaid\nsequenceDiagram\n  participant T as 测试\n  participant C as 代码\n  participant K as 系统时钟\n  T->>C: 取今年\n  C->>K: 现在几点\n  K-->>C: 2027\n  C-->>T: 2027\n  Note over T: 写死了 2026，不相等\n```", code: { file: "tests/when.test.mjs:42", text: "- assert.equal(year, 2026)\n+ assert.equal(year, now.getUTCFullYear())" }, next: "修一下 CI 的测试" },
     },
     鹈鹕动图: {
       say: "接着上次的原画做。", steps: ["画", "合成", "交付"], work: `cp ${picture} 鹈鹕骑车.gif`,

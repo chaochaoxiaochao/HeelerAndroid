@@ -595,7 +595,7 @@ const codeHTML = (code) => '<div class="botCode selectable">' + esc(code.file) +
 function resultCard(h, c) {
   const picture = c.files.find((f) => isPicture(f.path) && botPictures.get(pictureMark(h, c, f.path)) !== null), others = c.files.filter((f) => f !== picture), merge = c.kind === "merge", open = merge && !c.outcome;
   const checks = [c.check?.ok ? "检查通过" : "", c.review ? "审查过了" : "", ...c.notes].filter(Boolean).join(" · ");
-  const body = "<h2>" + esc(c.headline) + "</h2>" + (c.summary ? '<div class="botWhy selectable">' + botRich(c.summary) + "</div>" : "") + (c.points.length ? "<ul>" + c.points.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul>" : "") +
+  const body = "<h2>" + esc(c.headline) + "</h2>" + (c.summary ? '<div class="botText selectable">' + botRich(c.summary) + "</div>" : "") + (c.points.length ? "<ul>" + c.points.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul>" : "") +
     (c.code ? codeHTML(c.code) : "") + (c.deviations ? '<p class="botWhy">和你说的不同：' + esc(c.deviations) + "</p>" : "") + (c.notice ? '<p class="botNotice">' + esc(c.notice) + "</p>" : "") + fileRows(h, others) + (checks ? '<div class="botRow2"><span>' + esc(checks) + "</span></div>" : "") +
     (merge || c.diff.files || c.repos.length ? tbtn("task-diff", "<span>" + (c.diff.files ? Number(c.diff.files) + " 个文件 " + diff({ diff: [c.diff.added, c.diff.removed] }) : c.repos.length + " 个仓库有改动") + '</span><span class="blue">看改动 ›</span>', () => pushBot("diff", c.taskId), "botRow2") : "") +
     (c.next && !c.outcome ? tbtn("card-next", "<span>还没改，只是查</span>" + '<span class="blue">让它改 ›</span>', () => nextStep(c), "botRow2", c.next) : "") +
@@ -740,7 +740,7 @@ function talkBody(x) {
   }
   if (x.kind === "report") {
     const r = x.report, state = x.checking ? "Bot 在核对" : "没通过，接着改了";
-    return '<section class="botCard"><div class="botBody"><h2>' + esc(r.headline || r.summary) + "</h2>" + (r.headline ? '<div class="botWhy selectable">' + botRich(r.summary) + "</div>" : "") + (r.points.length ? "<ul>" + r.points.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul>" : "") +
+    return '<section class="botCard"><div class="botBody"><h2>' + esc(r.headline || r.summary) + "</h2>" + (r.headline ? '<div class="botText selectable">' + botRich(r.summary) + "</div>" : "") + (r.points.length ? "<ul>" + r.points.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul>" : "") +
       (r.deviations ? '<p class="botWhy">和要求不同：' + esc(r.deviations) + "</p>" : "") + '<div class="botRow2"><span>' + state + "</span></div></div></section>" + more("怎么验证的", r.verification);
   }
   return '<div class="botText botBubble selectable">' + botRich(x.text) + "</div>" + (x.full && x.full !== x.text ? more("看发出去的原文", x.full) : "");

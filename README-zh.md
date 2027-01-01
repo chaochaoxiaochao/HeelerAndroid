@@ -196,7 +196,7 @@ CHROMIUM=/usr/bin/google-chrome bash ci/test.sh
 
 - **iOS / iPadOS 原版仓库**：[https://github.com/ZingerLittleBee/Heeler](https://github.com/ZingerLittleBee/Heeler)（[官网 heelerapp.com](https://heelerapp.com) · [App Store](https://apps.apple.com/us/app/id6797263135)）
 - 本项目的整体产品设计、视觉规范、Herdr/Core 协议规则、图标与部分测试向量均源自上游 `ZingerLittleBee/Heeler`；同时参考了 [xadcv/Heeler](https://github.com/xadcv/Heeler/tree/182bf44/android) 的 Android Ed25519/JSch 实现。
-- 感谢本项目中使用的开源组件与字体：JSch (mwiede)、Bouncy Castle、ZXing、xterm.js、Lucide、iTerm2-Color-Schemes、JetBrains Mono、IBM Plex Mono，完整署名与许可证见 [NOTICE](NOTICE) 与 [licenses/](licenses/)。
+- 感谢本项目中使用的开源组件与字体：JSch (mwiede)、Bouncy Castle、ZXing、xterm.js、Pele、Lucide、iTerm2-Color-Schemes、JetBrains Mono、IBM Plex Mono，完整署名与许可证见 [NOTICE](NOTICE) 与 [licenses/](licenses/)。
 
 ## 开源协议
 

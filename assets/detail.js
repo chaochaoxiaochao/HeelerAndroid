@@ -2105,7 +2105,7 @@ function chatFileToken(token, explicit) {
 function chatInline(text) {
   return text.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*)/g).map((part, i) => {
     if (i % 2) return part.startsWith("**")
-      ? "<b>" + esc(part.slice(2, -2)) + "</b>"
+      ? "<b>" + chatInline(part.slice(2, -2)) + "</b>"
       : "<code>" + chatFileToken(part.slice(1, -1), true) + "</code>";
     return part.split(/([\s"'()\[\]{}<>,，。；：、！？（）【】「」『』《》“”‘’]+)/u)
       .map((token, index) => {
@@ -2202,43 +2202,110 @@ async function chatFilePreview(p, el, link) {
       : staleAgent;
   }
 }
+// Diagrams. The renderer is large, so it loads with the first one; until then, and when it cannot draw, the source shows.
+let diagramLoad;
+const diagramsDrawn = new Map();
+function drawDiagram(source) {
+  const room = Math.min(innerWidth, 820) - 64, key = room + "\n" + source;
+  if (!diagramsDrawn.has(key)) {
+    let html = "";
+    try {
+      const { svg, width } = pele.render(source, { links: false, images: false, maxWidth: room, idPrefix: "d" + diagramsDrawn.size + "-" });
+      // A wide one shrinks until its words get hard to read, then it scrolls.
+      html = svg.replace('style="', 'style="min-width:' + Math.round(Math.min(width, Math.max(room, width * .8)) * .98) + "px;");
+    } catch { /* not a diagram it knows */ }
+    if (diagramsDrawn.size > 60) diagramsDrawn.clear();
+    diagramsDrawn.set(key, html);
+  }
+  return diagramsDrawn.get(key);
+}
+function diagramHTML(source, index) {
+  const svg = window.pele ? drawDiagram(source) : "";
+  if (svg) return '<div class="chat-diagram" role="button" tabindex="0" aria-label="放大看图" data-diagram="' + esc(source) + '">' + svg + "</div>";
+  const pending = !window.pele;
+  if (pending) diagramLoad ??= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.onload = resolve;
+    script.onerror = reject;
+    script.src = "pele.js";
+    document.head.append(script);
+  }).then(() => {
+    for (const pre of document.querySelectorAll("pre[data-pending]")) pre.outerHTML = diagramHTML(pre.querySelector("code").textContent, pre.dataset.code);
+  }, () => { diagramLoad = undefined; });
+  return '<pre data-code="' + index + '"' + (pending ? " data-pending" : "") + '><span class="chat-language">' + (pending ? "正在画图…" : "这张图画不出来，这是原文") + "</span><code>" + esc(source) + "</code></pre>";
+}
+function openDiagram(source) {
+  mount(overlay, '<section class="sheet diagram-view" role="dialog" aria-label="图"><div class="bar"><h2 class="grow">图</h2>' +
+    ib("copy", () => call("copy", { text: source }).then(() => toast("图的原文已复制")).catch(showError), "复制图的原文", "round") +
+    ib("x", dismiss, "关闭", "round") + '</div><div class="diagram-canvas"></div></section>');
+  pele.mount($(".diagram-canvas"), source, { links: false, images: false, autoDirection: false, zoom: { always: true, maxScale: 5, controls: false }, onRender: ({ width, height }) => $(".diagram-canvas").style.setProperty("--ratio", width / height) });
+}
+const diagramTap = (e) => {
+  const el = e.target.closest?.("[data-diagram]");
+  if (!el || e.type === "keydown" && e.key !== "Enter") return;
+  if (!window.getSelection()?.toString()) openDiagram(el.dataset.diagram);
+};
+document.addEventListener("click", diagramTap);
+document.addEventListener("keydown", diagramTap);
+
+// A drawing made of characters needs a grid: a Chinese character is two cells wide, whatever font the phone takes it from.
+const wideChar = /[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/;
+const drawnWithText = (code) => /[^\x00-\x7f]/.test(code) && (/[\u2500-\u257f]/.test(code) || code.split("\n").filter((line) => /^\s*\|.*\|\s*$|^\s*[|v^]\s*$|--+>|<--+|\+--+/.test(line)).length > 2);
+const onGrid = (code) => Array.from(code, (c) => /[\x00-\x7f]/.test(c) ? esc(c) : '<i class="' + (wideChar.test(c) ? "w2" : "w1") + '">' + esc(c) + "</i>").join("");
 function formatChat(text) {
   const blocks = [];
-  let fence, language, lines = [], codeIndex = 0;
+  let fence, language, indent = 0, lines = [], codeIndex = 0;
   const flush = () => {
     if (!lines.length && !fence) return;
     const content = lines.join("\n");
-    blocks.push(
-      fence
-        ? '<pre data-code="' + ++codeIndex + '">' +
-            (language ? '<span class="chat-language">' + esc(language) + "</span>" : "") +
-            "<code>" + esc(content) + "</code></pre>"
-        : '<div class="chat-paragraph">' + chatInline(content) + "</div>",
-    );
+    if (!fence) blocks.push('<div class="chat-paragraph">' + chatInline(content) + "</div>");
+    else if (/^mermaid$/i.test(language) && content.trim()) blocks.push(diagramHTML(content, ++codeIndex));
+    else {
+      const grid = drawnWithText(content);
+      blocks.push('<pre data-code="' + ++codeIndex + '"' + (grid ? ' class="chat-grid"' : "") + ">" +
+        (language ? '<span class="chat-language">' + esc(language) + "</span>" : "") +
+        "<code>" + (grid ? onGrid(content) : esc(content)) + "</code></pre>");
+    }
     lines = [];
   };
-  for (const line of text.split(/\r?\n/)) {
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((cell) => chatInline(cell.trim().replace(/\\\|/g, "|")));
+  const all = text.split(/\r?\n/);
+  for (let n = 0; n < all.length; n++) {
+    const line = all[n];
     if (fence) {
       if (line.trim() === fence) {
         flush();
         fence = null;
-      } else lines.push(line);
+      } else lines.push(line.slice(Math.min(indent, line.search(/\S|$/))));
       continue;
     }
-    const match = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+    const match = /^(\s*)(\x60{3,}|~{3,})(.*)$/.exec(line);
     const heading = /^ {0,3}(#{1,6})\s+(.+)$/.exec(line);
-    const item = /^ {0,3}([-*+•]|\d{1,6}[.)])\s+(.+)$/.exec(line);
+    const item = /^(\s*)([-*+•]|\d{1,6}[.)])\s+(.+)$/.exec(line);
     if (match) {
       flush();
-      fence = match[1];
-      language = match[2].trim().split(/\s+/)[0];
-    } else if (item) {
-      flush();
-      const label = /^\d/.test(item[1]) ? item[1] : "•";
-      blocks.push('<div class="chatItem"><span>' + label + '</span><div>' + chatInline(item[2]) + '</div></div>');
+      indent = match[1].length;
+      fence = match[2];
+      language = match[3].trim().split(/\s+/)[0];
     } else if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
       flush();
       blocks.push("<hr>");
+    } else if (line.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(all[n + 1] ?? "") && all[n + 1].includes("|")) {
+      flush();
+      const rows = [], head = cells(line), row = (list, tag) => "<tr>" + head.map((_, i) => "<" + tag + ">" + (list[i] ?? "") + "</" + tag + ">").join("") + "</tr>";
+      for (n += 2; n < all.length && all[n].includes("|"); n++) rows.push(row(cells(all[n]), "td"));
+      n--;
+      blocks.push('<div class="chat-table"><table><thead>' + row(head, "th") + "</thead><tbody>" + rows.join("") + "</tbody></table></div>");
+    } else if (/^ {0,3}>/.test(line)) {
+      flush();
+      const said = [];
+      for (; n < all.length && /^ {0,3}>/.test(all[n]); n++) said.push(all[n].replace(/^ {0,3}> ?/, ""));
+      n--;
+      blocks.push('<blockquote class="chat-quote">' + chatInline(said.join("\n")) + "</blockquote>");
+    } else if (item) {
+      flush();
+      const label = /^\d/.test(item[2]) ? item[2] : "•", depth = Math.min(4, Math.floor(item[1].replace(/\t/g, "    ").length / 2));
+      blocks.push('<div class="chatItem"' + (depth ? ' style="margin-left:' + depth * 16 + 'px"' : "") + '><span>' + label + '</span><div>' + chatInline(item[3]) + '</div></div>');
     } else if (heading) {
       flush();
       blocks.push('<div role="heading" aria-level="' + heading[1].length + '">' + chatInline(heading[2]) + "</div>");
