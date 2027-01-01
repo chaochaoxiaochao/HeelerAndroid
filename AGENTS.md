@@ -5,6 +5,7 @@ WebView + native Android SSH/Herdr client aiming for feature and UX parity with 
 ## Context Pointers
 
 - **Local Emulator QA, Real SSH/Herdr Setup & Verification Matrix** → read [tests/device/local-emulator.md](tests/device/local-emulator.md) whenever you evaluate, implement, or verify UI, gestures, IME, attachments, layout, SSH/SFTP, Herdr/Pi/terminal/chat behavior, iOS parity, or APK builds/installs.
+- **Releases, Installing & Updating** → read [docs/release.md](docs/release.md) before you build an APK for the user, push, tag, publish a release, change the in-app updater, or switch the Pi Bot version on a computer.
 - **Historical iOS Parity Scope & Test Inventory** → read [PARITY.md](PARITY.md) when checking existing parity boundaries or deciding which CI regression suites cover an area.
 
 ## Codebase Map
