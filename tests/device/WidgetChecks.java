@@ -13,72 +13,62 @@ import org.json.JSONObject;
 final class WidgetChecks {
   static void run(DeviceChecks runner) throws Exception {
     Main context = runner.mainForTest();
-    android.app.Notification card = AgentStatus.notification(context, new JSONObject()
-        .put("hosts", 2).put("blocked", 1).put("done", 2).put("running", 3).put("name", "private"));
-    String text = card.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString();
-    if (!text.contains("等待回应 1") || !text.contains("运行中 3") || !text.contains("已完成 2")
-        || text.contains("private") || card.getTimeoutAfter() != 90000
-        || card.visibility != android.app.Notification.VISIBILITY_PRIVATE)
-      throw new AssertionError("Status notification fields, expiry or visibility");
-    runner.pass("Android private status summary and timeout");
-    android.app.PendingIntent openIntent = android.app.PendingIntent.getActivity(
+    android.app.NotificationManager manager = context.getSystemService(android.app.NotificationManager.class);
+    // An update from an earlier version leaves two kinds, and keeps what the user allowed for the first.
+    for (String old : new String[] {"bot", "agents", "activity", "ssh_events"})
+      manager.createNotificationChannel(new android.app.NotificationChannel(old, old, android.app.NotificationManager.IMPORTANCE_LOW));
+    NoticeCenter.ensureChannels(context);
+    java.util.Set<String> channels = new java.util.TreeSet<>();
+    for (android.app.NotificationChannel c : manager.getNotificationChannels()) channels.add(c.getId() + " " + c.getName());
+    if (!channels.equals(new java.util.TreeSet<>(java.util.Arrays.asList("agent_alerts 提醒", "agent_live 运行状态"))))
+      throw new AssertionError("Notification channels: " + channels);
+    runner.pass("Two notification channels, those of earlier versions are gone");
+
+    String task = "{\"id\":%d,\"title\":\"%s\",%s\"view\":{\"live\":%b,\"tone\":\"%s\",\"name\":\"%s\",\"plan\":[{\"state\":\"done\"},{\"state\":\"%s\"},{\"state\":\"\"}]}}";
+    String overview = "{\"protocol\":3,\"tasks\":[" + String.join(",",
+        String.format(task, 1, "鹈鹕骑车", "", true, "amber", "等你点", "wait"),
+        String.format(task, 2, "登录改造", "", true, "blue", "在做", "now"),
+        String.format(task, 3, "修分页", "", true, "red", "卡住了", ""),
+        String.format(task, 4, "排队的", "", true, "grey", "排队", ""),
+        String.format(task, 5, "做完的", "\"report\":{\"status\":\"done\"},", false, "green", "已完成", "done"),
+        String.format(task, 6, "查日志", "\"report\":{\"status\":\"blocked\"},", false, "green", "已完成", "done"))
+        + "],\"waiting\":[{\"key\":\"decision:8\",\"target\":\"decision-8\",\"taskId\":1,\"title\":\"鹈鹕骑车 · Bot\",\"text\":\"要动图吗？\"}],\"cards\":["
+        + "{\"id\":7,\"taskId\":5,\"kind\":\"done\",\"outcome\":null,\"headline\":\"秘密结论\",\"at\":5},"
+        + "{\"id\":8,\"taskId\":6,\"kind\":\"done\",\"outcome\":null,\"headline\":\"没有权限\",\"at\":6},"
+        + "{\"id\":9,\"taskId\":1,\"kind\":\"merge\",\"outcome\":null,\"headline\":\"好了\",\"at\":7},"
+        + "{\"id\":10,\"taskId\":99,\"kind\":\"done\",\"outcome\":null,\"headline\":\"上一轮\",\"at\":8}]}";
+    java.util.List<String> told = new java.util.ArrayList<>();
+    java.util.List<NoticeRules.Item> items = BotWatch.items(new JSONObject(overview));
+    for (NoticeRules.Item x : items) told.add(x.getState() + " " + x.getKey() + " " + x.getTitle() + " " + x.getThing() + " " + x.getTarget() + " " + NoticeRules.INSTANCE.words(x));
+    if (!told.equals(java.util.Arrays.asList("ASK decision:8 鹈鹕骑车 1 decision-8 等你处理", "RUN task:2 登录改造 2  第 2/3 步", "ASK stuck:3 修分页 3  卡住了",
+        "RUN task:4 排队的 4  排队", "DONE done:7 做完的 5 card-7 做好了", "BAD done:8 查日志 6 card-8 没做完")))
+      throw new AssertionError("BotWatch.items: " + told);
+    if (!BotWatch.items(new JSONObject(overview.replace("\"protocol\":3", "\"protocol\":4"))).isEmpty())
+      throw new AssertionError("Another protocol must not be read");
+    runner.pass("The bot's overview as things to tell, without the results of earlier rounds");
+
+    android.app.PendingIntent open = android.app.PendingIntent.getActivity(
         context, 99, new android.content.Intent(context, Main.class), android.app.PendingIntent.FLAG_IMMUTABLE);
-    java.util.List<AgentStatus.LiveAgent> liveList = java.util.Arrays.asList(
-        new AgentStatus.LiveAgent("project_code · anytrace", "pi", "working"),
-        new AgentStatus.LiveAgent("HeelerAndroid", "pi", "done"),
-        new AgentStatus.LiveAgent("idle-one", "pi", "idle")
-    );
-    android.app.Notification liveCard = AgentStatus.buildLiveNotification(
-        context, AgentStatus.LIVE_CHANNEL, liveList, 1, 1, true, openIntent, null, 0L, null);
-    String bigText = String.valueOf(liveCard.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT));
-    String liveTitle = String.valueOf(liveCard.extras.getCharSequence(android.app.Notification.EXTRA_TITLE));
-    String liveText = String.valueOf(liveCard.extras.getCharSequence(android.app.Notification.EXTRA_TEXT));
-    if (liveCard.visibility != android.app.Notification.VISIBILITY_PUBLIC
-        || !liveTitle.equals("1 运行中 · 1 已完成")
-        || liveText.contains("运行中")
-        || !bigText.contains("• 运行中  project_code · anytrace")
-        || !bigText.contains("✓ 已完成  HeelerAndroid")
-        || bigText.contains("🟡") || bigText.contains("🟢")
-        || bigText.contains("idle-one")
-        || !liveCard.extras.getBoolean("android.requestPromotedOngoing", false))
-      throw new AssertionError("Live multi-line lockscreen card fields");
-    android.app.Notification idleCard = AgentStatus.buildLiveNotification(
-        context, AgentStatus.LIVE_CHANNEL, java.util.Collections.emptyList(), 1, 1, true, openIntent, null, 0L, null);
-    if (idleCard.extras.getBoolean("android.requestPromotedOngoing", false))
-      throw new AssertionError("Idle card must not claim Super Island promotion");
-    java.util.List<AgentStatus.LiveAgent> botLive = BotWatch.live("h1", new JSONObject(
-        "{\"protocol\":3,\"waiting\":[],\"busy\":false,\"tasks\":[" +
-        "{\"title\":\"鹈鹕骑车\",\"view\":{\"live\":true,\"tone\":\"amber\",\"name\":\"等你点\"}}," +
-        "{\"title\":\"登录改造\",\"view\":{\"live\":true,\"tone\":\"blue\",\"name\":\"在做\",\"plan\":[{\"state\":\"done\"},{\"state\":\"now\"},{\"state\":\"\"}]}}," +
-        "{\"title\":\"旧任务\",\"view\":{\"live\":false,\"tone\":\"green\",\"name\":\"已完成\"}}]}"));
-    if (botLive.size() != 2
-        || !botLive.get(0).getStatus().equals("blocked")
-        || !botLive.get(0).getLabel().equals("Bot · 鹈鹕骑车（等你点）")
-        || !botLive.get(1).getStatus().equals("working")
-        || !botLive.get(1).getLabel().equals("Bot · 登录改造（1/3）"))
-      throw new AssertionError("BotWatch.live task mapping: " + botLive);
-    java.util.List<BotWatch.Done> results = BotWatch.done(new JSONObject(
-        "{\"protocol\":3,\"tasks\":[{\"id\":1,\"report\":{\"status\":\"done\"}},{\"id\":2,\"report\":{\"status\":\"blocked\"}},{\"id\":3}],\"cards\":[" +
-        "{\"id\":7,\"taskId\":1,\"kind\":\"done\",\"outcome\":null,\"project\":null,\"title\":\"鹈鹕骑车\",\"headline\":\"动图做好了\",\"at\":5}," +
-        "{\"id\":8,\"taskId\":2,\"kind\":\"done\",\"outcome\":null,\"project\":\"shop\",\"title\":\"查日志\",\"headline\":\"没有权限\",\"at\":6}," +
-        "{\"id\":9,\"taskId\":3,\"kind\":\"merge\",\"outcome\":null,\"project\":\"shop\",\"title\":\"登录\",\"headline\":\"好了\",\"at\":7}," +
-        "{\"id\":10,\"taskId\":99,\"kind\":\"done\",\"outcome\":null,\"project\":null,\"title\":\"上一轮\",\"headline\":\"旧结果\",\"at\":8}]}"));
-    if (results.size() != 2
-        || !results.get(0).getNotice().equals(new BotWatch.Waiting("done:7", "card-7", "鹈鹕骑车 · Bot", "✓ 动图做好了")) || !results.get(0).getWell()
-        || !results.get(1).getNotice().getText().equals("没做完：没有权限") || results.get(1).getWell())
-      throw new AssertionError("BotWatch.done: " + results);
-    android.app.Notification botCard = AgentStatus.buildLiveNotification(
-        context, AgentStatus.LIVE_CHANNEL, botLive, 1, 1, true, openIntent, null, 0L, null);
-    String botBig = String.valueOf(botCard.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT));
-    if (!botCard.extras.getBoolean("android.requestPromotedOngoing", false)
-        || !"1待回".equals(botCard.extras.getString("android.shortCriticalText"))
-        || !botBig.contains("! 待确认  Bot · 鹈鹕骑车（等你点）")
-        || !botBig.contains("• 运行中  Bot · 登录改造（1/3）"))
-      throw new AssertionError("Bot Super Island / lockscreen notification fields");
-    java.util.List<AgentStatus.LiveAgent> botBusy = BotWatch.live("h1", new JSONObject("{\"protocol\":3,\"waiting\":[],\"busy\":true,\"tasks\":[]}"));
-    if (botBusy.size() != 1 || !botBusy.get(0).getLabel().equals("Bot · 正在回复"))
-      throw new AssertionError("BotWatch.live busy state");
-    runner.pass("Android public multi-line live Agent card and Live Update promotion");
+    NoticeRules.Settings all = new NoticeRules.Settings(), still = new NoticeRules.Settings(true, true, false);
+    NoticeRules rules = NoticeRules.INSTANCE;
+    android.app.Notification work = NoticeCenter.live(context, rules.live(items.subList(1, 2), null, all, "Heeler 已连接"), open);
+    android.app.Notification waits = NoticeCenter.live(context, rules.live(items, null, all, "Heeler 已连接"), open);
+    android.app.Notification off = NoticeCenter.live(context, rules.live(items, null, still, "Heeler 已连接"), open);
+    android.app.Notification rest = NoticeCenter.live(context, rules.live(java.util.Collections.emptyList(), null, all, "Heeler 已连接"), open);
+    if (!"登录改造 · 第 2/3 步".equals(String.valueOf(work.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)))
+        || !"第 2/3 步".equals(work.extras.getString("android.shortCriticalText")) || !work.extras.getBoolean("android.requestPromotedOngoing")
+        || !"2 项等你".equals(waits.extras.getString("android.shortCriticalText"))
+        || off.extras.getBoolean("android.requestPromotedOngoing") || rest.extras.getBoolean("android.requestPromotedOngoing")
+        || work.visibility != android.app.Notification.VISIBILITY_PUBLIC || rest.visibility != android.app.Notification.VISIBILITY_SECRET
+        || !NoticeCenter.LIVE_CHANNEL.equals(work.getChannelId()) || (work.flags & android.app.Notification.FLAG_ONGOING_EVENT) == 0)
+      throw new AssertionError("Progress card: " + work.extras + waits.extras + rest.extras);
+    android.app.Notification done = NoticeCenter.alert(context, items.get(4), open).build();
+    if (!"做完的".equals(String.valueOf(done.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)))
+        || !"Bot · 做好了".equals(String.valueOf(done.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))) || done.extras.toString().contains("秘密结论")
+        || !"终端 Agent · 等你回应".equals(String.valueOf(NoticeCenter.alert(context, NoticeCenter.agent("blocked", "k", "ranking", "w1:p1"), open).build()
+            .extras.getCharSequence(android.app.Notification.EXTRA_TEXT))) || NoticeCenter.agent("working", "k", "x", "p") != null)
+      throw new AssertionError("Alert: " + done.extras);
+    runner.pass("Progress at the top of the screen only when there is some, and results stay out of notices");
     JSONObject snapshot = UsageWidget.numericSummary(new JSONObject(
       "{\"date\":\"2026-01-24\",\"cost\":25.24,\"tokens\":83800000," +
       "\"daily\":[4.5,19.2,13.4,7,10.2,3,25.24],\"claude\":27,\"codex\":7,\"ignore\":\"private\"}"));

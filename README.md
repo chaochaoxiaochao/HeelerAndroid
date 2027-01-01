@@ -68,7 +68,7 @@ Heeler Android is the phone side of **[Pi Bot](https://github.com/chaochaoxiaoch
 - **Projects, schedules, personality**: a project shows its tasks, the rules in its `AGENTS.md` and what the bot remembers only there. Behind the name **Bot** are how it talks, what it remembers, its context and its files.
 - **Lost connection**: words that were not confirmed stay on the phone, also when the app is closed, and are never sent twice.
 - **Isolated file preview**: pages, pictures and text open in a separate `WebView` without the `Android` bridge.
-- **Lockscreen and Super Island**: with host push on, waiting cards notify you, and running tasks appear on the live card.
+- **Lockscreen and Super Island**: with host push on, you are notified when something waits for you, is done or could not be finished. The island shows the step the Bot is at, and is free when it has nothing to do. Agents in your own terminals only notify, with switches of their own.
 
 ## Key Features
 

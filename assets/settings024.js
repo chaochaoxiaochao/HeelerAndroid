@@ -628,8 +628,8 @@ function pushRows(snapshot) {
         if (!ok) toast("通知记录已更新，请重新查看");
         if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
       }), {symbol: "circle-help"});
-  }).join(""), "后台推送（锁屏与超级岛）",
-    "按主机订阅 Herdr TUI，退到后台或锁屏后通过 SSH 接收推送并驱动超级岛。息屏时仅按事件驱动，零空轮询更省电。");
+  }).join(""), "后台推送",
+    "App 在后台或锁屏时，靠它收通知、显示 Bot 进度。按电脑开启。");
 }
 async function changePush(h, operation) {
   if (pushBusy.has(h.id) || !hosts.includes(h) || demo || h.removing) return;
@@ -643,8 +643,8 @@ async function changePush(h, operation) {
       if (requestingNotifications) return;
       requestingNotifications = true;
       try {
-        if (await call("permission") !== true || !Android.notificationsAllowed(false))
-          throw Error("请在 Android 系统设置中允许 Agent 通知");
+        if (await call("permission") !== true || !Android.notificationsAllowed())
+          throw Error("请在 Android 系统设置中允许 Heeler 的“提醒”通知");
       } finally { requestingNotifications = false; }
       if (!onPage() || demo || !hosts.includes(h) || !h.online || h.removing ||
           !hostServices(h).on.has("Herdr TUI")) return;
@@ -661,7 +661,7 @@ function managePush(h) {
   if (pushBusy.has(h.id) || demo || !hosts.includes(h)) return;
   const state = pushState(h);
   const enable = () => question("开启后台推送？",
-    "将在“" + (h.name || h.addr) + "”安装独立的 Herdr 事件插件（需 Node.js 20+）。插件仅保留最近 128 条状态事件，不记录命令和对话。锁屏与超级岛会实时显示活跃 Agent，息屏无空轮询以节省电量。",
+    "将在“" + (h.name || h.addr) + "”安装独立的 Herdr 事件插件（需 Node.js 20+）。插件仅保留最近 128 条状态事件，不记录命令和对话。",
     "开启并订阅", () => changePush(h, "pushSubscribe"));
   if (state === "off") return enable();
   const pause = state !== "paused" ? cell("unplug","暂停接收", () => changePush(h,"pushPause")) : "";
@@ -678,89 +678,44 @@ function notificationSettings() {
   clearTimeout(pushStatusTimer);
   const snapshot = pushSnapshot();
   const subscriptions = pushRows(snapshot);
-  const allowed = key => window.Android?.notificationsAllowed?.(key === "agentStatus") ?? true;
+  const again = () => { if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings(); };
+  const allowed = () => window.Android?.notificationsAllowed?.() ?? true;
+  /** Asks Android when it has to. False when notices still cannot be shown. */
+  const allow = async () => {
+    if (requestingNotifications) return false;
+    requestingNotifications = true;
+    try {
+      if ((await call("permission")) === true && allowed()) return true;
+      toast("请在系统设置中允许 Heeler 的“提醒”通知");
+      return false;
+    } finally { requestingNotifications = false; }
+  };
+  const may = allowed(), set = JSON.parse(window.Android?.noticeSettings?.() || "{}");
+  // The island needs no permission of its own. Everything else shows as off while Android does not let it through.
   const row = (title, key) => {
-    const on = localStorage[key] === "1" && allowed(key);
+    const on = set[key] !== false && (may || key === "island");
     return settingRow(title, async () => {
-      if (requestingNotifications) return;
-      if (!on && window.Android) {
-        requestingNotifications = true;
-        try {
-          if ((await call("permission")) !== true || !allowed(key)) {
-            toast("通知权限或对应类别已关闭，请在系统设置中允许");
-            return;
-          }
-        } finally {
-          requestingNotifications = false;
-        }
-      }
-      localStorage[key] = on ? "0" : "1";
-      if (key === "agentStatus") updateAgentStatus(true);
-      if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
+      if (!on && key !== "island" && window.Android && !(await allow())) return again();
+      window.Android?.setNotice?.(key, !on || set[key] === false);
+      again();
     }, { on });
   };
-  const notifyDoneOn = localStorage.notifyDone !== "0" && (window.Android?.notifyDone?.() ?? true);
-  const triggerGroup = settingGroup(
-    settingRow("等待回应或出错", null, { value: "始终" }) +
-      settingRow("已完成", () => {
-        const next = !notifyDoneOn;
-        localStorage.notifyDone = next ? "1" : "0";
-        window.Android?.setNotifyDone?.(next);
-        if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
-      }, { on: notifyDoneOn }),
-    "提醒时机",
-    "关闭「已完成」后，仅在 Agent 等待回应或出错时弹出提醒，超级岛仍实时显示状态。",
-  );
-  const hasChannelTools = typeof window.Android?.alertChannelHeadsUp === "function";
-  const superIslandOn = localStorage.superIsland !== "0" && (window.Android?.superIsland?.() ?? true);
-  const channelGroup = hasChannelTools
-    ? settingGroup(
-        settingRow("超级岛胶囊", () => {
-          const next = !superIslandOn;
-          localStorage.superIsland = next ? "1" : "0";
-          window.Android?.setSuperIsland?.(next);
-          if (main.querySelector(".sTop h1")?.textContent === "通知") notificationSettings();
-        }, { on: superIslandOn }) +
-          settingRow("弹窗横幅设置", () => call("alertChannelSettings"), {
-            value: window.Android.alertChannelHeadsUp() ? "已高优" : "需开启",
-            indicator: "outside",
-          }) +
-          settingRow("锁屏与超级岛设置", () => call("liveChannelSettings"), { indicator: "outside" }) +
-          settingRow("3 秒后发送测试弹窗", async () => {
-            if (requestingNotifications) return;
-            requestingNotifications = true;
-            try {
-              if ((await call("permission")) !== true || !allowed("notify")) {
-                toast("通知权限或弹窗通道已关闭，请在系统设置中允许");
-                return;
-              }
-            } finally {
-              requestingNotifications = false;
-            }
-            toast("3 秒后发送测试弹窗，现在可切回桌面或锁屏");
-            call("testNotify", {
-              delayMs: 3000,
-              title: "project_code · pi",
-              text: "已完成（测试弹窗）",
-            }).catch(showError);
-          }),
-        "弹窗与超级岛",
-        "关闭「超级岛胶囊」后，顶部不再挂黑胶囊，仅保留锁屏卡片与弹窗提醒。小米 HyperOS 需在系统设置中开启悬浮通知、锁屏通知并将省电策略设为无限制。",
-      )
-    : "";
+  const popup = window.Android?.alertChannelHeadsUp?.() ?? true;
   settingsPage(
     "通知",
-    settingGroup(
-      row("运行时状态通知", "notify") + row("状态摘要", "agentStatus") +
-        (window.Android && (!allowed("notify") || !allowed("agentStatus"))
-          ? settingRow("系统通知设置", () => call("notificationSettings"), { indicator: "outside" })
-          : ""),
-      "Agent 通知",
-      "运行时状态通知在状态变化时弹窗提醒（正在查看的 Agent 不重复弹）。未开后台推送时可按需开启状态摘要。",
-    ) +
-      triggerGroup +
+    settingGroup(row("等我处理", "botAsk") + row("做完或没做完", "botDone") + row("超级岛显示进度", "island"), "Bot",
+      "超级岛只在 Bot 有事在做、或等你处理时出现，做完几秒就消失。") +
+      settingGroup(row("等我回应", "agentAsk") + row("做完或出错", "agentDone"), "终端 Agent",
+        "你自己在终端里开的 Agent。正看着它时不弹。") +
       subscriptions +
-      channelGroup,
+      settingGroup(
+        settingRow("系统通知设置", () => call("notificationSettings"), { value: !may ? "没允许" : popup ? "" : "弹窗没开", indicator: "outside" }) +
+          settingRow("发一条测试通知", async () => {
+            if (window.Android && !(await allow())) return again();
+            await call("testNotify", {});
+            toast("3 秒后发出，可以先回到桌面或锁屏");
+          }),
+        "系统", "不弹出来时，在系统设置里打开 Heeler 的悬浮通知和锁屏通知，并把省电策略设为无限制。"),
   );
   if (subscriptions) {
     const page = main.querySelector(".sTop");

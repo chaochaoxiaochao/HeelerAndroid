@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import java.io.IOException
 import java.security.KeyStore
 import java.util.UUID
@@ -19,39 +18,26 @@ import org.json.JSONObject
 
 /** User-started, visible SSH subscription. The Activity and its WebView can be destroyed independently. */
 class PushService : Service() {
-    private data class PaneMeta(
-        val label: String,
-        val terminal: String,
-        val kind: String,
-        val status: String,
-        val pathSession: Boolean
-    )
+    private data class PaneMeta(val label: String, val terminal: String, val pathSession: Boolean)
 
     companion object {
-        private const val CHANNEL = AgentStatus.LIVE_CHANNEL
         private const val NOTICE = 0x534853
         private const val STOP = "dev.heeler.PAUSE_SUBSCRIPTIONS"
         private val states = ConcurrentHashMap<String, String>()
         private val operations = ConcurrentHashMap.newKeySet<String>()
-        private val liveByHost = ConcurrentHashMap<String, List<AgentStatus.LiveAgent>>()
-        private val botLiveByHost = ConcurrentHashMap<String, List<AgentStatus.LiveAgent>>()
+        /** What the bot of each host has to tell now. */
+        private val botItems = ConcurrentHashMap<String, List<NoticeRules.Item>>()
         private val paneMeta = ConcurrentHashMap<String, PaneMeta>()
         private val lock = Any()
-        @Volatile private var appForeground = false
         private val main = Handler(Looper.getMainLooper())
         private var instance: PushService? = null // main thread only
 
-        @JvmStatic fun setAppForeground(visible: Boolean) {
-            appForeground = visible
-        }
+        /** How long a result stays where progress is shown. */
+        private const val GLOW_MS = 6000L
         private fun prefs(c: Context) = c.getSharedPreferences("subscriptions", MODE_PRIVATE)
         private fun enabled(p: SharedPreferences) = p.all.keys.filter { it.startsWith("active:") }.map { it.substringAfter(':') }
 
-        private fun allowed(c: Context): Boolean {
-            val m = c.getSystemService(NotificationManager::class.java)
-            return m.areNotificationsEnabled() &&
-                m.getNotificationChannel(AgentStatus.ALERT_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
-        }
+        private fun allowed(c: Context) = NoticeCenter.allowed(c)
         private fun client(p: SharedPreferences, id: String) = p.getString("client:$id", null)
         private fun transport(c: Context, id: String, socket: String, profile: JSONObject): PushTransport {
             val code = c.assets.open("host/push.cjs").bufferedReader().use { it.readText() }
@@ -163,8 +149,7 @@ class PushService : Service() {
                 if (forget) edit.remove("client:$id").remove("cursor:$id").remove("gap:$id").remove("socket:$id").remove("bot:$id").remove("botDone:$id")
                 check(edit.commit())
                 states.remove(id)
-                liveByHost.remove(id)
-                botLiveByHost.remove(id)
+                botItems.remove(id)
                 paneMeta.keys.filter { it.startsWith("$id:") }.forEach { paneMeta.remove(it) }
                 val manager = c.getSystemService(NotificationManager::class.java)
                 manager.cancel("gap:$id", 0)
@@ -179,23 +164,6 @@ class PushService : Service() {
             pause(c, id, forget)
             val p = prefs(c)
             enabled(p).filter { p.getString("via:$it", null) == id }.forEach { pause(c, it, false) }
-        }
-
-        @JvmStatic fun updateLiveFromForeground(c: Context, items: List<AgentStatus.LiveAgent>) {
-            val activeHosts = enabled(prefs(c))
-            if (activeHosts.isEmpty()) return
-            val byHost = items.filter { it.host.isNotEmpty() && it.kind != "bot" }.groupBy { it.host }
-            var changed = false
-            for (hostId in activeHosts) {
-                val next = byHost[hostId].orEmpty()
-                if (liveByHost.put(hostId, next) != next) changed = true
-            }
-            if (changed) main.post { instance?.postOngoing() }
-        }
-
-        @JvmStatic fun updateBotLiveFromForeground(c: Context, hostId: String, items: List<AgentStatus.LiveAgent>) {
-            if (hostId.isEmpty() || hostId !in enabled(prefs(c))) return
-            if (botLiveByHost.put(hostId, items) != items) main.post { instance?.postOngoing() }
         }
 
         @JvmStatic fun refreshOngoing() {
@@ -249,35 +217,47 @@ class PushService : Service() {
         instance = this
         ConnLog.init(this)
         NetworkMonitor.addListener(this, networkListener)
-        AgentStatus.ensureChannels(this)
-        AgentStatus.cancelSummary(this)
+        NoticeCenter.ensureChannels(this)
     }
 
     private fun open() = PendingIntent.getActivity(this, 3, Intent(this, Main::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
 
+    /** A result that just came, shown for a moment where progress is shown. Main thread only, like `shown`. */
+    private var glow: NoticeRules.Item? = null
+    private var shown: NoticeRules.Live? = null
+    private val dim = Runnable { glow = null; postOngoing() }
+
     private fun ongoing(): Notification {
         val all = enabled(store)
         val online = all.count { states[it] == "online" }
-        val items = all.flatMap { liveByHost[it].orEmpty() + botLiveByHost[it].orEmpty() }
-        return AgentStatus.buildLiveNotification(
-            c = this,
-            channel = CHANNEL,
-            items = items,
-            connectedHosts = online,
-            totalHosts = all.size,
-            ongoing = true,
-            contentIntent = open(),
-            stopAction = null,
-            disabledNote = if (!allowed(this)) "通知权限已关闭" else null
-        )
+        val idle = when {
+            !allowed(this) -> "通知权限已关闭"
+            online == all.size -> "Heeler 已连接"
+            online == 0 -> "Heeler 正在连接…"
+            else -> "Heeler 已连接 $online/${all.size} 台"
+        }
+        val live = NoticeRules.live(all.flatMap { botItems[it].orEmpty() }, glow, NoticeCenter.settings(this), idle)
+        shown = live
+        return NoticeCenter.live(this, live, open())
     }
 
     private fun postOngoing() {
         main.post {
             if (instance === this@PushService && jobs.isNotEmpty()) {
-                manager.notify(NOTICE, ongoing())
+                val before = shown
+                val note = ongoing()
+                if (shown != before) manager.notify(NOTICE, note)
             }
+        }
+    }
+
+    private fun show(item: NoticeRules.Item) {
+        main.post {
+            glow = item
+            main.removeCallbacks(dim)
+            main.postDelayed(dim, GLOW_MS)
+            postOngoing()
         }
     }
 
@@ -312,8 +292,8 @@ class PushService : Service() {
         workers.shutdownNow()
         jobs.clear()
         states.clear()
-        liveByHost.clear()
-        botLiveByHost.clear()
+        botItems.clear()
+        main.removeCallbacks(dim)
         paneMeta.clear()
         super.onDestroy()
     }
@@ -332,7 +312,8 @@ class PushService : Service() {
             postOngoing()
         }
 
-        private fun refreshSnapshot(remote: Remote) {
+        /** The names of the panes, for a notice about one of them. */
+        private fun readLabels(remote: Remote) {
             if (!active() || !remote.session.isConnected) return
             try {
                 val res = remote.rpc("session.snapshot", JSONObject())
@@ -359,13 +340,11 @@ class PushService : Service() {
                 }
                 val agents = snap.optJSONArray("agents") ?: return
                 val seenKeys = mutableSetOf<String>()
-                val live = mutableListOf<AgentStatus.LiveAgent>()
                 for (i in 0 until agents.length()) {
                     val a = agents.optJSONObject(i) ?: continue
                     val paneId = a.optString("pane_id")
                     if (paneId.isEmpty()) continue
                     val kind = a.optString("agent").ifEmpty { "agent" }
-                    val status = a.optString("agent_status").lowercase()
                     val terminal = a.optString("terminal_id")
                     val wsLabel = wsLabels[a.optString("workspace_id")].orEmpty()
                     val tabLabel = tabLabels[a.optString("tab_id")].orEmpty()
@@ -396,26 +375,16 @@ class PushService : Service() {
                     val pathSession = sess?.optString("kind") == "path"
                     val key = "$id:$paneId"
                     seenKeys.add(key)
-                    paneMeta[key] = PaneMeta(liveLabel, terminal, kind, status, pathSession)
-                    if (status in setOf("blocked", "working", "running", "done")) {
-                        live.add(AgentStatus.LiveAgent(liveLabel, kind, status, id))
-                    }
+                    paneMeta[key] = PaneMeta(liveLabel, terminal, pathSession)
                 }
                 paneMeta.keys.filter { it.startsWith("$id:") && it !in seenKeys }.forEach { paneMeta.remove(it) }
-                val prev = liveByHost.put(id, live)
-                if (prev != live) postOngoing()
             } catch (_: Exception) {
                 // Snapshot enrichment is best-effort; never interrupt the push event stream.
             }
         }
 
         private fun summary(tag: String, title: String, text: String) {
-            val note = Notification.Builder(this@PushService, AgentStatus.ALERT_CHANNEL)
-                .setSmallIcon(R.drawable.ic_stat_heeler)
-                .setColor(AgentStatus.accentColor("idle"))
-                .setContentTitle(title).setContentText(text)
-                .setContentIntent(open()).setAutoCancel(true).setOnlyAlertOnce(true)
-                .setVisibility(Notification.VISIBILITY_PUBLIC).build()
+            val note = NoticeCenter.builder(this@PushService, null, title, text, open()).setOnlyAlertOnce(true).build()
             manager.notify("$tag:$id", 0, note)
         }
 
@@ -434,16 +403,11 @@ class PushService : Service() {
         }
 
         private fun event(e: PushTransport.Event, key: SecretKey) {
-            direct?.let { refreshSnapshot(it) }
-            if (e.status == "done" && !AgentStatus.isNotifyDoneEnabled(this@PushService)) return
+            direct?.let { readLabels(it) }
             val meta = paneMeta["$id:${e.pane}"]
-            val label = meta?.label.orEmpty()
-            val title = if (label.isNotEmpty() && !label.equals(e.kind, ignoreCase = true)) {
-                label
-            } else {
-                "Heeler · ${e.kind}"
-            }
-            val body = AgentStatus.alertBody(e.status)
+            val tag = "push:$id:${e.pane}:${e.status}"
+            val item = NoticeCenter.agent(e.status, tag, meta?.label.orEmpty().ifEmpty { e.kind }, e.pane) ?: return
+            if (!NoticeRules.alerts(id, item, NoticeCenter.settings(this@PushService), NoticeCenter.looking())) return
             val terminal = e.terminal.ifEmpty { meta?.terminal.orEmpty() }
             val pathSession = e.session.isEmpty() && meta?.pathSession == true
             val payload = JSONObject()
@@ -453,77 +417,50 @@ class PushService : Service() {
             // If the user has not dismissed/opened an existing unread alert for
             // this same (host, pane, status), update it silently in place instead
             // of stacking duplicates or buzzing repeatedly.
-            val tag = "push:$id:${e.pane}:${e.status}"
             val existing = manager.activeNotifications.firstOrNull { it.tag == tag }
             val noteId = existing?.id ?: e.cursor.toInt()
-            val builder = Notification.Builder(this@PushService, AgentStatus.ALERT_CHANNEL)
-                .setSmallIcon(R.drawable.ic_stat_heeler)
-                .setColor(AgentStatus.accentColor(e.status))
-                .setContentTitle(title).setContentText(body)
-                .setContentIntent(AgentNotification.open(this@PushService, key, payload, token))
+            val builder = NoticeCenter.alert(this@PushService, item, AgentNotification.open(this@PushService, key, payload, token))
                 .setGroup("heeler_alerts")
-                .setCategory(Notification.CATEGORY_MESSAGE)
-                .setAutoCancel(true)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
             if (existing != null) builder.setOnlyAlertOnce(true)
             manager.notify(tag, noteId, builder.build())
         }
 
-        /** Shows each new thing once and removes what was handled, here or anywhere else. */
-        private fun showBot(items: List<BotWatch.Waiting>, done: List<BotWatch.Done>, key: SecretKey) = synchronized(lock) {
+        /** Tells each new thing once and removes what was handled, here or anywhere else. */
+        private fun tellBot(items: List<NoticeRules.Item>, key: SecretKey) = synchronized(lock) {
             if (!active() || !allowed(this@PushService)) return@synchronized
+            val memory = NoticeRules.Memory(store.getStringSet("bot:$id", emptySet()).orEmpty(), if (store.contains("botDone:$id")) store.getLong("botDone:$id", 0L) else null)
+            val plan = NoticeRules.bot(id, items, memory, NoticeCenter.settings(this@PushService), NoticeCenter.looking())
             val prefix = "bot:$id:"
-            val keys = items.map { it.key }.toSet()
-            val results = done.map { it.notice.key }.toSet()
-            manager.activeNotifications.filter { it.tag?.startsWith(prefix) == true && it.tag.removePrefix(prefix).let { old -> old !in keys && old !in results } }
+            manager.activeNotifications.filter { it.tag?.startsWith(prefix) == true && it.tag.removePrefix(prefix) !in plan.keep }
                 .forEach { manager.cancel(it.tag, it.id) }
-            val seen = store.getStringSet("bot:$id", emptySet()).orEmpty()
-            // In the foreground the cards themselves are on screen or one tap away, with a count on the home page.
-            fun tell(item: BotWatch.Waiting, tone: String) {
+            for (item in plan.tell) {
                 val target = JSONObject().put("host", id).put("backend", "bot").put("pane", item.target).put("kind", "bot")
-                manager.notify(prefix + item.key, 0, Notification.Builder(this@PushService, AgentStatus.BOT_CHANNEL)
-                    .setSmallIcon(R.drawable.ic_stat_heeler)
-                    .setColor(AgentStatus.accentColor(tone))
-                    .setContentTitle(item.title).setContentText(item.text)
-                    .setStyle(Notification.BigTextStyle().bigText(item.text))
-                    .setContentIntent(AgentNotification.open(this@PushService, key, target, token))
-                    .setCategory(Notification.CATEGORY_MESSAGE)
-                    .setAutoCancel(true).setVisibility(Notification.VISIBILITY_PUBLIC).build())
+                manager.notify(prefix + item.key, 0, NoticeCenter.alert(this@PushService, item, AgentNotification.open(this@PushService, key, target, token)).build())
             }
-            if (!appForeground) for (item in items) if (item.key !in seen) tell(item, "blocked")
-            if (seen != keys) check(store.edit().putStringSet("bot:$id", keys).commit())
-            // Each result once. What was there before this phone started to look is not told.
-            val newest = done.maxOfOrNull { it.at } ?: 0L
-            val told = if (store.contains("botDone:$id")) store.getLong("botDone:$id", 0L) else newest
-            if (!appForeground) for (item in done) if (item.at > told) tell(item.notice, if (item.well) "done" else "error")
-            if (!store.contains("botDone:$id") || newest > told) check(store.edit().putLong("botDone:$id", maxOf(newest, told)).commit())
+            if (plan.memory != memory) check(store.edit().putStringSet("bot:$id", plan.memory.asked).putLong("botDone:$id", plan.memory.doneAt ?: 0L).commit())
+            botItems[id] = items
+            plan.glow?.let(::show)
+            postOngoing()
         }
 
-        private fun updateBotLive(next: List<AgentStatus.LiveAgent>) {
-            if (!active()) return
-            if (botLiveByHost.put(id, next) != next) postOngoing()
-        }
-
-        /** Follows the host's bot for as long as this SSH session lives. A host without a bot costs one check a minute. */
+        /** Follows the host's bot for as long as this SSH session lives. A host without a bot costs a check every few minutes. */
         private fun followBot(remote: Remote, key: SecretKey, alive: AtomicBoolean) {
             val bot = BotWatch(remote)
             while (alive.get() && active() && remote.session.isConnected) {
-                var wait = 60_000L
+                var wait = 300_000L
                 try {
                     // Another version is left alone until it is updated.
                     if (bot.present() && BotWatch.matches(bot.overview())) {
                         wait = 3_000L
                         bot.follow {
-                            val overview = bot.overview()
-                            showBot(BotWatch.waiting(overview), BotWatch.done(overview), key)
-                            updateBotLive(BotWatch.live(id, overview))
+                            tellBot(BotWatch.items(bot.overview()), key)
                         }
-                    } else {
-                        updateBotLive(emptyList())
                     }
                 } catch (e: Exception) {
                     ConnLog.record(id, "bot: ${e.message ?: e.javaClass.simpleName}")
                 }
+                // Nobody knows any more how far it is.
+                if (active() && botItems.remove(id) != null) postOngoing()
                 try {
                     Thread.sleep(wait)
                 } catch (_: InterruptedException) {
@@ -543,15 +480,42 @@ class PushService : Service() {
             val device = Remote.Device(read("seed"))
             val jump = profile.optString("jump")
             if (jump.isNotEmpty()) {
-                val via = Remote(host(jump), device)
+                val via = Remote(host(jump), device).apply { quiet() }
                 proxy = via
                 check(active() && via.connect())
             }
-            val remote = Remote(profile, device)
+            val remote = Remote(profile, device).apply { quiet() }
             direct = remote
             proxy?.let { remote.session.setProxy(Jump(it.session)) }
             check(active() && remote.connect() && active())
             remote.init(profile.optString("sock"))
+            val alive = AtomicBoolean(true)
+            val bot = workers.submit { followBot(remote, key, alive) }
+            try {
+                // Trouble with Herdr is not the bot's: it is tried again over the same connection.
+                var delay = 5_000L
+                while (active() && remote.session.isConnected) {
+                    val began = System.nanoTime()
+                    try {
+                        watchHerdr(remote, clientId, profile, key)
+                    } catch (e: PushTransport.Removed) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (!active() || !remote.session.isConnected) throw e
+                        ConnLog.record(id, "push: herdr (${e.message ?: e.javaClass.simpleName})")
+                        update("retrying")
+                    }
+                    if (System.nanoTime() - began > 120_000_000_000L) delay = 5_000L
+                    waitBackoff(delay)
+                    delay = minOf(300_000L, delay * 2)
+                }
+            } finally {
+                alive.set(false)
+                bot.cancel(true)
+            }
+        }
+
+        private fun watchHerdr(remote: Remote, clientId: String, profile: JSONObject, key: SecretKey) {
             val reader = transport(this@PushService, clientId, remote.socket, profile)
             // If Herdr restarted on a new socket path, re-enroll this active
             // device on the new socket instead of hitting exit 42 and pausing.
@@ -570,11 +534,7 @@ class PushService : Service() {
             var lost = 0L
             var through = 0L
             var batched = 0
-            val pollAlive = AtomicBoolean(true)
-            var snapshotPoller: Future<*>? = null
-            val botFollower = workers.submit { followBot(remote, key, pollAlive) }
-            try {
-                reader.watch(remote, store.getLong("cursor:$id", 0), { cursor, head ->
+            reader.watch(remote, store.getLong("cursor:$id", 0), { cursor, head ->
                     synchronized(lock) {
                         save(cursor, lost)
                         lost = 0
@@ -584,36 +544,13 @@ class PushService : Service() {
                     }
                     update("online")
                     ConnLog.record(id, "push: online (cursor=$cursor, head=$head)")
-                    if (snapshotPoller == null) {
-                        snapshotPoller = workers.submit {
-                            val pm = getSystemService(PowerManager::class.java)
-                            // Seed lockscreen/Super Island once on connect, then stay zero-poll
-                            // while screen is off (events refresh on demand) to save battery.
-                            refreshSnapshot(remote)
-                            while (pollAlive.get() && active() && remote.session.isConnected) {
-                                val interactive = pm?.isInteractive == true
-                                val sleepMs = when {
-                                    !interactive -> 15000L
-                                    liveByHost[id].orEmpty().isNotEmpty() -> 25000L
-                                    else -> 60000L
-                                }
-                                try {
-                                    Thread.sleep(sleepMs)
-                                } catch (_: InterruptedException) {
-                                    break
-                                }
-                                if (!pollAlive.get() || !active() || !remote.session.isConnected) break
-                                if (pm?.isInteractive == true) refreshSnapshot(remote)
-                            }
-                        }
-                    }
                 }, { e ->
                     synchronized(lock) {
                         check(active() && allowed(this@PushService))
                         if (e.cursor <= through) batched++
                         if (e.cursor >= through) {
                             if (batched > 0) {
-                                if (!appForeground) {
+                                if (!NoticeCenter.visible) {
                                     summary("replay", "Heeler · 离线通知", "已补收 $batched 条通知，请查看 Agent 当前状态")
                                 }
                                 batched = 0
@@ -625,12 +562,8 @@ class PushService : Service() {
                         }
                     }
                 }, { count -> lost = Math.addExact(lost, count) }, pingSeconds = 60)
-            } finally {
-                pollAlive.set(false)
-                snapshotPoller?.cancel(true)
-                botFollower.cancel(true)
-            }
         }
+
         private fun close() {
             direct?.cancel()
             proxy?.cancel()

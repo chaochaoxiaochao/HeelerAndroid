@@ -4,14 +4,13 @@ import com.jcraft.jsch.ChannelDirectStreamLocal
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import dev.heeler.NoticeRules.From
+import dev.heeler.NoticeRules.Item
+import dev.heeler.NoticeRules.State
 import org.json.JSONObject
 
-/** What waits for the user on a host's bot service and what it finished, read over the subscription's own SSH session. */
+/** What the bot of a host is at, read over the subscription's own SSH session. */
 internal class BotWatch(private val remote: Remote) {
-    data class Waiting(val key: String, val target: String, val title: String, val text: String)
-    /** A result. `at` is the computer's time, and `well` is false when the agent could not finish. */
-    data class Done(val notice: Waiting, val at: Long, val well: Boolean)
-
     companion object {
         private const val MAX_LINE = 256 * 1024
         /** The same number as BOT_PROTOCOL in bot.js. A service with another one is only offered an update. */
@@ -19,64 +18,41 @@ internal class BotWatch(private val remote: Remote) {
 
         fun matches(overview: JSONObject) = overview.optInt("protocol") == PROTOCOL
 
-        /** What the service says waits for the user, the same list the app shows as cards. */
-        @JvmStatic fun waiting(overview: JSONObject): List<Waiting> {
+        /**
+         * All that can be told of it. What waits is the list the app shows as cards, and work that waits to be merged is in
+         * there. A result whose task went on since is over: the list of tasks has only the newest round.
+         */
+        @JvmStatic fun items(overview: JSONObject): List<Item> {
             if (!matches(overview)) return emptyList()
-            val rows = overview.optJSONArray("waiting") ?: return emptyList()
-            return List(rows.length()) { rows.getJSONObject(it) }
-                .map { Waiting(it.getString("key"), it.getString("target"), it.getString("title"), it.getString("text")) }
+            fun rows(name: String) = overview.optJSONArray(name)?.let { all -> List(all.length()) { all.getJSONObject(it) } }.orEmpty()
+            val tasks = rows("tasks").associateBy { it.optLong("id") }
+            val asks = rows("waiting").map {
+                val task = tasks[it.optLong("taskId")]
+                Item(From.BOT, State.ASK, it.getString("key"), task?.optString("title") ?: it.optString("title"), if (task == null) "" else "${it.optLong("taskId")}", it.getString("target"))
+            }
+            val asking = asks.mapTo(HashSet()) { it.thing }
+            val work = tasks.values.mapNotNull { task ->
+                val id = "${task.optLong("id")}"
+                val view = task.optJSONObject("view")
+                if (view == null || !view.optBoolean("live") || id in asking) return@mapNotNull null
+                val title = task.optString("title")
+                if (view.optString("tone") == "red") Item(From.BOT, State.ASK, "stuck:$id", title, id, step = "卡住了")
+                else Item(From.BOT, State.RUN, "task:$id", title, id, step = step(view))
+            }
+            val results = rows("cards").filter { it.optString("kind") == "done" && it.isNull("outcome") && it.optLong("taskId") in tasks }.map {
+                val task = tasks.getValue(it.optLong("taskId"))
+                val said = task.optJSONObject("report")?.optString("status").orEmpty()
+                Item(From.BOT, if (said.isEmpty() || said == "done") State.DONE else State.BAD, "done:${it.getLong("id")}", task.optString("title"),
+                    "${it.optLong("taskId")}", "card-${it.getLong("id")}", at = it.optLong("at"))
+            }
+            return asks + work + results
         }
 
-        /** Results that need nothing from the user. One whose task went on since is over: the list of tasks has only the newest round. Work that waits to be merged is in `waiting`, and merged work was tapped by the user. */
-        @JvmStatic fun done(overview: JSONObject): List<Done> {
-            if (!matches(overview)) return emptyList()
-            val tasks = overview.optJSONArray("tasks")
-            val status = (0 until (tasks?.length() ?: 0)).mapNotNull { tasks!!.optJSONObject(it) }
-                .associate { it.optLong("id") to it.optJSONObject("report")?.optString("status").orEmpty() }
-            val cards = overview.optJSONArray("cards") ?: return emptyList()
-            return (0 until cards.length()).mapNotNull { cards.optJSONObject(it) }
-                .filter { it.optString("kind") == "done" && it.isNull("outcome") && it.optLong("taskId") in status }
-                .map {
-                    val id = it.getLong("id")
-                    val well = status[it.optLong("taskId")].orEmpty().let { said -> said.isEmpty() || said == "done" }
-                    val project = if (it.isNull("project")) "Bot" else it.optString("project")
-                    Done(Waiting("done:$id", "card-$id", "${it.optString("title")} · $project", (if (well) "✓ " else "没做完：") + it.optString("headline")), it.optLong("at"), well)
-                }
-        }
-
-        /** Active Bot tasks (or the Bot replying) mapped from `task.view` for the live lockscreen card and Super Island. */
-        @JvmStatic fun live(hostId: String, overview: JSONObject): List<AgentStatus.LiveAgent> {
-            if (!matches(overview)) return emptyList()
-            val tasks = overview.optJSONArray("tasks")
-            val out = ArrayList<AgentStatus.LiveAgent>()
-            if (tasks != null) {
-                for (i in 0 until tasks.length()) {
-                    val t = tasks.optJSONObject(i) ?: continue
-                    val view = t.optJSONObject("view") ?: continue
-                    if (!view.optBoolean("live", false)) continue
-                    val status = when (view.optString("tone")) {
-                        "amber", "red" -> "blocked"
-                        "blue", "grey" -> "working"
-                        else -> continue
-                    }
-                    val title = t.optString("title").trim().ifEmpty { "一件事" }
-                    val stateName = view.optString("name").trim()
-                    val plan = view.optJSONArray("plan")
-                    val count = plan?.length() ?: 0
-                    val done = (0 until count).count { plan!!.optJSONObject(it)?.optString("state") == "done" }
-                    val stepTag = if (count > 1) "$done/$count" else ""
-                    val extras = buildList {
-                        if (stateName.isNotEmpty() && stateName != "在做") add(stateName)
-                        if (stepTag.isNotEmpty()) add(stepTag)
-                    }
-                    val label = if (extras.isEmpty()) "Bot · $title" else "Bot · $title（${extras.joinToString(" · ")}）"
-                    out.add(AgentStatus.LiveAgent(label, "bot", status, hostId))
-                }
-            }
-            if (out.isEmpty() && overview.optBoolean("busy", false)) {
-                out.add(AgentStatus.LiveAgent("Bot · 正在回复", "bot", "working", hostId))
-            }
-            return out
+        /** The step it is at, counted like the steps on the page of the task. */
+        private fun step(view: JSONObject): String {
+            val plan = view.optJSONArray("plan")
+            val at = (0 until (plan?.length() ?: 0)).indexOfFirst { plan!!.getJSONObject(it).optString("state") in setOf("now", "wait") }
+            return if (at < 0) view.optString("name") else "第 ${at + 1}/${plan!!.length()} 步"
         }
     }
 
@@ -98,7 +74,8 @@ internal class BotWatch(private val remote: Remote) {
                 .put("params", JSONObject()).toString() + "\n").toByteArray())
             out.flush()
             // The first line answers the request. Read the state after it, so no change falls in between.
-            while (skipLine(input)) changed()
+            // Several changes at once are one read.
+            while (skipLine(input)) if (input.available() == 0) changed()
         } finally {
             ch.disconnect()
         }

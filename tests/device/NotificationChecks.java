@@ -20,8 +20,8 @@ import org.json.JSONObject;
 /** Disposable CI AVD only. A foreground post surviving Home is not remote push delivery. */
 final class NotificationChecks {
   private static final String ID = "heeler-ci-local-event";
-  private static final String TEXT = "Heeler CI 033 · 已完成";
-  private static final String SWITCH = "document.querySelector('[aria-label=运行时状态通知]').getAttribute('aria-checked')";
+  private static final String TEXT = "Heeler CI 033";
+  private static final String SWITCH = "document.querySelector('[aria-label=做完或出错]').getAttribute('aria-checked')";
 
   private static <T> T await(String description, Supplier<T> probe) {
     long until = SystemClock.elapsedRealtime() + 20_000;
@@ -156,16 +156,16 @@ final class NotificationChecks {
     NotificationManager manager = main.getSystemService(NotificationManager.class);
     if (Build.VERSION.SDK_INT != 35 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))
         || manager.areNotificationsEnabled() || active(manager) != null
-        || !"true".equals(t.eval("!demo && !hosts.length && !!document.querySelector('.welcome') && localStorage.notify == null")))
+        || !"true".equals(t.eval("!demo && !hosts.length && !!document.querySelector('.welcome')")))
       throw new AssertionError("Requires a fresh Android 15 CI AVD");
     AccessibilityServiceInfo service = ui.getServiceInfo();
     int originalFlags = service.flags;
     boolean shade = false;
     try {
       t.eval("notificationSettings()");
-      t.named("运行时状态通知");
+      t.named("做完或出错");
       deny(ui);
-      t.waitFor("!requestingNotifications && !Android.notificationsAllowed(false) && localStorage.notify == null && "
+      t.waitFor("!requestingNotifications && !Android.notificationsAllowed() && "
         + SWITCH + " === 'false'");
       if (manager.areNotificationsEnabled() || active(manager) != null)
         throw new AssertionError("Notification enabled despite denial");
@@ -173,13 +173,13 @@ final class NotificationChecks {
 
       // Revoking this grant would kill instrumentation. CI destroys this AVD after the test.
       ui.grantRuntimePermission(main.getPackageName(), Manifest.permission.POST_NOTIFICATIONS);
-      t.waitFor("Android.notificationsAllowed(false)");
-      t.named("运行时状态通知");
-      t.waitFor("!requestingNotifications && localStorage.notify === '1' && " + SWITCH + " === 'true'");
+      t.waitFor("Android.notificationsAllowed()");
+      t.named("做完或出错");
+      t.waitFor("!requestingNotifications && " + SWITCH + " === 'true'");
       waitWindow(t, true);
-      t.eval("call('notify',{id:" + JSONObject.quote(ID) + ",text:" + JSONObject.quote(TEXT) + "});true");
+      t.eval("call('notify',{id:" + JSONObject.quote(ID) + ",status:'done',title:" + JSONObject.quote(TEXT) + "});true");
       Notification n = await("foreground bridge notification", () -> active(manager));
-      if (!AgentStatus.ALERT_CHANNEL.equals(n.getChannelId()) || !TEXT.equals(String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TEXT)))
+      if (!NoticeCenter.ALERT_CHANNEL.equals(n.getChannelId()) || !TEXT.equals(String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TITLE)))
           || n.visibility != Notification.VISIBILITY_PUBLIC || (n.flags & Notification.FLAG_AUTO_CANCEL) == 0
           || n.contentIntent == null || !main.getPackageName().equals(n.contentIntent.getCreatorPackage()))
         throw new AssertionError("Unexpected notification payload or PendingIntent");
@@ -198,8 +198,8 @@ final class NotificationChecks {
       shade = false;
       await("System UI auto-cancel", () -> active(manager) == null ? Boolean.TRUE : null);
       t.waitFor("!document.hidden && " + SWITCH + " === 'true'");
-      t.named("运行时状态通知");
-      t.waitFor("localStorage.notify === '0' && " + SWITCH + " === 'false'");
+      t.named("做完或出错");
+      t.waitFor("" + SWITCH + " === 'false'");
     } finally {
       service.flags = originalFlags;
       ui.setServiceInfo(service);
@@ -208,9 +208,9 @@ final class NotificationChecks {
         ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
         SystemClock.sleep(1000);
       }
-      t.eval("localStorage.removeItem('notify');welcome()");
+      t.eval("Android.setNotice('agentDone',true);welcome()");
     }
-    t.waitFor("document.querySelector('.welcome') && localStorage.notify == null");
+    t.waitFor("document.querySelector('.welcome')");
     t.pass("Foreground local notification survived Home, opened Heeler and auto-cancelled");
   }
 }

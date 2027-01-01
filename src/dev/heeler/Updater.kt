@@ -76,10 +76,10 @@ internal class Updater(private val context: Activity, private val progress: (Str
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
             clean(context)
-            AgentStatus.ensureChannels(context)
+            NoticeCenter.ensureChannels(context)
             val open = PendingIntent.getActivity(context, 0, Intent(context, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
             val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            context.getSystemService(NotificationManager::class.java).notify("update".hashCode(), Notification.Builder(context, AgentStatus.ALERT_CHANNEL)
+            context.getSystemService(NotificationManager::class.java).notify("update".hashCode(), Notification.Builder(context, NoticeCenter.ALERT_CHANNEL)
                 .setSmallIcon(R.drawable.heeler).setContentTitle("Heeler 更新好了").setContentText("现在是 $version，点这里打开").setContentIntent(open).setAutoCancel(true).build())
         }
     }

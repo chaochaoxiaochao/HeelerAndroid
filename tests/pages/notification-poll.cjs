@@ -19,7 +19,7 @@ withFixturePage(async page=>{
     Object.defineProperty(document,'hidden',{get:()=>hidden,configurable:true});
     window.Android={call(n,op,request){
       const args=JSON.parse(request);
-      if(op==='notify'){posts.push(args.text);return reply(n,true);}
+      if(op==='notify'){posts.push(args.status);return reply(n,true);}
       if(op==='exec')return reply(n,args.cmd.includes('list-panes')?'__HERDR__\n':'');
       if(op==='rpc'&&args.method==='session.snapshot'){
         reads++;
@@ -31,7 +31,6 @@ withFixturePage(async page=>{
       reply(n,null,'unexpected method '+op);
     }};
     demo=false;
-    localStorage.notify='1';
     hosts=[host];nav.hidden=false;
     async function tick(next,background,nextSeq=seq,nextDoneSeq=doneSeq){
       hidden=background;
@@ -52,14 +51,13 @@ withFixturePage(async page=>{
     await tick('working',false,10,0);
     await tick('idle',false,11,11);
     await tick('idle',false,11,11);
-    localStorage.notify='0';
-    await tick('done',false);
     return records;
   });
   console.log(JSON.stringify(events,null,2));
-  assert.deepEqual(events.map(e=>e.reads),[1,1,1,2,3,4,5,6,7,8,9]);
-  assert.deepEqual(events.map(e=>e.seen),['running','running','running','done','done','blocked','error','working','idle','idle','done']);
-  assert.deepEqual(events.map(e=>e.posts.length),[0,0,0,1,0,1,1,0,1,0,0]);
+  assert.deepEqual(events.map(e=>e.reads),[1,1,1,2,3,4,5,6,7,8]);
+  assert.deepEqual(events.map(e=>e.seen),['running','running','running','done','done','blocked','error','working','idle','idle']);
+  assert.deepEqual(events.map(e=>e.posts.length),[0,0,0,1,0,1,1,0,1,0]);
+  assert.deepEqual(events.flatMap(e=>e.posts),['done','blocked','error','done']);
   console.log('PASS foreground-only control without an SSH subscription: two hidden polls skipped, only last state notified on resume');
-  console.log('PASS foreground blocked, done and error transitions, duplicate suppression, opt-out');
+  console.log('PASS foreground blocked, done and error transitions, duplicate suppression');
 }).catch(e=>{ console.error(e); process.exitCode=1; });

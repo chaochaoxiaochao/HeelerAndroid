@@ -94,6 +94,12 @@ class Main : Activity() {
         }
     }
 
+    /** Connections the user answered a question for, and how many calls each is at. */
+    private val asked: MutableSet<Remote> = ConcurrentHashMap.newKeySet()
+    private val calls = ConcurrentHashMap<Remote, Int>()
+    /** Terminals of Herdr. They go on at the host and can be attached again. */
+    private val attached: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     @JvmField
     val hostManager: HostConnectionManager<Remote> = HostConnectionManager(
         runtime = object : HostSessionRuntime<Remote> {
@@ -113,6 +119,7 @@ class Main : Activity() {
                     throw e
                 }
                 signIn.finish(true)
+                if (signIn.asked) asked.add(r)
                 try {
                     r.init(h.optString("sock"))
                 } catch (e: Exception) {
@@ -127,8 +134,13 @@ class Main : Activity() {
             override fun isAlive(session: Remote): Boolean = session.session.isConnected
 
             override fun disconnect(session: Remote) {
+                asked.remove(session)
                 session.cancel()
             }
+
+            override fun mayRelease(hostId: String, session: Remote): Boolean =
+                // A sign-in that asked the user, a shell of its own, and work on its way end with the connection.
+                session !in asked && calls[session] == null && terminals.none { (tid, term) -> term.owner === session && tid !in attached }
 
             override fun jumpHostId(hostId: String): String = try {
                 if (prefs.contains("h$hostId")) host(hostId).optString("jump") else ""
@@ -308,7 +320,7 @@ class Main : Activity() {
         ConnLog.init(this)
         // An update that a crash cut off starts over.
         Updater.begin(this)
-        AgentStatus.ensureChannels(this)
+        NoticeCenter.ensureChannels(this)
         PushService.resumeEnabled(this)
         if (bundle == null && AgentNotification.isTap(intent)) pendingAgentTap = intent
         PushService.cancelReplayNotices(this)
@@ -465,11 +477,14 @@ class Main : Activity() {
 
     private inline fun <T> withRemote(id: String, block: (Remote) -> T): T {
         val r = remote(id)
+        calls.merge(r, 1, Int::plus)
         return try {
             block(r)
         } catch (e: Exception) {
             hostManager.reportCallFailure(id, r, e)
             throw e
+        } finally {
+            calls.computeIfPresent(r) { _, n -> if (n > 1) n - 1 else null }
         }
     }
 
@@ -494,6 +509,8 @@ class Main : Activity() {
         private val saved: JSONObject = savedAnswers(id)
         private val fromSaved = HashSet<String>()
         private val toSave = JSONObject()
+        @Volatile var asked = false
+            private set
 
         override fun ask(
             name: String?,
@@ -510,6 +527,7 @@ class Main : Activity() {
             if (visible && known != null && known.length() == prompts.size && fromSaved.add(question)) {
                 return Array(prompts.size) { i -> known.optString(i) }
             }
+            asked = true
             val request = signInSerial.incrementAndGet()
             val reply = CompletableFuture<JSONObject?>()
             signIns[request] = reply
@@ -612,6 +630,7 @@ class Main : Activity() {
                 throw e
             }
             signIn.finish(true)
+            if (signIn.asked) asked.add(r)
             r.init(h.optString("sock"))
             synchronized(hostTickets) {
                 requireCurrent(id, ticket)
@@ -776,6 +795,7 @@ class Main : Activity() {
                 } else {
                     Remote.Terminal.Encoder { bytes, len -> NativePty.encode(bytes, len) }
                 }
+                if (preFiltered) attached.add(t)
                 terminals[t] = term
                 pool.execute {
                     var reason = "Disconnected"
@@ -827,6 +847,7 @@ class Main : Activity() {
                         val sessionLost = !owner.session.isConnected || hostManager.activeSession(id) !== owner
                         if (sessionLost) hostManager.reportTransportLost(id, owner, reason)
                         terminals.remove(t, term)
+                        attached.remove(t)
                         emit("ended", t, reason, sessionLost)
                     }
                 }
@@ -887,94 +908,31 @@ class Main : Activity() {
                 )
                 true
             }
-            "alertChannelSettings" -> {
-                AgentStatus.ensureChannels(this)
-                startActivity(
-                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                        .putExtra(Settings.EXTRA_CHANNEL_ID, AgentStatus.ALERT_CHANNEL)
-                )
-                true
-            }
-            "liveChannelSettings" -> {
-                AgentStatus.ensureChannels(this)
-                startActivity(
-                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                        .putExtra(Settings.EXTRA_CHANNEL_ID, AgentStatus.LIVE_CHANNEL)
-                )
-                true
-            }
-            "agentStatus" -> {
-                synchronized(hostTickets) {
-                    if (!closed) AgentStatus.update(this, p)
-                }
-                true
-            }
             "testNotify" -> {
-                AgentStatus.ensureChannels(this)
-                val delayMs = p.optLong("delayMs", 3000L).coerceIn(0L, 10000L)
-                val title = p.optString("title").ifEmpty { "project_code · pi" }
-                val text = p.optString("text").ifEmpty { "已完成（测试弹窗）" }
                 val ctx = applicationContext
+                val open = PendingIntent.getActivity(
+                    ctx, 9,
+                    Intent(ctx, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                    PendingIntent.FLAG_IMMUTABLE
+                )
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    val open = PendingIntent.getActivity(
-                        ctx, 9,
-                        Intent(ctx, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                        PendingIntent.FLAG_IMMUTABLE
-                    )
-                    ctx.getSystemService(NotificationManager::class.java).notify(
-                        "test_alert".hashCode(),
-                        Notification.Builder(ctx, AgentStatus.ALERT_CHANNEL)
-                            .setSmallIcon(R.drawable.ic_stat_heeler)
-                            .setColor(AgentStatus.accentColor("done"))
-                            .setContentTitle(title)
-                            .setContentText(text)
-                            .setGroup("heeler_alerts")
-                            .setCategory(Notification.CATEGORY_MESSAGE)
-                            .setVisibility(Notification.VISIBILITY_PUBLIC)
-                            .setAutoCancel(true)
-                            .setContentIntent(open)
-                            .build()
-                    )
-                }, delayMs)
+                    ctx.getSystemService(NotificationManager::class.java)
+                        .notify("test".hashCode(), NoticeCenter.builder(ctx, NoticeRules.State.DONE, "测试通知", "能看到这条，就说明通知是好的", open).build())
+                }, 3000)
                 true
             }
+            // What the page saw change, for hosts that do not push. The rules are the same as for those that do.
             "notify" -> {
-                val isTest = p.optBoolean("test")
-                if (!isTest && p.optString("backend") == "herdr" && PushService.covers(this, p.optString("host"))) {
+                val host = p.optString("host")
+                val item = NoticeCenter.agent(p.optString("status"), id, p.optString("title"), p.optString("pane"))
+                if (item == null || p.optString("backend") == "herdr" && PushService.covers(this, host) ||
+                    !NoticeCenter.allowed(this) || !NoticeRules.alerts(host, item, NoticeCenter.settings(this), NoticeCenter.looking())) {
                     false
                 } else {
-                    AgentStatus.ensureChannels(this)
-                    val contentIntent = if (isTest) {
-                        PendingIntent.getActivity(
-                            this, 9,
-                            Intent(this, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                            PendingIntent.FLAG_IMMUTABLE
-                        )
-                    } else {
-                        AgentNotification.open(this, key, p, null)
-                    }
                     val manager = getSystemService(NotificationManager::class.java)
                     val noteId = id.hashCode()
-                    val alreadyUnread = !isTest && manager.activeNotifications.any { it.tag == null && it.id == noteId }
-                    val builder = Notification.Builder(this, AgentStatus.ALERT_CHANNEL)
-                        .setSmallIcon(R.drawable.ic_stat_heeler)
-                        .setColor(AgentStatus.accentColor(
-                            when {
-                                p.optString("text").contains("等待") || p.optString("text").contains("出错") -> "blocked"
-                                p.optString("text").contains("完成") -> "done"
-                                else -> "idle"
-                            }
-                        ))
-                        .setContentTitle(p.optString("title").ifEmpty { "Heeler" })
-                        .setContentText(p.getString("text"))
-                        .setGroup("heeler_alerts")
-                        .setCategory(Notification.CATEGORY_MESSAGE)
-                        .setVisibility(Notification.VISIBILITY_PUBLIC)
-                        .setAutoCancel(true)
-                        .setContentIntent(contentIntent)
-                    if (alreadyUnread) builder.setOnlyAlertOnce(true)
+                    val builder = NoticeCenter.alert(this, item, AgentNotification.open(this, key, p, null)).setGroup("heeler_alerts")
+                    if (manager.activeNotifications.any { it.tag == null && it.id == noteId }) builder.setOnlyAlertOnce(true)
                     manager.notify(noteId, builder.build())
                     true
                 }
@@ -1119,50 +1077,20 @@ class Main : Activity() {
         fun pushState(id: String): String = PushService.state(this@Main, id)
 
         @JavascriptInterface
-        fun notificationsAllowed(summary: Boolean): Boolean {
-            val manager = getSystemService(NotificationManager::class.java)
-            val channel = manager.getNotificationChannel(if (summary) "activity" else AgentStatus.ALERT_CHANNEL)
-            return manager.areNotificationsEnabled() &&
-                (channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE)
-        }
+        fun notificationsAllowed(): Boolean = NoticeCenter.allowed(this@Main)
+
+        /** What is on the page: the bot or an agent of a host, and which task or pane. Without a host neither. */
+        @JavascriptInterface
+        fun look(host: String?, from: String?, thing: String?) = NoticeCenter.look(host.orEmpty(), from.orEmpty(), thing.orEmpty())
 
         @JavascriptInterface
-        fun setLiveAgents(raw: String?) {
-            if (!closed) {
-                AgentStatus.setForegroundItems(raw)
-                PushService.updateLiveFromForeground(this@Main, AgentStatus.currentForegroundItems())
-            }
-        }
+        fun noticeSettings(): String = NoticeCenter.settingsJson(this@Main)
 
         @JavascriptInterface
-        fun setBotLive(hostId: String?, rawOverview: String?) {
-            if (closed || hostId.isNullOrEmpty()) return
-            val items = if (rawOverview.isNullOrBlank()) emptyList() else try {
-                BotWatch.live(hostId, JSONObject(rawOverview))
-            } catch (_: Exception) {
-                emptyList()
-            }
-            AgentStatus.setForegroundBotItems(hostId, items)
-            PushService.updateBotLiveFromForeground(this@Main, hostId, items)
-        }
-
-        @JavascriptInterface
-        fun notifyDone(): Boolean = AgentStatus.isNotifyDoneEnabled(this@Main)
-
-        @JavascriptInterface
-        fun setNotifyDone(enabled: Boolean) {
-            if (!closed) AgentStatus.setNotifyDoneEnabled(this@Main, enabled)
-        }
-
-        @JavascriptInterface
-        fun superIsland(): Boolean = AgentStatus.isSuperIslandEnabled(this@Main)
-
-        @JavascriptInterface
-        fun setSuperIsland(enabled: Boolean) {
-            if (!closed) {
-                AgentStatus.setSuperIslandEnabled(this@Main, enabled)
-                PushService.refreshOngoing()
-            }
+        fun setNotice(name: String?, on: Boolean) {
+            if (closed || name.isNullOrEmpty()) return
+            NoticeCenter.set(this@Main, name, on)
+            PushService.refreshOngoing()
         }
 
         @JavascriptInterface
@@ -1184,7 +1112,7 @@ class Main : Activity() {
         @JavascriptInterface
         fun alertChannelHeadsUp(): Boolean {
             val manager = getSystemService(NotificationManager::class.java)
-            val channel = manager.getNotificationChannel(AgentStatus.ALERT_CHANNEL)
+            val channel = manager.getNotificationChannel(NoticeCenter.ALERT_CHANNEL)
             return channel == null || channel.importance >= NotificationManager.IMPORTANCE_HIGH
         }
 
@@ -1541,7 +1469,7 @@ class Main : Activity() {
 
     override fun onStart() {
         super.onStart()
-        PushService.setAppForeground(true)
+        NoticeCenter.visible = true
         PushService.cancelReplayNotices(this)
         if (!closed) hostManager.onForeground(NetworkMonitor.isOnline())
     }
@@ -1552,7 +1480,7 @@ class Main : Activity() {
     }
 
     override fun onStop() {
-        PushService.setAppForeground(false)
+        NoticeCenter.visible = false
         if (!closed) hostManager.onBackground()
         super.onStop()
     }
@@ -1598,7 +1526,6 @@ class Main : Activity() {
             hostTickets.clear()
         }
         NetworkMonitor.removeListener(networkListener)
-        AgentStatus.update(this, null)
         scanner?.finish("")
         preview?.dismiss()
         signIns.values.forEach { it.complete(null) }

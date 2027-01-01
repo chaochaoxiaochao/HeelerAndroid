@@ -1,6 +1,6 @@
 // The real app on the emulator, over real SSH, with the real service, Herdr and Pi. Only the models are scripted.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -211,14 +211,20 @@ try {
     await phone.see(T("task-page"));
   });
   await show("done-notice", async () => {
-    // The app is in the background when the work is done: the phone tells it once, and a tap leads to the result.
+    // What the phone tells, in the order a user meets it: elsewhere in the app, in the background, and in the chat itself.
     mayNotify = /POST_NOTIFICATIONS: granted=true/.test(shell("dumpsys package " + APP));
     shell("pm grant " + APP + " android.permission.POST_NOTIFICATIONS");
-    const told = () => shell("dumpsys notification --noredact").split("NotificationRecord(").slice(1).filter((x) => x.includes("pkg=" + APP) && x.includes("贺卡做好了")).length;
+    const posted = () => shell("dumpsys notification --noredact").split("NotificationRecord(").slice(1).filter((x) => x.includes("pkg=" + APP));
+    const told = () => posted().filter((x) => x.includes("tag=bot:") && x.includes("生日贺卡") && x.includes("Bot · 做好了")).length;
+    const chip = () => posted().find((x) => x.includes("channel=agent_live"))?.match(/android\.shortCriticalText=String \((.*?)\)/)?.[1] ?? "";
+    // The step as the page of the task marks it. A new round has the usual steps until its agent names its own.
+    const onPage = async () => { const { plan } = (await w.task("生日贺卡")).view, at = plan.findIndex((step) => ["now", "wait"].includes(step.state)); return at < 0 ? null : `第 ${at + 1}/${plan.length} 步`; };
+    const sameStep = async (what) => { let seen; await until(what, async () => { seen = [chip(), await onPage()]; return seen[0] !== "" && seen[0] === seen[1]; }, 15_000).catch((e) => { throw new Error(e.message + ": top of the screen and page " + JSON.stringify(seen)); }); console.log(what + ": " + seen[0]); };
+    const again = async (text) => { hold("生日贺卡"); await w.call("task.message", { id: (await w.task("生日贺卡")).id, text, key: text }); await until("it goes on", async () => (await w.task("生日贺卡"))?.status === "running"); };
     await phone.back();
     hold("生日贺卡");
     await phone.say("给妈妈做张贺卡");
-    await until("it is at work", async () => (await w.task("生日贺卡"))?.status === "running");
+    await until("it is at its last step", async () => (await w.task("生日贺卡"))?.at === 1, 60_000);
     // Notices need the user's own Herdr session as well. This one lives in the temporary home, and only there.
     assert.ok(w.vars.HOME === w.home && !Object.keys(w.vars).some((key) => key.startsWith("HERDR_")), "never the user's own Herdr");
     herdr = spawn("herdr", ["server"], { env: w.vars, cwd: w.home, stdio: "ignore" });
@@ -226,18 +232,36 @@ try {
     subscribed = true;
     await phone.eval((id) => call("pushSubscribe", { id }), HOST);
     await until("the service follows", async () => await phone.eval((id) => Android.pushState(id), HOST) === "online", 60_000);
-    await sleep(4000);
-    shell("input keyevent KEYCODE_HOME");
+    await until("the step is the one on its page", () => chip() === "第 2/2 步", 15_000);
+    // The app is open on another page: it is told all the same, and shown for a moment where progress is.
+    await phone.eval(() => go(0));
     await sleep(1500);
     assert.equal(told(), 0);
     go("生日贺卡");
+    await until("told while the app is open elsewhere", () => told() === 1, 60_000);
+    // The notice is posted first, the top of the screen right after it.
+    const since = Date.now();
+    await until("the result at the top of the screen", () => chip() === "✓ 做好了", 3000);
+    console.log("the result was at the top of the screen " + (Date.now() - since) + " ms after the notice was seen");
+    await until("the top of the screen is free again", () => chip() === "", 12_000);
+    assert.equal(told(), 1, "the notice stays");
+    // It goes on: the result of the earlier round is no news any more.
+    await again("字大一点");
+    await until("the old notice is gone", () => told() === 0, 15_000);
+    await sameStep("progress of the next round");
+    shell("input keyevent KEYCODE_HOME");
+    await sleep(1500);
+    // Herdr's stream breaks. The bot does not need it.
+    try { pc.run(`pkill -f -- '-- [w]atch .*${w.home}'`); } catch { /* the signal can end this command as well */ }
+    go("生日贺卡");
     await until("the phone tells it", () => told() === 1, 60_000);
-    await sleep(4000);
+    await sleep(8000);
     assert.equal(told(), 1, "once");
+    await until("Herdr's stream is back over the same connection", async () => await phone.eval((id) => Android.pushState(id), HOST) === "online", 40_000);
     shell("cmd statusbar expand-notifications");
     await sleep(1200);
     await phone.shot("19-done-notice");
-    await phone.tapSystem("the notification", (x) => x.text.includes("贺卡做好了"));
+    await phone.tapSystem("the notification", (x) => x.text.includes("Bot · 做好了"));
     await phone.attach();
     await phone.see(card("生日贺卡", "card-done") + " .botDone", "✓", 30_000);
     await phone.shot("19-done-opened");
@@ -252,6 +276,46 @@ try {
       await sleep(1000);
       return !left.length && mood === "idle"; // green for a moment after the last one was seen
     }, 40_000);
+    // Done while the user looks at the chat: nothing pops up, now or later.
+    await until("seen in the app, gone from the shade", () => told() === 0, 10_000);
+    await again("再加一朵花");
+    await sameStep("progress of the third round");
+    go("生日贺卡");
+    await until("it is done", async () => (await w.task("生日贺卡"))?.status === "done", 60_000);
+    await sleep(4000);
+    assert.deepEqual([told(), chip()], [0, ""]);
+    shell("input keyevent KEYCODE_HOME");
+    await sleep(4000);
+    assert.equal(told(), 0, "not told afterwards either");
+    // An agent in a terminal of the user's own: it is told through Herdr, has its own switches, and is never at the top of the screen.
+    const own = (...args) => execFileSync("herdr", args, { env: w.vars, cwd: w.home, encoding: "utf8" });
+    const pane = JSON.parse(own("workspace", "create", "--cwd", w.home, "--label", "ranking")).result.root_pane.pane_id;
+    const is = async (state) => { own("pane", "report-agent", pane, "--source", "fixture", "--agent", "codex", "--state", state); await sleep(1200); };
+    const agentSays = (words) => posted().filter((x) => x.includes("tag=push:") && x.includes("终端 Agent · " + words)).length;
+    await is("working");
+    await sleep(3000);
+    assert.deepEqual([agentSays(""), chip()], [0, ""], "work in a terminal is not shown");
+    await is("blocked");
+    await until("it asks", () => agentSays("等你回应") === 1, 20_000);
+    assert.equal(chip(), "");
+    await is("working"); await is("idle");
+    await until("it is done", () => agentSays("做好了") === 1, 20_000);
+    shell("cmd statusbar expand-notifications");
+    await sleep(1200);
+    await phone.shot("20-agent-notice");
+    shell("cmd statusbar collapse");
+    // Its switch is not the bot's.
+    await phone.eval(() => Android.setNotice("agentDone", false));
+    shell("am start -n " + APP + "/.Main");
+    await phone.eval((id, pane) => Android.clearPaneNotice(id, pane, ""), HOST, pane);
+    await until("seen in the app, gone from the shade", () => agentSays("") === 0, 10_000);
+    shell("input keyevent KEYCODE_HOME");
+    await sleep(1500);
+    await is("working"); await is("idle");
+    await sleep(5000);
+    assert.equal(agentSays("做好了"), 0, "switched off");
+    await is("working"); await is("blocked");
+    await until("asking is still on", () => agentSays("等你回应") === 1, 20_000);
   });
   assert.deepEqual(phone.errors, []);
 } catch (e) {
@@ -260,6 +324,7 @@ try {
   if (w) console.error(w.log().slice(-1500));
   process.exitCode = 1;
 } finally {
+  try { await phone.eval(() => Android.setNotice("agentDone", true)); } catch { /* the app is gone */ }
   if (subscribed) try { await phone.eval((id) => call("pushUnsubscribe", { id }), HOST); } catch (e) { console.error("still subscribed: " + e.message); process.exitCode = 1; }
   await phone.removeHost();
   phone.leave();

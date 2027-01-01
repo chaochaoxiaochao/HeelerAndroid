@@ -88,7 +88,6 @@ fs.mkdirSync(output, { recursive: true });
     await click("系统语音识别");
     await click("返回");
     await click("通知");
-    await click("运行时状态通知");
     await click("返回");
     await click("GitHub");
     assert.equal(await p.locator('nav button[aria-label="GitHub"]').count(), 1);
@@ -109,12 +108,11 @@ fs.mkdirSync(output, { recursive: true });
         face(),
         +localStorage.size,
         localStorage.chatOffset,
-        localStorage.notify,
         localStorage.voiceInput,
         themeName(),
         appearanceTheme(false),
       ]),
-      [["diff", "group", "cwd", "kind"], "IBM Plex Mono", 9, "-1", "1", "1", "Default", "Solarized"],
+      [["diff", "group", "cwd", "kind"], "IBM Plex Mono", 9, "-1", "1", "Default", "Solarized"],
     );
     await click("设置", "nav");
     await click("外观");

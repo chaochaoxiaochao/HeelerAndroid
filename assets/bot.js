@@ -275,7 +275,6 @@ async function readBotOnce(h, b) {
   b.mismatch = overview.protocol === BOT_PROTOCOL ? "" : (overview.protocol || 0) > BOT_PROTOCOL ? "app" : "computer";
   if (b.mismatch) {
     Object.assign(b, { version: overview.version, error: "", loaded: true, tasks: [], decisions: [], cards: [], waiting: [], schedules: [], projects: [], messages: [], routes: [], mood: "off" });
-    window.Android?.setBotLive?.(h.id, "");
     if (botView?.host === h) { botView = null; render(); } else if (b.mismatch !== before && activeView() === "tab" && tab === 0) refresh();
     return;
   }
@@ -288,10 +287,6 @@ async function readBotOnce(h, b) {
   // The host answers now, or is through with it. Until then the words wait there, and its mood is "think".
   if (heard && b.said === heard && (overview.answering || overview.mood !== "think")) b.said = null;
   if (!seenNews(h)) keepSeen(h, b.cards.map(newsMark));
-  if (typeof window.Android?.setBotLive === "function") {
-    const payload = JSON.stringify({ protocol: overview.protocol, waiting: overview.waiting, tasks: overview.tasks, busy: !!overview.busy });
-    if (payload !== b.liveKey) { b.liveKey = payload; window.Android.setBotLive(h.id, payload); }
-  }
   if (chat && page.task) {
     b.taskChat = chat;
     // A task that went on has a new number; the page follows it.

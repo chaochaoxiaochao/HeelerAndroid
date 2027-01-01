@@ -209,6 +209,7 @@ jobs:
           KOTLIN_LIB="$(echo "${GRADLE_USER_HOME:-$HOME/.gradle}"/wrapper/dists/gradle-8.9-bin/*/gradle-8.9/lib)"
           KOTLIN_LIB="$KOTLIN_LIB" bash cpp/test-host.sh 2>&1 | tee build/ci/logs/jni.txt
           KOTLIN_LIB="$KOTLIN_LIB" bash tests/functional/host-session-test.sh 2>&1 | tee build/ci/logs/host-session.txt
+          KOTLIN_LIB="$KOTLIN_LIB" bash tests/functional/notice-rules-test.sh 2>&1 | tee build/ci/logs/notice-rules.txt
 
       - name: Check Kotlin subscription, heartbeat, reconnect and removal over OpenSSH
         run: |

@@ -318,7 +318,6 @@ function resetMode() {
 }
 function startDemo() {
   demo = true;
-  if (localStorage.agentStatus === "1") updateAgentStatus(true);
   resetMode();
   hosts = [
     ["Studio Mac", "studio-mac.local", 2022, 1, ["Herdr TUI", "Herdr Core", "Tmux", "Rex"]],
@@ -1560,48 +1559,18 @@ setInterval(async () => {
       if (meta) mount(meta, liveStatusControls(latest));
     }
   }
-  updateAgentStatus();
   refresh();
 }, 5500);
-let statusKey = "", statusTime = 0, liveSyncKey = "";
-function updateAgentStatus(force = false) {
-  if (!window.Android) return;
-  const hasLiveBridge = typeof window.Android.setLiveAgents === "function";
-  const summaryOn = localStorage.agentStatus === "1";
-  if (!force && !summaryOn && !hasLiveBridge) return;
-  const state = {hosts: 0, blocked: 0, running: 0, done: 0};
-  const live = [];
-  if (!demo) {
-    state.hosts = hosts.filter(h => h.online).length;
-    for (const pane of all()) {
-      if (!pane.agent) continue;
-      if (pane.status === "blocked") state.blocked++;
-      if (pane.status === "done") state.done++;
-      if (pane.status === "working" || pane.status === "running") state.running++;
-      if (["blocked", "working", "running", "done"].includes(pane.status)) {
-        live.push({
-          host: pane.host?.id || "",
-          label: typeof agentAlertTitle === "function" ? agentAlertTitle(pane)
-            : typeof agentAlertLabel === "function" ? agentAlertLabel(pane)
-            : pane.name || pane.kind || "Agent",
-          kind: pane.kind || "",
-          status: pane.status,
-        });
-      }
-    }
-  }
-  if (hasLiveBridge) {
-    const lk = JSON.stringify(live);
-    if (force || lk !== liveSyncKey) {
-      liveSyncKey = lk;
-      window.Android.setLiveAgents(lk);
-    }
-  }
-  if (!force && !summaryOn) return;
-  const summaryState = summaryOn ? state : {hosts: 0, blocked: 0, running: 0, done: 0};
-  const key = JSON.stringify(hasLiveBridge ? [summaryState, live] : summaryState);
-  if (!force && key === statusKey && Date.now() - statusTime < 45000) return;
-  statusTime = Date.now();
-  statusKey = key;
-  call("agentStatus", summaryState).catch(() => { statusKey = ""; });
+/** Tells the app what is on the page, so that nothing pops up about what the user is looking at. */
+let lookedAt = "";
+function tellLook() {
+  const bot = typeof botView !== "undefined" && botView, page = bot && botPage();
+  const look = demo ? [] : current?.host.parent ? [current.host.parent.id, "BOT", page?.page === "task" ? String(page.id) : ""]
+    : current?.agent ? [current.host.id, "AGENT", String(current.id)]
+    : bot && ["chat", "task"].includes(page?.page) ? [bot.host.id, "BOT", page.page === "task" ? String(page.id) : ""] : [];
+  const key = look.join("\n");
+  if (key === lookedAt) return;
+  lookedAt = key;
+  window.Android?.look?.(look[0] || "", look[1] || "", look[2] || "");
 }
+setInterval(tellLook, 500);

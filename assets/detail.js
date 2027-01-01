@@ -768,8 +768,6 @@ function markSeen(p) {
           const activeDot = $(".switcher .active .dot");
           if (activeDot) activeDot.style.color = color(p);
         } else if (!current) render();
-        if (typeof updateAgentStatus === "function" && localStorage.agentStatus === "1") updateAgentStatus(true);
-        else if (typeof window.Android?.setLiveAgents === "function" && typeof updateAgentStatus === "function") updateAgentStatus(false);
       }
     })
     .catch(() => {})

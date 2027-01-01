@@ -43,7 +43,7 @@ final class PushChecks {
         if (!tag.equals(entry.getTag()) || entry.getId()<=after) continue;
         Notification n=entry.getNotification();
         PendingIntent tap=n.contentIntent;
-        if (match[0]!=null || !AgentStatus.ALERT_CHANNEL.equals(n.getChannelId()) || n.visibility!=Notification.VISIBILITY_PUBLIC
+        if (match[0]!=null || !NoticeCenter.ALERT_CHANNEL.equals(n.getChannelId()) || n.visibility!=Notification.VISIBILITY_PUBLIC
             || (n.flags&Notification.FLAG_AUTO_CANCEL)==0 || tap==null || !tap.isActivity() || !tap.isImmutable()
             || !entry.getPackageName().equals(tap.getCreatorPackage())
             || !String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TITLE)).contains(title)
@@ -66,7 +66,7 @@ final class PushChecks {
       report="herdr pane report-agent "+id+" --source fixture --agent codex --state ";
     }
     PendingIntent alert(NotificationManager manager, String state, int after) {
-      String body = state.equals("blocked") ? "等待回应" : "已完成";
+      String body = state.equals("blocked") ? "终端 Agent · 等你回应" : "终端 Agent · 做好了";
       return notification(manager,"push:"+ID+":"+id+":"+state,after,"codex",body);
     }
     void open(DeviceChecks t, PendingIntent tap, String draft) throws Exception {

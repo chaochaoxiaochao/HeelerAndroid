@@ -32,6 +32,8 @@ interface HostSessionRuntime<S : Any> {
     fun disconnect(session: S)
     fun jumpHostId(hostId: String): String
     fun onStateChanged(hostId: String, snapshot: Snapshot)
+    /** Whether a connection can be closed in the background and made again later without the user noticing. */
+    fun mayRelease(hostId: String, session: S): Boolean = false
 }
 
 /**
@@ -44,6 +46,7 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
     private val policy: ReconnectPolicy = ReconnectPolicy.DEFAULT,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val randomUnit: () -> Double = { Random.nextDouble() },
+    private val releaseAfterMs: Long = 300_000L,
     private val log: (hostId: String, message: String) -> Unit = { _, _ -> }
 ) {
     private class HostEntry<S : Any>(policy: ReconnectPolicy) {
@@ -73,6 +76,7 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
     private val entries = LinkedHashMap<String, HostEntry<S>>()
     private var inBackground = false
     private var backgroundedAtMs = 0L
+    private var releaseTask: ScheduledFuture<*>? = null
     @Volatile
     private var shutdownFlag = false
 
@@ -231,9 +235,27 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
             inBackground = true
             backgroundedAtMs = clockMs()
             entries.values.forEach { it.sm.onBackgroundEntered() }
+            releaseTask = timerPool.scheduleWithFixedDelay({ runCatching { releaseUnused() } }, releaseAfterMs, releaseAfterMs, TimeUnit.MILLISECONDS)
             entered = true
         }
         if (entered) emitLog("*", "onBackground")
+    }
+
+    /** An idle connection still wakes the radio. Coming back dials again, as after any loss in the background. */
+    private fun releaseUnused() {
+        val live = synchronized(lock) { if (!inBackground) return; entries.mapNotNull { (id, entry) -> entry.liveSession?.let { id to it } } }
+        val kept = live.filterNot { (id, session) -> runCatching { runtime.mayRelease(id, session) }.getOrDefault(false) }.mapTo(HashSet()) { it.first }
+        // One that is kept needs the one it goes through.
+        kept.toList().forEach { kept += runCatching { runtime.jumpHostId(it) }.getOrDefault("") }
+        for ((id, session) in live) if (id !in kept) {
+            val plan = synchronized(lock) {
+                val entry = entries[id]
+                if (!inBackground || shutdownFlag || entry == null || entry.liveSession !== session) null
+                else buildPlanLocked(id, entry, entry.sm.onTransportLost(entry.liveConnGen, ""))
+            } ?: continue
+            emitLog(id, "released in the background")
+            execute(id, plan)
+        }
     }
 
     fun onForeground(networkOnline: Boolean = true) {
@@ -243,6 +265,8 @@ class HostConnectionManager<S : Any> @JvmOverloads constructor(
             awayMs = if (backgroundedAtMs > 0L) (clockMs() - backgroundedAtMs).coerceAtLeast(0L) else 0L
             inBackground = false
             backgroundedAtMs = 0L
+            releaseTask?.cancel(false)
+            releaseTask = null
             entries.map { (id, entry) ->
                 id to buildPlanLocked(id, entry, entry.sm.onForegroundReturned(awayMs, networkOnline))
             }

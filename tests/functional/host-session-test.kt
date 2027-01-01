@@ -45,7 +45,8 @@ object HostSessionTest {
         testManagerPauseAndDeleteTeardown()
         testManagerEmitsDiagnosticLogs()
         testManagerReportCallFailureDeadAndTimeout()
-        println("PASS HostConnectionManager (6/6)")
+        testManagerReleasesUnusedInBackground()
+        println("PASS HostConnectionManager (7/7)")
     }
 
     private fun testInitialConnectAndDedup() {
@@ -579,5 +580,37 @@ object HostSessionTest {
         } finally {
             mgr.shutdown()
         }
+    }
+
+    private fun testManagerReleasesUnusedInBackground() {
+        // "app" goes through "jump"; "busy" has work on its way; "idle" has nothing to do.
+        val closed = CopyOnWriteArrayList<String>()
+        val dials = AtomicInteger()
+        val runtime = object : HostSessionRuntime<String> {
+            override fun dial(hostId: String, registerCancel: CancelSink): DialOutcome<String> = DialOutcome("$hostId-${dials.incrementAndGet()}", "/h", "/s")
+            override fun probe(session: String) = true
+            override fun isAlive(session: String) = true
+            override fun disconnect(session: String) { closed += session.substringBefore('-') }
+            override fun jumpHostId(hostId: String) = if (hostId == "app") "jump" else ""
+            override fun onStateChanged(hostId: String, snapshot: Snapshot) {}
+            override fun mayRelease(hostId: String, session: String) = hostId != "busy" && hostId != "app"
+        }
+        val mgr = HostConnectionManager(runtime, releaseAfterMs = 80L)
+        try {
+            val hosts = listOf("jump", "app", "busy", "idle")
+            hosts.forEach { mgr.connect(it).get(3, TimeUnit.SECONDS) }
+            Thread.sleep(300)
+            checkEq(closed.toList(), emptyList<String>(), "nothing is closed while the app is open")
+            mgr.onBackground()
+            Thread.sleep(400)
+            checkEq(closed.toList(), listOf("idle"), "only what nobody uses")
+            checkEq(hosts.map { mgr.snapshot(it).phase }, listOf("connected", "connected", "connected", "backingOff"), "phases in the background")
+            checkEq(dials.get(), 4, "no dial in the background")
+            mgr.onForeground()
+            val until = System.nanoTime() + 3_000_000_000L
+            while (mgr.snapshot("idle").phase != "connected" && System.nanoTime() < until) Thread.sleep(20)
+            checkEq(mgr.snapshot("idle").phase, "connected", "back at once")
+            checkEq(dials.get(), 5, "one dial")
+        } finally { mgr.shutdown() }
     }
 }

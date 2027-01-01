@@ -233,6 +233,15 @@ class Remote @JvmOverloads @Throws(Exception::class) constructor(
         session.serverAliveCountMax = 3
     }
 
+    /**
+     * For a connection that mostly listens in the background. The host is heard from every minute, so the phone asks only when
+     * that stops, instead of waking its radio four times a minute.
+     */
+    fun quiet() {
+        session.serverAliveInterval = 100_000
+        session.serverAliveCountMax = 1
+    }
+
     fun setJump(jump: Proxy?) {
         activeJump = jump
         session.setProxy(jump)
@@ -473,13 +482,13 @@ class Remote @JvmOverloads @Throws(Exception::class) constructor(
     }
 
     class Terminal @Throws(Exception::class) constructor(
-        remote: Remote,
+        val owner: Remote,
         cmd: String,
         cols: Int,
         rows: Int
     ) {
         @JvmField
-        val ch: ChannelExec = remote.session.openChannel("exec") as ChannelExec
+        val ch: ChannelExec = owner.session.openChannel("exec") as ChannelExec
 
         @JvmField
         val out: OutputStream

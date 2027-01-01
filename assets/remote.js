@@ -215,14 +215,8 @@ function agentAlertTitle(p) {
   if (primary && kind && primary.toLowerCase() !== kind.toLowerCase()) return primary + " · " + kind;
   return primary || kind || "Agent";
 }
-function agentAlertBody(status) {
-  if (status === "blocked") return "等待回应 — 需要你确认";
-  if (status === "done") return "已完成";
-  if (status === "error") return "出错";
-  return agentStatusTitle(status);
-}
 function notifyIfNeeded(h, p, old) {
-  if (!p.agent || !old || localStorage.notify !== "1") return;
+  if (!p.agent || !old) return;
   const completedFocused =
     p.backend === "herdr" &&
     p.status === "idle" &&
@@ -237,14 +231,14 @@ function notifyIfNeeded(h, p, old) {
       ? p.status
       : "";
   if (!alertStatus) return;
-  if (alertStatus === "done" && localStorage.notifyDone === "0") return;
-  if (!document.hidden && typeof current !== "undefined" && current && current.key === p.key) return;
+  // Whether it is told is decided in one place, NoticeRules.kt.
+  tellLook();
   const payload = {
     id: p.key,
     backend: p.backend,
     host: h.id,
     title: agentAlertTitle(p),
-    text: agentAlertBody(alertStatus),
+    status: alertStatus,
     pane: String(p.id),
     kind: p.kind,
     terminal: String(p.terminal ?? ""),

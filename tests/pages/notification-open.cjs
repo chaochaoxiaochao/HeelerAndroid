@@ -93,11 +93,9 @@ withFixturePage(async page => {
   console.log("PASS ready once after welcome or both direct and jump inventories");
 
   const posted = await page.evaluate(async () => {
-    localStorage.notify = "1";
     fixture.snapshots.via.agents[0].agent_status = "done";
     fixture.tmuxState = fixture.core.status.state = "blocked";
     await inventory(hosts[1]);
-    localStorage.notify = "0";
     return fixture.posted.map(t => {
       const pane = hosts[1].items.find(p => p.key === t.id);
       return [t.host,t.backend,t.pane,t.kind,t.terminal,t.session,t.identity === targetID(pane)];
@@ -109,43 +107,28 @@ withFixturePage(async page => {
     ["via","core","t1","claude","t1","",true],
   ]);
 
-  // Verify iOS-aligned concise notification copy, Done toggle, and foreground suppression.
+  // The page tells what changed and what it shows. Whether it pops up is decided by NoticeRules.
   const alertChecks = await page.evaluate(async () => {
-    const first = fixture.posted[0];
-    const second = fixture.posted[1];
-    const copy = [first.title, first.text, second.title, second.text];
-    const beforeLen = fixture.posted.length;
-    localStorage.notify = "1";
-    localStorage.notifyDone = "0";
-    fixture.snapshots.direct.agents[0].agent_status = "done";
-    await inventory(hosts[0]);
-    const doneSuppressed = fixture.posted.length === beforeLen;
+    const [first, second] = fixture.posted, before = fixture.posted.length, looks = [];
+    const copy = [first.title, first.status, second.title, second.status];
+    window.Android.look = (...args) => looks.push(args);
     fixture.snapshots.direct.agents[0].agent_status = "blocked";
     await inventory(hosts[0]);
-    const blockedSent = fixture.posted.length === beforeLen + 1;
-    // Foreground suppression when already viewing that exact Agent.
+    const sent = fixture.posted.length - before;
     fixture.snapshots.direct.agents[0].agent_status = "working";
     await inventory(hosts[0]);
     openPane(hosts[0].items[0], "chat");
-    const lenWhileViewing = fixture.posted.length;
     fixture.snapshots.direct.agents[0].agent_status = "blocked";
     await inventory(hosts[0]);
-    const suppressedViewing = fixture.posted.length === lenWhileViewing;
+    const looking = looks.at(-1), shown = [hosts[0].id, "AGENT", String(hosts[0].items[0].id)];
     leave();
     fixture.snapshots.direct.agents[0].agent_status = "working";
     await inventory(hosts[0]);
-    fixture.posted.length = beforeLen;
-    localStorage.notify = "0";
-    localStorage.removeItem("notifyDone");
-    return { copy, doneSuppressed, blockedSent, suppressedViewing };
+    fixture.posted.length = before;
+    return { copy, sent, looking: JSON.stringify(looking) === JSON.stringify(shown) };
   });
-  assert.deepEqual(alertChecks, {
-    copy: ["Test · codex", "已完成", "session · codex", "等待回应 — 需要你确认"],
-    doneSuppressed: true,
-    blockedSent: true,
-    suppressedViewing: true,
-  });
-  console.log("PASS iOS-aligned alert copy, Done toggle, and active-Agent suppression");
+  assert.deepEqual(alertChecks, { copy: ["Test · codex", "done", "session · codex", "blocked"], sent: 1, looking: true });
+  console.log("PASS what changed and what is on the page reach the app");
 
   const observed = await page.evaluate(async () => {
     const f = fixture, seen = [];
