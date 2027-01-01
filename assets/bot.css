@@ -46,6 +46,9 @@ main.botPage { --bg:var(--bot-bg); display:flex; flex-direction:column; padding:
 .bot-term.detail #termFloat { top:58px; }
 @media (max-height:380px) { .bot-term.with-dock .botTop { display:none; } .bot-term.with-dock.detail #termFloat { top:0; } }
 #botTools { flex:none; display:flex; gap:8px; }
+.botPill { min-height:42px; padding:0 15px; border-radius:21px; background:var(--bot-bub); font-size:14.5px; }
+.botStepDone { margin:0 0 7px; border-radius:12px; background:var(--bot-bub); overflow:hidden; } .botStepDone summary { display:flex; gap:10px; padding:10px 13px; font:12.5px/1.6 ui-monospace, monospace; overflow-wrap:anywhere; cursor:pointer; } .botStepDone summary em { flex:none; margin-left:auto; font-style:normal; color:var(--bot-del); }
+.botStepDone pre { margin:0; padding:10px 13px; background:var(--bot-code); font:12px/1.6 ui-monospace, monospace; white-space:pre-wrap; overflow-wrap:anywhere; max-height:50vh; overflow:auto; }
 .botSquare { width:12px; height:12px; border-radius:3px; background:currentColor; }
 #botNote { flex:none; margin:0 14px 6px; padding:8px 12px; border-radius:12px; background:var(--bot-off); color:var(--bot-dim); font-size:13px; }
 #botList { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; padding:6px 14px 8px; }

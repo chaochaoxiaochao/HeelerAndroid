@@ -160,6 +160,14 @@ try {
     await phone.tap(T("live-row"), "深色模式");
     await phone.see(T("task-page"), "跟随系统");
     await phone.shot("18-task");
+    const panes = w.panes().panes.length;
+    await phone.tap(T("task-history"));
+    await phone.see(T("history-tool"), "汇报");
+    await phone.see(T("history-told"), "任务 #");
+    await phone.shot("18-history");
+    assert.equal(w.panes().panes.length, panes, "reading opens no terminal");
+    await phone.back();
+    await phone.see(T("task-page"));
   });
   await show("done-notice", async () => {
     // The app is in the background when the work is done: the phone tells it once, and a tap leads to the result.

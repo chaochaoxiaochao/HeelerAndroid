@@ -646,12 +646,20 @@ function stepsSheet(h, t) {
     x.paneId && x.status === "running" ? tbtn("helper-terminal", "帮手 " + esc(x.name) + " ›", () => openBotTerminal(h, t.id, x.paneId), "blue") : "<small>帮手 " + esc(x.name) + "　" + ({ completed: "做完了", failed: "没做成", cancelled: "停了" }[x.status] || "在做") + "</small>").join("") + "</div></div>").join("") +
     '<p class="sub selectable">' + esc(t.goal) + "</p></div>");
 }
-function sessionSheet(h, t) {
-  const once = uid(), act = (action) => async () => { await botDo("task.session", { id: t.id, action }, once + action); dismiss(); toast(action === "new" ? (t.view.live ? "换了新会话" : "下次会开新会话") : t.view.live ? "在整理" : "下次会先整理"); };
-  sheet("这件事的会话", '<p class="sub">' + (t.context === null ? "" : "上下文用了 " + Number(t.context) + "%。") + (t.clock.worked || t.clock.since ? "做了 " + botTimer(t).replace("用了 ", "") + "。" : "") + '</p><div class="botBox" data-testid="session-sheet">' +
-    btn('<span class="grow">接着用<small>默认。隔几天回来也接着这段聊</small></span>' + (t.session === "new" ? "" : icon("check")), dismiss, "botLine") +
-    tbtn("session-compact", '<span class="grow">整理一下<small>太长了就压成摘要，会话不变</small></span>' + (t.session === "compact" ? icon("check") : ""), act("compact"), "botLine") +
-    tbtn("session-new", '<span class="grow">开新会话<small>带上摘要和做好的东西，旧会话留着</small></span>' + (t.session === "new" ? icon("check") : ""), act("new"), "botLine") + "</div>");
+/** Its session looks after itself: it goes on, also days later, and sums itself up when it gets long. A new one is for an agent that is on the wrong track. */
+function taskMenu(h, t) {
+  const once = uid();
+  sheet(t.title, '<div class="botBox" data-testid="task-menu">' + tbtn("session-new", '<span class="grow">换新会话<small>它越做越偏时用。会带上目标、你的决定和做好的东西</small></span>' + (t.session === "new" ? icon("check") : ""), async () => {
+    await botDo("task.session", { id: t.id, action: "new" }, once);
+    dismiss();
+    toast(t.view.live ? "换了新会话" : "下次接着改时用新会话");
+  }, "botLine") + "</div>" + (t.context === null ? "" : '<p class="sub">这段会话用了 ' + Number(t.context) + "%，太长会自己整理。</p>"));
+}
+/** What the agent of a finished task said and did. */
+function historyHTML(items) {
+  return items.map((x) => x.kind === "event" ? '<div class="botEv">' + esc(x.text) + "</div>" : x.kind === "user" ? '<div class="botSaid selectable">' + esc(x.text) + "</div>"
+    : x.kind === "agent" ? '<div class="botText botBubble selectable">' + botRich(x.text) + "</div>"
+    : '<details class="botStepDone" data-testid="history-' + esc(x.kind) + '"><summary' + (x.failed ? ' class="failed"' : "") + ">" + esc(x.kind === "told" ? "Bot 交代的：" + x.text.split("\n")[0] : x.text.split("\n")[0]) + (x.failed ? "<em>失败</em>" : "") + '</summary><pre class="selectable">' + esc(x.kind === "told" ? x.text : [x.text.includes("\n") ? x.text : "", x.output].filter(Boolean).join("\n\n") || "没有输出") + "</pre></details>").join("");
 }
 
 // ---- lists on the other pages ----
@@ -716,16 +724,29 @@ const botPages = {
       box.onscroll ??= () => { box.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60; };
       if ($("#botTitle").textContent !== t.title) $("#botTitle").textContent = t.title;
       const piece = (el, sig, html) => { if (el.dataset.sig !== sig) { el.dataset.sig = sig; mount(el, html()); } };
-      piece($("#botTools"), t.view.terminal + "" + t.view.live, () => terminalButton(h, t) + (t.view.live ? tbtn("task-stop", '<i class="botSquare"></i>', () => stopSheet(taskOf(h.bot, view.id)), "round", "停下这件") : ""));
+      piece($("#botTools"), [t.view.terminal, t.view.history, t.view.live].join(), () => terminalButton(h, t) + (t.view.history ? tbtn("task-history", "看过程", () => pushBot("history", view.id), "botPill") : "") + (t.view.live ? tbtn("task-stop", '<i class="botSquare"></i>', () => stopSheet(taskOf(h.bot, view.id)), "round", "停下这件") : "") + tbtn("task-more", icon("ellipsis"), () => taskMenu(h, taskOf(h.bot, view.id)), "round", "更多"));
       piece($("#botFlow"), JSON.stringify(t.view.plan), () => botPlan(t));
       $("#botFlow").onclick = () => stepsSheet(h, taskOf(h.bot, view.id));
-      piece($("#botState"), JSON.stringify([t.view.words, t.clock, t.context, t.session]), () => tbtn("task-session", '<span class="grow clip" data-testid="task-words">' + esc(t.view.words) + "</span><span>" + botTimer(t) + (t.context === null ? "" : "　上下文 " + Number(t.context) + "%") + " ›</span>", () => sessionSheet(h, taskOf(h.bot, view.id)), "botNow", "这件事的会话"));
+      piece($("#botState"), JSON.stringify([t.view.words, t.clock]), () => '<div class="botNow" data-testid="task-state"><span class="grow clip" data-testid="task-words">' + esc(t.view.words) + "</span><span>" + botTimer(t) + "</span></div>");
       const hint = t.view.live ? "补充一句…" : "接着改…";
       if ($("#botDraft").placeholder !== hint) $("#botDraft").placeholder = hint;
       // Without a connection the page may have no log yet. What the user just wrote still shows.
       botReconcile(box, [...(chat?.log || []).map((x) => x.kind === "ask" ? decisionItem(h, x.decision).row : x.kind === "result" ? resultItem(h, x.card).row
         : botItem(x.id, x.text, () => x.kind === "event" ? '<div class="botEv">' + esc(x.text) + "</div>" : x.kind === "user" ? '<div class="botSaid selectable">' + esc(x.text) + "</div>" : '<div class="botText botBubble selectable">' + botRich(x.text) + "</div>")), ...sendingItems(h, unsentFor(h, t)).map((x) => x.row)]);
       botToBottom();
+    },
+  },
+  history: {
+    frame: () => botHead("过程") + botListHTML("history-page", "botHistory"),
+    paint(h, b, view) {
+      const box = $("#botList"), data = botNeeds(h, view, () => botCall(h, "task.history", { id: view.id })), before = box.scrollHeight - box.scrollTop, first = !box.sig?.includes("items");
+      paintWhole(h, data ? ["items", data.from, data.items.length] : null, () => !data ? '<p class="sub">正在读取…</p>' : (data.from ? tbtn("history-older", "看更早的", async () => {
+        const older = await botCall(h, "task.history", { id: view.id, before: view.data.from });
+        view.data = { from: older.from, items: [...older.items, ...view.data.items] };
+        if (botPage() === view) paintBot();
+      }, "botOther") : "") + (historyHTML(data.items) || '<p class="sub">没有留下记录。</p>') + '<p class="botSec">只能看。要改就回上一页直接说，它会接着这段做。</p>');
+      // It begins at the end, like a terminal. What is read above it moves nothing.
+      if (data && view.shown !== data.from) { box.scrollTop = first && view.shown === undefined ? box.scrollHeight : box.scrollHeight - before; view.shown = data.from; }
     },
   },
   diff: {

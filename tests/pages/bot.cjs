@@ -34,7 +34,7 @@ function installBridge() {
   };
   const stopped = (t) => { if (["done", "merged", "stopped"].includes(t.status)) return; Object.assign(t, { status: "stopped", words: "停下了，改动留着", clock: { worked: 90000, since: null } }); for (const d of f.decisions) if (d.taskId === t.id && d.status === "pending") Object.assign(d, { status: "answered", answer: "x", answerLabel: "已停下，不用选了", closed: true, answeredAt: Date.now() }); };
   const tone = { running: "blue", awaiting_user: "amber", awaiting_merge: "amber", queued: "grey", stopped: "grey", done: "green", merged: "green" };
-  const seen = (t) => { const over = ["done", "merged", "stopped"].includes(t.status), names = steps[t.id] || ["开始", "在做", "交付"]; return { ...t, view: { name: t.status, tone: tone[t.status], live: !over, words: t.words, terminal: !over && t.status !== "queued", plan: plan(names, t.status === "queued" ? -1 : ["done", "merged"].includes(t.status) ? 9 : t.status === "awaiting_merge" ? names.length - 1 : t.at, ["awaiting_user", "awaiting_merge"].includes(t.status) ? "wait" : over ? "" : "now") } }; };
+  const seen = (t) => { const over = ["done", "merged", "stopped"].includes(t.status), names = steps[t.id] || ["开始", "在做", "交付"]; return { ...t, view: { name: t.status, tone: tone[t.status], live: !over, words: t.words, terminal: !over && t.status !== "queued", history: over, plan: plan(names, t.status === "queued" ? -1 : ["done", "merged"].includes(t.status) ? 9 : t.status === "awaiting_merge" ? names.length - 1 : t.at, ["awaiting_user", "awaiting_merge"].includes(t.status) ? "wait" : over ? "" : "now") } }; };
   const log = (id, kind, text) => (f.log[id] ??= []).push({ id: "s" + f.id(), kind, text, at: Date.now() });
   const wish = (id, text) => { let t = f.get(id); if (["done", "merged", "stopped"].includes(t.status)) { t = { ...t, id: f.id(), versions: [...t.versions || [t.id], +id], status: "running", words: "接着改", at: 0, clock: { worked: 0, since: Date.now() } }; f.log[t.id] = [...f.log[id] || []]; f.tasks = f.tasks.map((x) => x.id === +id ? t : x); f.moved = { from: +id, to: t.id }; log(t.id, "event", "接着上次的会话"); } log(t.id, "user", text); (f.sent[t.title] ??= []).push(text); return t; };
   // What the real bot decides with a model, here with a few words.
@@ -69,6 +69,7 @@ function installBridge() {
     "task.stop": once(({ id, ids }) => { for (const t of f.tasks) if ((ids || [id]).includes(t.id)) stopped(t); }),
     "task.session": once(({ id, action }) => { const t = f.get(id); if (action === "new") { t.context = 2; log(id, "event", "新会话，带上了之前的摘要"); } else { t.context = 5; log(id, "event", "整理过上下文"); } }),
     "task.delete": once(({ id }) => { f.tasks = f.tasks.filter((t) => t.id !== id); }),
+    "task.history": ({ before = 130 }) => { const all = Array.from({ length: 130 }, (_, i) => i === 0 ? { kind: "told", text: "任务 #4：旧网页\n\n做一个网页" } : i === 127 ? { kind: "tool", text: "$ npm test", output: "1 failed <b>", failed: true } : i === 128 ? { kind: "tool", text: "写 index.html", output: "", failed: false } : i === 129 ? { kind: "agent", text: "做好了，**能打开**。" } : { kind: "agent", text: "第 " + i + " 句" }), from = Math.max(0, before - 120); return { items: all.slice(from, before), from }; },
     "task.diff": () => ({ diff: "diff --git a/style.css b/style.css\n--- a/style.css\n+++ b/style.css\n@@ -1,2 +1,2 @@\n // rules <b>\n-#fff\n+var(--bg)" + "x".repeat(300) + "\n" }),
     "decision.answer": once(({ id, option, text }) => { const d = f.decisions.find((x) => x.id === id), t = f.get(d.taskId); f.settle(d, option, text); if (d.kind === "push") { d.execute = option === "allow" ? "done" : "denied"; if (option === "allow") { f.pushes = (f.pushes || 0) + 1; t.words = "已合入并推送"; } } else if (d.type === "stop") { for (const x of f.tasks) if (option === "all" || option === "task-" + x.id) stopped(x); } else if (t) { Object.assign(t, { status: "running", words: "按你选的接着做" }); (f.sent[t.title] ??= []).push(d.answerLabel); } }),
     "decision.change": once(({ id, option, text }) => { const d = f.decisions.find((x) => x.id === id); f.settle(d, option, text); (f.sent[d.title] ??= []).push("改成" + d.answerLabel); }),
@@ -372,17 +373,42 @@ function installBridge() {
       assert.equal(await run(() => fixture.tasks.filter((t) => t.title === "深色模式").length), 1, "it goes on as the same thing");
     });
     await show("sessions", async () => {
-      await tap(T("task-session"));
-      assert.match(await text(".sheet"), /接着用[\s\S]*整理一下[\s\S]*开新会话/);
+      assert.doesNotMatch(await text(T("task-state")), /上下文/, "the session looks after itself and asks nothing");
+      assert.equal(await count(T("task-history")), 0, "at work there is the terminal");
+      await tap(T("task-more"));
+      assert.match(await text(T("task-menu")), /换新会话/);
+      assert.doesNotMatch(await text(".sheet"), /接着用|整理一下/);
       await shot("session");
-      await tap(T("session-compact"));
-      await words("整理过上下文");
-      await tap(T("task-session"));
       await tap(T("session-new"));
       await words("新会话，带上了之前的摘要");
       assert.match(await text(T("task-page")), /给 Heeler 加深色模式/, "what was said stays");
-      assert.match(await text(T("task-session")), /上下文 2%/);
-      assert.deepEqual((await calls("task.session")).map(({ action }) => action), ["compact", "new"]);
+      assert.deepEqual((await calls("task.session")).map(({ action }) => action), ["new"]);
+    });
+    await show("history", async () => {
+      // Finished: no terminal any more, but what was done can be read, and nothing is opened for it.
+      await run(() => pushBot("task", 4));
+      await see(T("task-history"));
+      assert.equal(await count(T("task-terminal")), 0);
+      const opens = await run(() => fixture.calls.filter((c) => c[0] === "open" || c[1] === "task.open").length);
+      await shot("task-over");
+      await tap(T("task-history"));
+      await words("能打开");
+      const list = T("history-page"), failed = p.locator(T("history-tool"), { hasText: "$ npm test" });
+      assert.ok(await run(() => { const e = document.querySelector("#botList"); return e.scrollHeight - e.scrollTop - e.clientHeight < 4; }), "it begins at the end");
+      assert.match(await failed.innerText(), /失败/);
+      await failed.locator("summary").click();
+      assert.match(await failed.innerText(), /1 failed <b>/, "output stays text");
+      await shot("history");
+      assert.equal(await count(list + " .botBubble"), 118, "one page: 120 items, two of them tools");
+      await p.locator(T("history-older")).scrollIntoViewIfNeeded();
+      const at = () => run(() => [...document.querySelectorAll(".botHistory .botBubble")].find((e) => e.textContent === "第 10 句").getBoundingClientRect().top), before = await at();
+      await tap(T("history-older"));
+      await p.locator(T("history-told"), { hasText: "Bot 交代的：任务 #4" }).waitFor({ state: "attached" });
+      assert.ok(Math.abs(await at() - before) < 60, "what was on screen stays there");
+      assert.equal(await count(T("history-older")), 0);
+      assert.equal(await run(() => fixture.calls.filter((c) => c[0] === "open" || c[1] === "task.open").length), opens);
+      await tap(T("back")); await see(T("task-page"));
+      await tap(T("back"));
     });
 
     await fresh();
@@ -751,7 +777,7 @@ function installBridge() {
       assert.deepEqual(low, [], "every text is readable on white");
       await shot("light-done");
       // Sheets take their colours from the app: each of ours has to be readable too.
-      const sheets = { work: () => workSheet(), session: () => sessionSheet(hosts[0], hosts[0].bot.tasks[0]), steps: () => stepsSheet(hosts[0], hosts[0].bot.tasks[0]), move: () => moveSheet(hosts[0].bot.messages[0], { taskId: 1, how: "continue" }) };
+      const sheets = { work: () => workSheet(), session: () => taskMenu(hosts[0], hosts[0].bot.tasks[0]), steps: () => stepsSheet(hosts[0], hosts[0].bot.tasks[0]), move: () => moveSheet(hosts[0].bot.messages[0], { taskId: 1, how: "continue" }) };
       for (const [name, open] of Object.entries(sheets)) {
         await run(`(${open})()`);
         await see(".sheet");
