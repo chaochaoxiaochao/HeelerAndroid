@@ -814,7 +814,10 @@ function openPane(p, view, takeover = false, inherited = null) {
   const live = !chat && p.agent;
   main.classList.toggle("agent-term", !!live);
   main.classList.toggle("header-open", !!p.agent && localStorage.agentHeader === "open");
-  directMode = !chat && (p.agent ? agentPreference("inputMode") !== "composer" : localStorage.shellInputMode !== "composer");
+  // A terminal that is only looked at keeps its input hidden and its keys locked.
+  const looks = onlyLooks(p);
+  main.classList.toggle("only-looks", looks);
+  directMode = !chat && !looks && (p.agent ? agentPreference("inputMode") !== "composer" : localStorage.shellInputMode !== "composer");
   // The terminal of a task belongs to the Bot's pages: their header, and no way from here into the user's own agents.
   const ofBot = !!p.host.parent, switcher = ofBot ? [] : switcherItems(p);
   main.classList.toggle("bot-term", ofBot);
@@ -1116,11 +1119,11 @@ function menu(p) {
       (p.host.parent ? "" : (p.agent ? cell("message-square-code", "对话", () => showAgentSurface(p, "chat")) : "") +
         cell("square-terminal", "实时终端", () => p.agent ? showAgentSurface(p, "terminal") : openPane(p, "terminal"))) +
         (mode === "terminal"
-          ? cell("square-pen", "先编辑再发送", () => composeTerminal(p)) +
+          ? (onlyLooks(p) ? "" : cell("square-pen", "先编辑再发送", () => composeTerminal(p)) +
             cell("keyboard", "终端键盘", () => {
               dismiss();
               setTools(p, true);
-            }) +
+            })) +
             cell("copy", "选择文本", () => openTerminalTextSelection(terminal)) +
             cell("copy", "复制本屏", () => copyTerminalScreen(terminal)) +
             (terminal?.hasSelection() ? cell("copy", "复制所选", copySelection) : "") +
@@ -2661,6 +2664,7 @@ function syncInline(p) {
 async function send(p, confirmed = false) {
   const d = $("#draft");
   if (!d || current !== p || overlay.childElementCount) return;
+  if (onlyLooks(p)) return toast("这件事结束了，终端只能看。要改就回任务页说");
   if (pendingAttachments(p)) return toast("请等待附件上传完成");
   const raw = d.value,
     sentFiles = paneAttachments(p).filter((a) => a.path),
@@ -3485,6 +3489,7 @@ async function reviewClipboard(p) {
 const unsafeTerminalText = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
 function composeTerminal(p, insert = "", paste = false) {
   if (p !== current || !terminal) return;
+  if (onlyLooks(p)) return toast("这件事结束了，终端只能看。要改就回任务页说");
   if (paste && (insert.length > 65536 || unsafeTerminalText.test(insert)))
     return toast(insert.length > 65536 ? "剪贴板文本过长" : "请移除控制字符");
   if (more) setTools(p, false);
@@ -3655,6 +3660,7 @@ function modifiedSequence(s) {
 let attachedIdentity = "";
 function input(s) {
   if (!terminal || overlay.childElementCount) return;
+  if (onlyLooks(current)) return toast("这件事结束了，终端只能看。要改就回任务页说");
   if (!demo && current?.backend !== "ssh" && !liveTerminalRow(current, attachedIdentity))
     return toast(staleAgent);
   s = modifiedSequence(s);

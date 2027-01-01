@@ -64,7 +64,7 @@ Heeler Android is the phone side of **[Pi Bot](https://github.com/chaochaoxiaoch
 - **One-tap setup and updates**: when a host has Pi and Herdr but no bot, **安装 Bot** installs and starts it. When the versions of app and bot do not match, the app says which side to update.
 - **Where your words go**: under a sentence stands the task it went to, and whether it goes on or is new. **改** moves it. An unclear “stop” stops nothing and asks which one.
 - **Cards**: agents ask you directly, with the reason and the consequences, and the answer stays readable and changeable. Results show the finding, the picture or the changes. Merging and pushing need one tap each.
-- **Tasks**: steps, helpers and a running time; type to the agent, open its live Herdr terminal, or start a new session. After it is done, read what the agent said and did, or go on.
+- **Tasks**: steps, helpers and a running time; type to the agent, open its live Herdr terminal, or start a new session. After it is done its terminal stays to look at, and going on uses the same session.
 - **Projects, schedules, personality**: a project shows its tasks, the rules in its `AGENTS.md` and what the bot remembers only there. Behind the name **Bot** are how it talks, what it remembers, its context and its files.
 - **Lost connection**: words that were not confirmed stay on the phone, also when the app is closed, and are never sent twice.
 - **Isolated file preview**: pages, pictures and text open in a separate `WebView` without the `Android` bridge.

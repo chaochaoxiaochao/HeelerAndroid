@@ -390,8 +390,10 @@ function paintBot() {
 }
 const backButton = () => testid(ib("chevron-left", back, "返回", "round"), "back");
 const botListHTML = (id, cls = "", data = "") => '<p id="botNote" role="status" hidden></p><div id="botList" class="' + cls + '" data-testid="' + id + '" ' + data + "></div>";
+/** The task in this terminal is over: one can look, but words go through its page, where the Bot follows them. */
+const onlyLooks = (p) => !!p?.host.parent?.bot?.tasks.some((t) => t.paneId === p.id && !t.view.live);
 /** Above the terminal of a task or a helper, in place of the header of the user's own agents. */
-const botTerminalHead = (p) => '<header class="botTop">' + testid(ib("chevron-left", leave, "返回", "round"), "back") + '<div class="botName still clip" data-testid="terminal-title"><b class="clip">' + esc(p.name) + ' · 终端</b></div><span class="grow"></span>' + ib("ellipsis", () => menu(p), "更多", "round") + "</header>";
+const botTerminalHead = (p) => '<header class="botTop">' + testid(ib("chevron-left", leave, "返回", "round"), "back") + '<div class="botName still clip" data-testid="terminal-title"><b class="clip">' + esc(p.name) + ' · ' + (onlyLooks(p) ? "只能看" : "终端") + '</b></div><span class="grow"></span>' + ib("ellipsis", () => menu(p), "更多", "round") + "</header>";
 const botHead = (title, more = "") => '<header class="botTop">' + backButton() + "<h1>" + esc(title) + "</h1>" + more + "</header>";
 
 // ---- composer ----
@@ -714,13 +716,6 @@ function taskMenu(h, t) {
     toast(t.view.live ? "换了新会话" : "下次接着改时用新会话");
   }, "botLine") + "</div>" + (t.context === null ? "" : '<p class="sub">这段会话用了 ' + Number(t.context) + "%，太长会自己整理。</p>"));
 }
-/** What the agent of a finished task said and did. */
-function historyHTML(items) {
-  return items.map((x) => x.kind === "event" ? '<div class="botEv">' + esc(x.text) + "</div>" : x.kind === "user" ? '<div class="botSaid selectable">' + esc(x.text) + "</div>"
-    : x.kind === "agent" ? '<div class="botText botBubble selectable">' + botRich(x.text) + "</div>"
-    : '<details class="botStepDone" data-testid="history-' + esc(x.kind) + '"><summary' + (x.failed ? ' class="failed"' : "") + ">" + esc(x.kind === "told" ? "Bot 交代的：" + x.text.split("\n")[0] : x.text.split("\n")[0]) + (x.failed ? "<em>失败</em>" : "") + '</summary><pre class="selectable">' + esc(x.kind === "told" ? x.text : [x.text.includes("\n") ? x.text : "", x.output].filter(Boolean).join("\n\n") || "没有输出") + "</pre></details>").join("");
-}
-
 /** What went back and forth: on the left who told the agent something, on the right what the agent of the task answered. */
 function talkItem(h, x) {
   if (x.side === "event") return botItem(x.id, x.text, () => '<div class="botEv">' + esc(x.text) + "</div>");
@@ -807,7 +802,7 @@ const botPages = {
       box.onscroll ??= () => { box.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60; };
       if ($("#botTitle").textContent !== t.title) $("#botTitle").textContent = t.title;
       const piece = (el, sig, html) => { if (el.dataset.sig !== sig) { el.dataset.sig = sig; mount(el, html()); } };
-      piece($("#botTools"), [t.view.terminal, t.view.history, t.view.live].join(), () => terminalButton(h, t) + (t.view.history ? tbtn("task-history", "看过程", () => pushBot("history", view.id), "botPill") : "") + (t.view.live ? tbtn("task-stop", '<i class="botSquare"></i>', () => stopSheet(taskOf(h.bot, view.id)), "round", "停下这件") : "") + tbtn("task-more", icon("ellipsis"), () => taskMenu(h, taskOf(h.bot, view.id)), "round", "更多"));
+      piece($("#botTools"), [t.view.terminal, t.view.live].join(), () => terminalButton(h, t) + (t.view.live ? tbtn("task-stop", '<i class="botSquare"></i>', () => stopSheet(taskOf(h.bot, view.id)), "round", "停下这件") : "") + tbtn("task-more", icon("ellipsis"), () => taskMenu(h, taskOf(h.bot, view.id)), "round", "更多"));
       piece($("#botFlow"), JSON.stringify(t.view.plan), () => botPlan(t));
       $("#botFlow").onclick = () => stepsSheet(h, taskOf(h.bot, view.id));
       piece($("#botState"), JSON.stringify([t.view.words, t.clock]), () => '<div class="botNow" data-testid="task-state"><span class="grow clip" data-testid="task-words">' + esc(t.view.words) + "</span><span>" + botTimer(t) + "</span></div>");
@@ -816,19 +811,6 @@ const botPages = {
       // Without a connection the page may have no log yet. What the user just wrote still shows. An older service has only the log.
       botReconcile(box, [...(chat?.talk || (chat?.log || []).map((x) => ({ ...x, side: x.kind === "user" || x.kind === "event" ? x.kind : "agent", ...(x.kind === "result" ? { kind: "report", report: null } : {}) }))).map((x) => talkItem(h, x)), ...sendingItems(h, unsentFor(h, t)).map((x) => x.row)]);
       botToBottom();
-    },
-  },
-  history: {
-    frame: () => botHead("过程") + botListHTML("history-page", "botHistory"),
-    paint(h, b, view) {
-      const box = $("#botList"), data = botNeeds(h, view, () => botCall(h, "task.history", { id: view.id })), before = box.scrollHeight - box.scrollTop, first = !box.sig?.includes("items");
-      paintWhole(h, data ? ["items", data.from, data.items.length] : null, () => !data ? '<p class="sub">正在读取…</p>' : (data.from ? tbtn("history-older", "看更早的", async () => {
-        const older = await botCall(h, "task.history", { id: view.id, before: view.data.from });
-        view.data = { from: older.from, items: [...older.items, ...view.data.items] };
-        if (botPage() === view) paintBot();
-      }, "botOther") : "") + (historyHTML(data.items) || '<p class="sub">没有留下记录。</p>') + '<p class="botSec">只能看。要改就回上一页直接说，它会接着这段做。</p>');
-      // It begins at the end, like a terminal. What is read above it moves nothing.
-      if (data && view.shown !== data.from) { box.scrollTop = first && view.shown === undefined ? box.scrollHeight : box.scrollHeight - before; view.shown = data.from; }
     },
   },
   diff: {
@@ -917,7 +899,7 @@ function leavePersona() {
   showBot(-1);
 }
 function confirmDeleteBotTask(t) {
-  question("删除这件事的记录？", "「" + t.title + "」\n只删 Bot 里的记录，不删电脑上的文件或分支。", "删除", async () => {
+  question("删除这件事的记录？", "「" + t.title + "」\n会关掉它的终端，删掉 Bot 里的记录。做出来的文件和分支都留着。", "删除", async () => {
     await botAct("task.delete", { id: t.id });
     toast("已删除");
   });
@@ -968,7 +950,7 @@ async function botPanes(h) {
 }
 async function openBotTerminal(h, id, paneId) {
   let task = taskOf(h.bot, id);
-  if (!paneId && !task.paneId) { toast("正在打开终端…"); task = (await botCall(h, "task.open", { id })).task; toast(""); }
+  if (!paneId && !task.paneId) { toast("正在打开终端…"); task = (await botCall(h, "task.open", { id })).task; h.bot.tasks = h.bot.tasks.map((t) => t.id === task.id ? task : t); toast(""); }
   const pane = (await botPanes(h)).find((p) => p.id === (paneId || task.paneId));
   if (!pane) throw Error(paneId ? "这个帮手的终端已经关了" : "终端已经关了，请再试一次");
   dismiss();

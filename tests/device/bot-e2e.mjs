@@ -164,11 +164,12 @@ try {
     await phone.see(T("talk-report"), "深色模式做好了");
     await phone.shot("18-task");
     const panes = w.panes().panes.length;
-    await phone.tap(T("task-history"));
-    await phone.see(T("history-tool"), "汇报");
-    await phone.see(T("history-told"), "任务 #");
-    await phone.shot("18-history");
-    assert.equal(w.panes().panes.length, panes, "reading opens no terminal");
+    await phone.tap("#botTools " + T("task-terminal"));
+    await phone.see(T("terminal-title"), "只能看");
+    await phone.see(".xterm", "");
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await phone.shot("18-terminal-over");
+    assert.equal(w.panes().panes.length, panes, "the terminal was still there");
     await phone.back();
     await phone.see(T("task-page"));
   });
