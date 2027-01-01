@@ -127,15 +127,24 @@ function botFrame(t) {
   if (moves) botDrawing = requestAnimationFrame(botFrame);
   else if (botMoves()) botResting = setTimeout(() => { for (const robot of botRobots.values()) { robot.next -= rest; robot.blink -= rest; } botWake(); }, rest * 1000);
 }
-/** By what matters most: no connection, an answer on its way, trouble, the user's turn, a result not seen yet, at work, at rest. */
-function botMood(h) {
-  const b = h.bot, news = botNews(h);
-  if (botView?.host === h && botPage()?.pose) return botPage().pose;
-  if (!h.online || b.error || b.mismatch) return "off";
-  if (b.answering || b.sending.some((m) => !m.failed)) return "think";
-  if (b.tasks.some((t) => t.view.live && t.view.tone === "red") || news.some((c) => !wentWell(b, c))) return "stuck";
-  return b.waiting.length ? "ask" : news.length ? "done" : b.mood in botPoses ? b.mood : "idle";
+/**
+ * What the bot is at, by what matters most: no connection, an answer on its way, trouble, the user's turn, a result not seen
+ * yet, at work, at rest. The face, the line next to it and the home page all show this one, so they never disagree.
+ */
+function botNow(h) {
+  const b = h.bot, live = b.tasks.filter((t) => t.view.live), news = botNews(h), bad = news.find((c) => !wentWell(b, c)), red = live.filter((t) => t.view.tone === "red");
+  if (!h.online || b.error || b.mismatch) return { mood: "off", text: h.online ? "电脑上的 Bot 没有回应" : "连接断开了" };
+  // Words that arrived are the host's to tell about, also when this page does not read the conversation.
+  if (b.answering || b.sending.some((m) => !m.failed && !m.arrived && !m.task)) return { mood: "think", text: "正在想…" };
+  const waits = b.waiting.length, results = () => (news.length === 1 && !live.length ? newsLine(b, news[0]) : (bad ? news.length + " 件有结果了" : "✓ " + news.length + " 件做好了") + (live.length ? " · " + b.line : ""));
+  if (red.length) return { mood: "stuck", text: red.length > 1 || waits ? b.line : red[0].title + "：" + red[0].view.words, at: b.waiting.at(-1)?.at };
+  if (bad) return { mood: "stuck", text: results(), at: news.at(-1).at, card: bad };
+  if (waits) return { mood: "ask", text: waits + (b.decisions.some((d) => d.status === "pending" && d.kind === "choice") ? " 件在等你回话" : " 件等你点"), at: b.waiting.at(-1).at };
+  if (news.length) return { mood: "done", text: results(), at: news.at(-1).at, card: news[0] };
+  if (live.length) return { mood: "busy", text: b.line, live };
+  return b.mood === "think" ? { mood: "think", text: "正在想…" } : { mood: "idle", text: "有事叫我" };
 }
+const botMood = (h) => botView?.host === h && botPage()?.pose || botNow(h).mood;
 function paintFace(h) {
   if (!h.bot) return;
   const { mood } = botRobot(h);
@@ -660,28 +669,24 @@ function botShow(key) {
 /** Takes the user to the first thing that waits; answering it brings the next one here. */
 const jumpToWaiting = () => { const first = botView.host.bot.waiting[0]; if (first && !botShow(first.target)) toast("这件事已经处理过了"); };
 let botTicks = 0;
-/** The line next to the face: what waits, or in turn what each task is doing. */
+/** The line next to the face. At work it tells in turn what each task is doing. */
 function sayLine(h) {
-  const b = h.bot, live = b.tasks.filter((t) => t.view.live), t = live[botTicks % (live.length || 1)];
-  if (b.answering || b.sending.some((m) => !m.failed && !m.task)) return "正在想…";
-  if (b.waiting.length) return b.waiting.length + (b.decisions.some((d) => d.status === "pending" && d.kind === "choice") ? " 件在等你回话 ↑" : " 件等你点 ↑");
-  const news = botNews(h);
-  if (news.length) return news.length > 1 ? (news.every((c) => wentWell(b, c)) ? "✓ " + news.length + " 件做好了" : news.length + " 件有结果了") : newsLine(b, news[0]);
-  return t ? t.title + "：" + t.view.words : "有事叫我";
+  const { mood, text, live } = botNow(h), t = live?.[botTicks % live.length];
+  return t ? t.title + "：" + t.view.words : text + (mood === "ask" ? " ↑" : "");
 }
 /** What the line is about: the first thing that waits, or a result that was not seen, or everything in hand. */
 function followSay() {
-  const h = botView.host, news = botNews(h)[0];
-  if (h.bot.waiting.length) jumpToWaiting();
-  else if (!news || !botShow("card-" + news.id)) workSheet();
+  const { mood, card } = botNow(botView.host);
+  if (mood === "ask") jumpToWaiting();
+  else if (!card || !botShow("card-" + card.id)) workSheet();
 }
 function paintSay(h) {
   const say = $("#botSay");
   if (!say) return;
-  const text = sayLine(h);
+  const text = sayLine(h), { mood } = botNow(h);
   if (say.textContent !== text) say.textContent = text;
-  say.classList.toggle("waits", text.endsWith("↑"));
-  say.classList.toggle("good", text.startsWith("✓"));
+  say.classList.toggle("waits", mood === "ask");
+  say.classList.toggle("good", mood === "done");
 }
 setInterval(() => { if (!document.hidden && botPage()?.page === "chat" && !current) { botTicks++; paintSay(botView.host); } }, 2600);
 const byProject = (b, list) => [...b.projects.map((p) => p.name), null].map((name) => [name, list.filter((t) => t.project === name)]).filter(([, tasks]) => tasks.length);
@@ -728,9 +733,10 @@ function talkBody(x) {
   const more = (title, text) => text ? '<details class="botMore"><summary>' + title + '</summary><p class="selectable">' + esc(text) + "</p></details>" : "";
   if (x.side === "user") return '<div class="botSaid selectable">' + esc(x.text) + "</div>";
   if (x.kind === "plan") {
-    const list = '<ol class="botStepsSaid">' + x.steps.map((name, i) => '<li class="' + (i < x.at ? "done" : i === x.at ? "now" : "") + '">' + esc(name) + "</li>").join("") + "</ol>", done = x.steps[x.at - 1];
+    const at = x.step ?? x.at; // an older service has only `at`
+    const list = '<ol class="botStepsSaid">' + x.steps.map((name, i) => '<li class="' + (i < at ? "done" : i === at ? "now" : "") + '">' + esc(name) + "</li>").join("") + "</ol>", done = x.steps[at - 1];
     // The plan is shown once. After that only what moved, unless the plan itself changed.
-    return '<div class="botBubble selectable">' + (x.how !== "step" ? list : (done ? '<b class="botDone">✓ ' + esc(done) + "</b>" : "") + (x.note || !x.steps[x.at] ? "" : "　接着" + esc(x.steps[x.at]))) + (x.note ? '<p class="botStepNote">' + esc(x.note) + "</p>" : "") + "</div>";
+    return '<div class="botBubble selectable">' + (x.how !== "step" ? list : (done ? '<b class="botDone">✓ ' + esc(done) + "</b>" : "") + (x.note || !x.steps[at] ? "" : "　接着" + esc(x.steps[at]))) + (x.note ? '<p class="botStepNote">' + esc(x.note) + "</p>" : "") + "</div>";
   }
   if (x.kind === "report") {
     const r = x.report, state = x.checking ? "Bot 在核对" : "没通过，接着改了";
@@ -1021,10 +1027,11 @@ function botHome() {
     const b = h.bot, waits = b.waiting.length, name = "<b>Bot" + (owners.length > 1 ? " · " + esc(h.name) : "") + "</b>";
     if (b.mismatch === "app") return tbtn("bot-entry", botFace(48, h) + '<span class="grow">' + name + "<small>电脑上的 Bot 更新，先更新这个 App</small></span>" + arrow, () => openUpdate(), "botEntry", "更新 App", { mismatch: "app" });
     if (b.mismatch) return tbtn("bot-entry", botFace(48, h) + '<span class="grow">' + name + "<small>电脑上的 Bot 要更新，点一下就行</small></span>" + arrow, () => botSetup(h), "botEntry", "更新 Bot", { mismatch: "computer" });
-    const live = b.tasks.some((t) => t.view.live), news = botNews(h), latest = b.cards.filter((c) => !c.outcome || c.outcome === "merged").at(-1), result = news.length ? news.at(-1) : latest?.kind === "done" && latest.at > (b.last?.at || 0) ? latest : null;
-    const at = b.waiting.at(-1)?.at || result?.at || b.last?.at, good = result && wentWell(b, result), count = news.length ? (news.every((c) => wentWell(b, c)) ? "✓ " + news.length + " 件做好了" : news.length + " 件有结果了") : "";
-    const line = live || waits ? [count, live ? b.line : waits + " 件等你点"].filter(Boolean).join(" · ") : news.length > 1 ? count : result ? newsLine(b, result) : b.last?.text?.split("\n")[0] || (b.loaded ? "想做什么，直接说" : "正在读取…");
-    return tbtn("bot-entry", botFace(48, h) + '<span class="grow clip">' + name + '<small class="clip' + (good && line.startsWith("✓") ? " botDone" : "") + '">' + esc(line) + "</small></span>" +
+    // At rest it is a conversation like any other: the last thing that came from it.
+    const now = botNow(h), rests = now.mood === "idle", latest = rests && b.cards.filter((c) => !c.outcome || c.outcome === "merged").at(-1), result = latest?.kind === "done" && latest.at > (b.last?.at || 0) ? latest : null;
+    const at = rests ? result?.at || b.last?.at : now.at, good = result ? wentWell(b, result) : now.mood === "done";
+    const line = !rests ? now.text : result ? newsLine(b, result) : b.last?.text?.split("\n")[0] || (b.loaded ? "想做什么，直接说" : "正在读取…");
+    return tbtn("bot-entry", botFace(48, h) + '<span class="grow clip">' + name + '<small class="clip' + (good ? " botDone" : "") + '">' + esc(line) + "</small></span>" +
       '<span class="botEnd"><small>' + (at ? botClock(at) : "") + "</small>" + (waits ? '<em data-testid="bot-badge" aria-label="' + waits + ' 件在等你">' + waits + "</em>" : "") + "</span>", () => openBot(h), "botEntry", "Bot");
   }).join("") + offers;
 }

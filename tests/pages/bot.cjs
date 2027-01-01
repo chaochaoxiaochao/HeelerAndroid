@@ -375,7 +375,7 @@ function installBridge() {
     await show("task-talk", async () => {
       // On the left what the bot told the agent, on the right what the agent answered, each in full.
       await run(() => { const report = (headline, verification) => ({ status: "done", headline, summary: "一页能看", points: ["会动"], verification, deviations: "" });
-        fixture.talk = { 4: [{ id: "o1", side: "bot", kind: "dispatch", text: "做一个网页，手机竖着看。", full: "任务 #4：旧网页\n\n做完用 task_report 汇报。", at: 10 }, { id: "s90", side: "agent", kind: "plan", steps: ["设计", "编写", "验证"], how: "new", at: 0 }, { id: "s91", side: "agent", kind: "plan", steps: ["设计", "编写", "验证"], how: "step", note: "配色定了深蓝", at: 1 }, { id: "r91", side: "agent", kind: "report", report: report("第一版", "只看了一眼"), checking: false, card: null, at: 30 }, { id: "o2", side: "bot", kind: "return", text: "少了返回按钮", full: "退回：少了返回按钮\n\n改完后重新汇报。", at: 40 }] };
+        fixture.talk = { 4: [{ id: "o1", side: "bot", kind: "dispatch", text: "做一个网页，手机竖着看。", full: "任务 #4：旧网页\n\n做完用 task_report 汇报。", at: 10 }, { id: "s90", side: "agent", kind: "plan", steps: ["设计", "编写", "验证"], how: "new", step: 0, at: 11 }, { id: "s91", side: "agent", kind: "plan", steps: ["设计", "编写", "验证"], how: "step", note: "配色定了深蓝", step: 1, at: 12 }, { id: "r91", side: "agent", kind: "report", report: report("第一版", "只看了一眼"), checking: false, card: null, at: 30 }, { id: "o2", side: "bot", kind: "return", text: "少了返回按钮", full: "退回：少了返回按钮\n\n改完后重新汇报。", at: 40 }] };
         fixture.card(4, { headline: "网页做好了", summary: "加了返回按钮" }); fixture.change(); pushBot("task", 4); });
       await see(T("talk-return"));
       assert.match(await text(T("talk-dispatch")), /Bot · 派活[\s\S]*做一个网页，手机竖着看/);
@@ -602,6 +602,27 @@ function installBridge() {
       assert.equal(await run(() => hops.length), 1, "not at all when the phone asks for less motion");
       const still = () => run(() => document.querySelector(".botNow .botFace").innerHTML), was = await still(); await p.waitForTimeout(900); assert.equal(await still(), was);
       await p.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
+    });
+    await fresh();
+    await show("one-state", async () => {
+      // The face, the line in the chat and the home page tell the same, from the first moment on.
+      const entry = T("bot-entry"), home = async (mood, line) => { await p.locator(entry, { hasText: line }).waitFor(); await p.locator(entry + ` .botFace[data-mood="${mood}"]`).waitFor(); };
+      await run(() => { fixture.tasks = fixture.tasks.filter((t) => t.id === 4); fixture.routes = []; fixture.change(); return readBot(hosts[0]); });
+      await run(() => { fixture.card(4, { headline: "旧网页好了" }); fixture.change(); return readBot(hosts[0]).then(() => keepSeen(hosts[0], hosts[0].bot.cards.map(newsMark))); });
+      await run(() => go(0)); await home("idle", "✓ 做好了：旧网页好了");
+      await tap(entry);
+      await run(() => { fixture.answering = fixture.busy = true; });
+      await say("做个番茄钟");
+      await p.locator(T("bot-say"), { hasText: "正在想…" }).waitFor();
+      await run(() => go(0)); await home("think", "正在想…");
+      assert.doesNotMatch(await text(entry), /旧网页/, "the last result is not what it is at");
+      await shot("home-think");
+      // It was sent from the chat, which is closed now: the words that arrived do not keep it thinking.
+      await run(() => { fixture.answering = fixture.busy = false; fixture.tasks = fixture.tasks.filter((t) => t.id === 4); Object.assign(fixture.get(4), { status: "running", words: "在画界面" }); fixture.change(); });
+      await home("busy", "1 件在做");
+      await run(() => { fixture.ask(4, "?", "", [["a", ""], ["b", ""]]); fixture.change(); }); await home("ask", "1 件在等你回话");
+      await run(() => { fixture.decisions = []; fixture.card(4, { headline: "番茄钟好了" }); fixture.change(); }); await home("done", "✓ 做好了：番茄钟好了");
+      await run(() => { hosts[0].bot.error = "x"; refresh(); }); await home("off", "没有回应");
     });
     await fresh();
     await show("result-seen", async () => {
