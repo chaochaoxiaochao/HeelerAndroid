@@ -139,8 +139,8 @@ function botNow(h) {
   const live = b.tasks.filter((t) => t.view.live), red = live.filter((t) => t.view.tone === "red"), work = live.filter((t) => ["blue", "grey"].includes(t.view.tone));
   const news = botFresh(h), bad = news.filter((c) => !wentWell(b, c)), good = news.length - bad.length;
   const tail = (n) => n > 0 ? "另有 " + n + " 件在做" : "", say = (mood, text, more) => ({ mood, text, hints: [...(waits && mood !== "ask" ? [["ask", waits + " 项等你"]] : []), ...(good && mood !== "done" ? [["done", "✓ " + good + " 件"]] : [])], ...more });
-  // Words that arrived are the host's to tell about, also when this page does not read the conversation.
-  if (b.answering || b.sending.some((m) => !m.failed && !m.arrived && !m.task)) return say("think", "正在想…");
+  // `said` are the user's last words until the host is at them: reads that began earlier do not know them yet.
+  if (b.answering || b.said || b.sending.some((m) => !m.failed && !m.arrived && !m.task)) return say("think", "正在想…");
   if (!b.loaded) return say("idle", "正在读取…");
   if (red.length) return say("stuck", red.length > 1 ? red.length + " 件卡住了" : red[0].title + "：" + red[0].view.words);
   if (bad.length) return say("stuck", bad.length > 1 ? bad.length + " 件没做完" : bad[0].title + "：没做完", { end: bad.length > 1 ? "" : "：没做完", at: bad.at(-1).at, card: bad[0] });
@@ -263,7 +263,7 @@ function readBot(h) {
 }
 async function readBotOnce(h, b) {
   const view = botView?.host === h ? botPage() : null;
-  const page = view?.page === "chat" ? {} : view?.page === "task" ? { task: view.id } : null;
+  const page = view?.page === "chat" ? {} : view?.page === "task" ? { task: view.id } : null, heard = b.said?.arrived && b.said;
   let failed;
   const talk = () => page && botCall(h, "chat.list", page).catch((e) => { failed = e; });
   // The version comes first: a service that does not match is asked for nothing else. After that both go together.
@@ -285,6 +285,8 @@ async function readBotOnce(h, b) {
   // What these pages show can change while they are open, such as when the conversation was summed up.
   for (const page of botView?.host === h ? botView.stack : []) if (page.page === "context" && b.chat !== overview.chat || page.page === "bot" && b.last?.id !== overview.last?.id) page.stale = true;
   Object.assign(b, overview, { error: "", loaded: true, skew: overview.now - Date.now() });
+  // The host answers now, or is through with it. Until then the words wait there, and its mood is "think".
+  if (heard && b.said === heard && (overview.answering || overview.mood !== "think")) b.said = null;
   if (!seenNews(h)) keepSeen(h, b.cards.map(newsMark));
   if (typeof window.Android?.setBotLive === "function") {
     const payload = JSON.stringify({ protocol: overview.protocol, waiting: overview.waiting, tasks: overview.tasks, busy: !!overview.busy });
@@ -574,6 +576,7 @@ async function sayToBot(text, { task } = {}) {
 }
 async function deliverToBot(h, message) {
   message.failed = false;
+  if (!message.task) h.bot.said = message;
   paintBot();
   try {
     await (message.task ? botCall(h, "task.message", { id: message.task, text: message.text, key: message.key })
@@ -582,7 +585,7 @@ async function deliverToBot(h, message) {
     keepUnsent(h);
     await readBot(h).catch(() => {});
     if (message.task) h.bot.sending = h.bot.sending.filter((m) => m !== message);
-  } catch (e) { message.failed = e.message || String(e); }
+  } catch (e) { message.failed = e.message || String(e); if (h.bot?.said === message) h.bot.said = null; }
   paintBot();
 }
 function dropUnsent(h, message) {
@@ -847,6 +850,15 @@ function talkItem(h, x) {
   const proof = x.card && x.report?.verification ? '<details class="botMore"><summary>怎么验证的</summary><p class="selectable">' + esc(x.report.verification) + "</p></details>" : "";
   return { key: row.key, sig: row.sig + who + proof, html: () => '<div class="botTalk ' + x.side + '" data-testid="talk-' + esc(x.kind) + '"><p class="botWho">' + who + (what ? " · " + what : "") + "　" + new Date(x.at).toTimeString().slice(0, 5) + "</p>" + row.html() + proof + "</div>" };
 }
+/** What an agent still says after a report mostly repeats it. That is folded, until somebody says something new to it. */
+function foldClosing(talk) {
+  let reported = false;
+  return talk.map((x) => {
+    if (x.kind === "report") reported = true;
+    else if (x.side === "user" || ["dispatch", "return", "note", "plan", "ask"].includes(x.kind)) reported = false;
+    return reported && x.kind === "agent" ? { ...x, closing: true } : x;
+  });
+}
 function talkBody(x) {
   const more = (title, text) => text ? '<details class="botMore"><summary>' + title + '</summary><p class="selectable">' + esc(text) + "</p></details>" : "";
   if (x.side === "user") return '<div class="botSaid selectable">' + esc(x.text) + "</div>";
@@ -861,7 +873,8 @@ function talkBody(x) {
     return '<section class="botCard"><div class="botBody"><h2>' + esc(r.headline || r.summary) + "</h2>" + (r.headline ? '<div class="botText selectable">' + botRich(r.summary) + "</div>" : "") + (r.points.length ? "<ul>" + r.points.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul>" : "") +
       (r.deviations ? '<p class="botWhy">和要求不同：' + esc(r.deviations) + "</p>" : "") + '<div class="botRow2"><span>' + state + "</span></div></div></section>" + more("怎么验证的", r.verification);
   }
-  return '<div class="botText botBubble selectable">' + botRich(x.text) + "</div>" + (x.full && x.full !== x.text ? more("看发出去的原文", x.full) : "");
+  if (x.closing) return '<details class="botMore" data-testid="talk-closing"><summary>收尾的话</summary><div class="botText botBubble selectable">' + botRich(x.text) + "</div></details>";
+  return '<div class="botText botBubble selectable">' + botRich(x.text) + "</div>" + (x.kind === "pass" ? more("为什么通过", x.reason) : "") + (x.full && x.full !== x.text ? more("看发出去的原文", x.full) : "");
 }
 
 // ---- lists on the other pages ----
@@ -941,7 +954,7 @@ const botPages = {
       const hint = t.view.live ? "补充一句…" : "接着改…";
       if ($("#botDraft").placeholder !== hint) $("#botDraft").placeholder = hint;
       // Without a connection the page may have no log yet. What the user just wrote still shows. An older service has only the log.
-      botReconcile(box, [...(chat?.talk || (chat?.log || []).map((x) => ({ ...x, side: x.kind === "user" || x.kind === "event" ? x.kind : "agent", ...(x.kind === "result" ? { kind: "report", report: null } : {}) }))).map((x) => talkItem(h, x)), ...sendingItems(h, unsentFor(h, t)).map((x) => x.row)]);
+      botReconcile(box, [...foldClosing(chat?.talk || (chat?.log || []).map((x) => ({ ...x, side: x.kind === "user" || x.kind === "event" ? x.kind : "agent", ...(x.kind === "result" ? { kind: "report", report: null } : {}) }))).map((x) => talkItem(h, x)), ...sendingItems(h, unsentFor(h, t)).map((x) => x.row)]);
       botToBottom();
     },
   },

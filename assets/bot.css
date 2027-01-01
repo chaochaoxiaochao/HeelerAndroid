@@ -71,7 +71,7 @@ main.botPage { --bg:var(--bot-bg); display:flex; flex-direction:column; padding:
 /* The page of a task: the bot and the user on the left, the agent on the right */
 .botTalk { margin:0 0 12px; } .botWho { margin:0 4px 4px; color:var(--bot-dim); font-size:12.5px; } .botTalk .botSaid { margin:0; } .botTalk :is(.botBubble,.botCard) { margin-bottom:0; }
 .botTalk.agent .botWho { text-align:right; } .botTalk.agent > :is(.botBubble,.botCard,.botMore) { margin-left:auto; } .botTalk.agent .botBubble { background:var(--bot-soft); }
-.botMore { width:fit-content; max-width:92%; margin-top:5px; color:var(--bot-dim); font-size:13px; } .botMore summary { min-height:32px; padding:6px 4px; cursor:pointer; } .botMore p { margin:0; padding:10px 13px; border-radius:12px; background:var(--bot-code); white-space:pre-wrap; overflow-wrap:anywhere; }
+.botMore .botBubble { color:var(--ink); } .botMore { width:fit-content; max-width:92%; margin-top:5px; color:var(--bot-dim); font-size:13px; } .botMore summary { min-height:32px; padding:6px 4px; cursor:pointer; } .botMore p { margin:0; padding:10px 13px; border-radius:12px; background:var(--bot-code); white-space:pre-wrap; overflow-wrap:anywhere; }
 .botStepNote { margin:4px 0 0; } .botStepsSaid { margin:0; padding-left:1.3em; } .botStepsSaid li { color:var(--bot-dim); } .botStepsSaid .now { color:var(--ink); font-weight:600; } .botStepsSaid .done::after { content:" ✓"; color:var(--bot-add); }
 [data-testid="task-page"] .botSaid { margin-left:0; }
 

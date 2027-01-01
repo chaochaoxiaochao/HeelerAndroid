@@ -400,6 +400,18 @@ function installBridge() {
       assert.ok(bot[0] < 20 && bot[1] > 20, "the bot is on the left: " + bot); assert.ok(agent[1] < 20 && agent[0] > 20, "the agent on the right: " + agent);
       await p.locator(T("talk-dispatch")).scrollIntoViewIfNeeded(); await shot("task-talk");
       await reports.last().scrollIntoViewIfNeeded(); await shot("task-talk-end");
+      // What it still says after its report is folded; why the bot let it pass can be opened.
+      await run(() => { fixture.talk[4].push({ id: "p92", side: "bot", kind: "pass", text: "核对过了，没问题。", reason: "返回按钮有了，手机上也放得下", at: Date.now() + 1 }, { id: "s99", side: "agent", kind: "agent", text: "已通过 task_report 汇报，再说一遍结果。", at: Date.now() + 2 }); fixture.change(); return readBot(hosts[0]); });
+      const closing = p.locator(T("talk-closing")), passed = p.locator(T("talk-pass")).last();
+      await closing.waitFor();
+      assert.equal(await closing.locator(".botBubble").isVisible(), false, "folded");
+      assert.equal(await p.getByText("返回按钮有了").isVisible(), false);
+      await closing.scrollIntoViewIfNeeded(); await shot("task-talk-folded");
+      await closing.locator("summary").click(); await passed.locator("summary").click();
+      assert.match(await closing.innerText(), /再说一遍结果/); assert.match(await passed.innerText(), /核对过了[\s\S]*为什么通过[\s\S]*返回按钮有了/);
+      await closing.scrollIntoViewIfNeeded(); await shot("task-talk-open");
+      await run(() => { fixture.talk[4].push({ id: "s100", side: "user", kind: "user", text: "再改", at: Date.now() + 3 }, { id: "s101", side: "agent", kind: "agent", text: "好，接着改。", at: Date.now() + 4 }); fixture.change(); return readBot(hosts[0]); });
+      await words("好，接着改。"); assert.equal(await closing.count(), 1, "an answer to something new is not folded");
       // A service from before this has only the log.
       await run(() => { fixture.oldTalk = true; fixture.change(); return readBot(hosts[0]); });
       await see(card("旧网页", "card-done"));
@@ -810,6 +822,36 @@ function installBridge() {
       await run(() => { hosts[0].bot.error = "x"; refresh(); }); await homeIs("off", "没有回应");
       await run(() => { hosts[0].bot.error = ""; hosts[0].online = false; refresh(); }); await homeIs("off", "连接断开了");
       await run(() => { hosts[0].online = true; refresh(); }); await homeIs("done", "✓ 旧网页做好了");
+    });
+    await fresh();
+    await show("thinking-without-a-gap", async () => {
+      // From the moment the words are sent until the answer is there it thinks, whatever older reads bring meanwhile.
+      await change(() => { fixture.tasks = fixture.tasks.filter((t) => t.id === 4); fixture.routes = []; });
+      await chatIs("idle", "有事叫我");
+      await run(() => {
+        window.moods = []; window.late = [];
+        const paint = paintSay; paintSay = (h) => { const { mood } = botNow(h); if (moods.at(-1) !== mood) moods.push(mood); paint(h); };
+        const real = window.Android.call, answer = window.reply, held = new Set();
+        window.Android.call = (n, op, raw) => { if (window.holding && op === "coreRpc" && JSON.parse(raw).method === "bot.overview") { held.add(n); window.holding = false; } return real.call(window.Android, n, op, raw); };
+        window.reply = (n, ...rest) => { if (held.delete(n)) late.push(() => answer(n, ...rest)); else answer(n, ...rest); };
+        window.holding = true; readBot(hosts[0]).catch(() => {});
+      });
+      await p.waitForFunction(() => late.length === 1);
+      await run(() => { fixture.busy = fixture.answering = true; });
+      await say("做个番茄钟");
+      await p.waitForFunction(() => hosts[0].bot.sending.some((m) => m.arrived));
+      await run(() => late.shift()());
+      await p.waitForFunction(() => hosts[0].bot.answering);
+      assert.deepEqual(await run(() => moods), ["idle", "think"].slice((await run(() => moods[0])) === "idle" ? 0 : 1), "an older read does not make it rest");
+      // The computer has the words and has not begun to answer: other work does not show through.
+      await change(() => { fixture.busy = fixture.answering = false; Object.assign(fixture.get(4), { status: "running", words: "在画界面" }); });
+      await chatIs("busy", "旧网页");
+      await run(() => { moods.length = 0; fixture.busy = true; });
+      await say("再做一个");
+      await p.waitForTimeout(600);
+      await change(() => { fixture.answering = true; }); await chatIs("think", "正在想…");
+      await change(() => { fixture.busy = fixture.answering = false; }); await chatIs("busy", "旧网页");
+      assert.deepEqual(await run(() => moods.filter((m, i) => i || m !== "busy")), ["think", "busy"]);
     });
     await fresh();
     await show("result-seen", async () => {
