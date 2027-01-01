@@ -15,7 +15,7 @@ function installBridge() {
   const query = new URLSearchParams(location.search), now = Date.now(), GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   const plan = (names, at, state = "now") => names.map((name, i) => ({ name, state: i < at ? "done" : i === at ? state : "" }));
   const steps = { 1: ["找页面", "改颜色", "测试", "合入"], 2: ["看日志", "找原因", "给结论"], 3: ["画", "合成", "交付"] };
-  const task = (id, title, project, status, words, more = {}) => ({ id, title, project, status, words, at: 1, goal: title + "的要求", base: "main", readonly: id === 2, paneId: "w9:p" + id, clock: { worked: 60000 * id, since: status === "running" ? now - 5000 : null }, context: 10 * id, session: null, merging: false, ...more });
+  const task = (id, title, project, status, words, more = {}) => ({ id, title, project, status, words, at: 1, goal: title + "的要求", base: "main", readonly: id === 2, paneId: "w9:p" + id, clock: { worked: 60000 * id, since: status === "running" ? now - 5000 : null }, context: 10 * id, started: true, model: "agy/neon", modelName: "Gemini 4 Neon", thinking: "high", nextModel: null, session: null, merging: false, ...more });
   const f = window.fixture = {
     calls: [], failed: 0, dropped: 0, seq: 5, chat: 1, waiting: [], bot: query.get("s") !== "install", plain: query.get("s") === "plain", install: [], busy: false, answering: false, protocol: 3, keys: {}, sent: {}, n: 100, compacted: 0,
     tasks: [task(1, "深色模式", "HeelerAndroid", "running", "在改颜色"), task(2, "CI 为什么红", "pi-toolkit", "running", "在看日志"), task(3, "鹈鹕动图", null, "running", "在画第 6 帧"), task(4, "旧网页", null, "done", "做好了")],
@@ -25,6 +25,8 @@ function installBridge() {
     helpers: [{ name: "查页面", status: "completed", paneId: null, step: 0 }, { name: "查主题", status: "running", paneId: "w9:p8", step: 1 }],
     schedules: [{ id: 1, title: "看 CI", when: "每天 9:00", enabled: true, nextTime: "1月1日 9:00", project: "pi-toolkit", last: { time: "12月31日 9:00", summary: "没有变化" } }, { id: 2, title: "总结这周", when: "每周五 17:00", enabled: false, nextTime: "1月8日 17:00", project: null, last: null }],
     projects: { HeelerAndroid: { memory: ["签名文件不进 Git"], rules: ["改界面要在模拟器上截图看过", "合入前跑 ci/test.sh"] }, "pi-toolkit": { memory: [], rules: [] } },
+    botModel: { model: "codex/astra", modelName: "GPT-6.3 Astra", thinking: "medium" },
+    models: [["codex/sol", "GPT-6.2 Sol", "OpenAI Codex"], ["codex/astra", "GPT-6.3 Astra", "OpenAI Codex"], ["codex/luna", "GPT-6 Luna", "OpenAI Codex"], ["agy/neon", "Gemini 4 Neon", "Antigravity", ["low", "medium", "high"], true], ...Array.from({ length: 40 }, (_, i) => ["zen/" + i, "Zen " + i, "OpenCode Zen", ["off"]])].map(([model, name, provider, levels = ["low", "medium", "high", "xhigh", "max"], own = false]) => ({ model, name, provider, levels, own, window: 500000 })),
     persona: { "SOUL.md": "# 你是谁\n", "USER.md": "- 叫我老马\n- 结论先说\n", "AGENTS.md": "" }, tone: "短句",
     change() { f.seq++; f.chat++; for (const wake of f.waiting.splice(0)) wake(); },
     get: (id) => f.tasks.find((t) => t.id === +id), id: () => ++f.n,
@@ -55,7 +57,7 @@ function installBridge() {
     "bot.overview": () => {
       if (f.protocol !== 3) return { protocol: f.protocol, version: "0.2.0", tasks: [{ odd: true }] };
       const tasks = f.tasks.map(seen), live = tasks.filter((t) => t.view.live), waiting = [...f.cards.filter((c) => c.kind === "merge" && !c.outcome && !c.merging).map((c) => ({ key: "card:" + c.id, target: "card-" + c.id, taskId: c.taskId, at: c.at, title: c.title, text: "等你合入" })), ...f.decisions.filter((d) => d.status === "pending").map((d) => ({ key: "decision:" + d.id, target: "decision-" + d.id, taskId: d.taskId, at: d.createdAt, title: d.title || "Bot", text: d.question }))].sort((a, b) => a.at - b.at);
-      return { protocol: 3, version: "0.3.0", now: Date.now(), tasks, decisions: f.decisions, cards: f.cards, waiting, line: live.length ? live.length + " 件在做" : "现在没在做事", mood: f.busy ? "think" : waiting.length ? "ask" : live.length ? "busy" : "idle", busy: f.busy, answering: f.answering, last: null, schedules: f.schedules,
+      return { protocol: 3, version: "0.3.0", now: Date.now(), tasks, decisions: f.decisions, cards: f.cards, waiting, line: live.length ? live.length + " 件在做" : "现在没在做事", mood: f.busy ? "think" : waiting.length ? "ask" : live.length ? "busy" : "idle", busy: f.busy, answering: f.answering, ...(f.plainContext ? {} : { model: f.botModel }), last: null, schedules: f.schedules,
         projects: Object.keys(f.projects).map((name) => ({ name, dir: "/home/u/" + name, tasks: f.tasks.filter((t) => t.project === name).length })), herdrSession: "bot", seq: f.seq, chat: f.chat };
     },
     "chat.list": ({ task: id }) => { if (id) { if (f.moved?.from === id) id = f.moved.to; return { task: id, log: [...f.log[id] || [], ...f.decisions.filter((d) => d.taskId === id && d.kind === "choice").map((d) => ({ id: "d" + d.id, kind: "ask", at: d.createdAt, decision: d })), ...f.cards.filter((c) => c.taskId === id).map((c) => ({ id: "r" + c.id, kind: "result", at: c.at, card: c }))].sort((a, b) => a.at - b.at), helpers: id === 1 ? f.helpers : [], ...(f.oldTalk ? {} : { talk: [...(f.talk?.[id] || []), ...(f.log[id] || []).map((x) => ({ ...x, side: { user: "user", event: "event" }[x.kind] || "agent" })), ...f.decisions.filter((d) => d.taskId === id && d.kind === "choice").map((d) => ({ id: "d" + d.id, side: "agent", kind: "ask", at: d.createdAt, decision: d })), ...f.cards.filter((c) => c.taskId === id).map((c) => ({ id: "r" + c.id, side: "agent", kind: "report", at: c.at, card: c, report: { status: "done", headline: c.headline, summary: c.summary, points: c.points, verification: "跑了 npm test", deviations: "" } }))].sort((a, b) => a.at - b.at) }) }; } return { messages: f.messages, routes: f.routes.map((r) => ({ ...r, title: f.get(r.taskId)?.title || "旧的", project: f.get(r.taskId)?.project })), busy: f.busy }; },
@@ -76,8 +78,12 @@ function installBridge() {
     "memory.undo": once(({ id }) => { const d = f.decisions.find((x) => x.id === id); d.status = "undone"; if (d.project) f.projects[d.project].memory = f.projects[d.project].memory.filter((x) => x !== d.question); else f.persona["USER.md"] = f.persona["USER.md"].replace("- " + d.question + "\n", ""); }),
     "memory.forget": once(({ text, project }) => { if (project) f.projects[project].memory = f.projects[project].memory.filter((x) => x !== text); else f.persona["USER.md"] = f.persona["USER.md"].replace("- " + text + "\n", ""); }),
     "project.get": ({ name }) => ({ name, dir: "/home/u/" + name, ...f.projects[name] }),
-    "bot.context": () => ({ percent: f.compacted ? 9 : 30, summary: f.compacted ? "三件事在做" : null }),
-    "bot.compact": once(() => { f.compacted++; f.messages.push({ id: "c" + f.id(), role: "event", text: "整理了前面的对话，记录都在上面", at: Date.now() }); return { done: true, before: 30, percent: 9, summary: "三件事在做" }; }),
+    "bot.context": () => f.plainContext ? { percent: 30, summary: null } : { limit: 40000, auto: 30000, most: 485616, rest: { tokens: 20000, minutes: 60 }, ...f.limits, ...(f.renewed ? { percent: 9, tokens: 3600, parts: { rules: 3600, summary: 0, chat: 0, tasks: 0 }, summary: null } : f.compacted ? { percent: 11, tokens: 4400, parts: { rules: 3400, summary: 1000, chat: 0, tasks: 0 }, summary: "三件事在做" } : { percent: 30, tokens: 12000, parts: { rules: 3400, summary: 0, chat: 600, tasks: 8000 }, summary: null }) },
+    "bot.limits": ({ auto, rest, minutes }) => { const old = { auto: 30000, rest: { tokens: 20000, minutes: 60 }, ...f.limits }, now = auto ?? old.auto; f.limits = { auto: now, limit: now + 10000, rest: { tokens: Math.min(rest ?? old.rest.tokens, now - 5000), minutes: minutes ?? old.rest.minutes } }; return methods["bot.context"](); },
+    "model.list": () => ({ models: f.models, bot: f.botModel, tasks: f.taskModel || null, pi: { model: "agy/neon", modelName: "Gemini 4 Neon", thinking: "high" } }),
+    "model.set": ({ of, model, thinking }) => { const named = { model, modelName: f.models.find((m) => m.model === model)?.name, thinking }; if (of === "bot") f.botModel = named; else if (of === "tasks") f.taskModel = model && { model, thinking }; else { const t = f.get(of); if (t.status === "running") t.nextModel = named; else Object.assign(t, named); } f.change(); return { ok: true }; },
+    "bot.new": once(() => { f.renewed = true; f.messages.push({ id: "n" + f.id(), role: "event", text: "开了新会话，前面的聊天 Bot 不再带着", at: Date.now() }); return { done: true }; }),
+    "bot.compact": once(() => { f.compacted++; f.messages.push({ id: "c" + f.id(), role: "event", text: "整理了前面的对话，记录都在上面", at: Date.now() }); return { done: true, before: 30, percent: 11, summary: "三件事在做" }; }),
     "persona.list": () => ({ files: Object.entries(f.persona).map(([name, text]) => ({ name, text })), tone: f.tone, memory: lines() }),
     "persona.save": ({ name, text }) => { f.persona[name] = text; return { file: { name, text } }; },
     "persona.tone": ({ name }) => { f.tone = name; return { tone: name }; },
@@ -411,6 +417,49 @@ function installBridge() {
       assert.match(await text(T("task-page")), /给 Heeler 加深色模式/, "what was said stays");
       assert.deepEqual((await calls("task.session")).map(({ action }) => action), ["new"]);
     });
+    await fresh();
+    await show("models", async () => {
+      const wheel = ".modelWheel", chosen = () => run(() => [document.querySelector('.modelWheel [aria-selected="true"]').textContent, document.querySelector(".modelLevel b")?.textContent]);
+      const drag = async (el, from, to) => { const cdp = await p.context().newCDPSession(p), touch = (type, at) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: at[0], y: at[1] }] }); await touch("touchStart", from); for (let i = 1; i <= 8; i++) { await touch("touchMove", from.map((v, k) => v + (to[k] - v) * i / 8)); await p.waitForTimeout(16); } await p.waitForTimeout(120); await touch("touchEnd"); await p.waitForTimeout(500); };
+      assert.equal(await text(T("model-open")), "GPT-6.3 Astra · 中");
+      await tap(T("model-open")); await see(T("model-sheet"));
+      assert.deepEqual(await chosen(), ["GPT-6.3 Astra", "中"], "it opens on what is used now");
+      assert.doesNotMatch(await text(T("model-sheet")), /Antigravity/, "one that cannot be the bot is not offered");
+      const r = await p.locator(wheel).boundingBox(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+      await drag(wheel, [x, y], [x, y - 46]);
+      assert.deepEqual(await chosen(), ["GPT-6 Luna", "中"], "up and down is the model");
+      const s = await p.locator(T("model-level") + " input").boundingBox();
+      await drag("", [s.x + 8 + (s.width - 16) / 4, s.y + s.height / 2], [s.x + s.width - 8, s.y + s.height / 2]);
+      assert.deepEqual(await chosen(), ["GPT-6 Luna", "最高"], "sideways is how deep it thinks");
+      assert.equal((await calls("model.set")).length, 0, "nothing counts before the button");
+      await shot("model");
+      await tap('[data-from="OpenCode Zen"]');
+      assert.deepEqual(await chosen(), ["Zen 0", undefined]);
+      await words("这个模型不分想多深");
+      await tap('[data-from="OpenAI Codex"]');
+      assert.deepEqual(await chosen(), ["GPT-6.2 Sol", "最高"], "the depth is kept");
+      await tap(T("model-use"));
+      await p.locator(T("model-open"), { hasText: "GPT-6.2 Sol · 最高" }).waitFor();
+      // A task at work changes after this turn.
+      await tap(T("live-row") + '[data-task-id="1"]');
+      await p.locator(T("model-open"), { hasText: "Gemini 4 Neon · 高" }).waitFor();
+      await tap(T("model-open")); await words("只管这件事，不改默认");
+      await tap('[data-from="OpenAI Codex"]'); await tap(T("model-use"));
+      await p.locator(T("model-open"), { hasText: "这轮完了换成 GPT-6.2 Sol · 高" }).waitFor();
+      await words("这轮完了就换成 GPT-6.2 Sol");
+      await shot("model-task");
+      await tap(T("back"));
+      await tap(T("bot-about"));
+      assert.match(await text(T("model-tasks")), /Gemini 4 Neon · 高，跟着 Pi/);
+      await tap(T("model-tasks")); await tap('[data-from="OpenAI Codex"]'); await tap(T("model-use"));
+      await p.locator(T("model-tasks"), { hasText: "GPT-6.2 Sol · 高" }).waitFor();
+      await shot("model-defaults");
+      await tap(T("model-tasks")); await tap(T("model-pi"));
+      await p.locator(T("model-tasks"), { hasText: "跟着 Pi" }).waitFor();
+      assert.deepEqual(await calls("model.set"), [{ of: "bot", model: "codex/sol", thinking: "max" }, { of: 1, model: "codex/sol", thinking: "high" }, { of: "tasks", model: "codex/sol", thinking: "high" }, { of: "tasks", model: null }]);
+      await tap(T("back"));
+    });
+    await fresh();
     await show("finished-terminal", async () => {
       // Its terminal is still there, or opens again with the same session. One can look and scroll, not type.
       await run(() => { fixture.get(4).paneId = null; fixture.change(); return readBot(hosts[0]); });
@@ -580,19 +629,56 @@ function installBridge() {
       await tap(T("back"));
     });
     await show("context", async () => {
-      await see(T("bot-context"));
-      assert.match(await text(T("bot-context")), /约 30%/);
-      await tap(T("bot-summary"));
-      await words("还没整理过");
-      await run(() => dismiss());
+      assert.match(await text(T("context-open")), /用了 30%/);
+      await tap(T("context-open"));
+      assert.match(await text(T("bot-context")), /30%[\s\S]*已用 12,000 \/ 40,000[\s\S]*规则、习惯和工具\s*约 3,400[\s\S]*你和 Bot 说的话\s*约 600[\s\S]*任务的状态和汇报\s*约 8,000/);
+      assert.match(await text(T("context-page")), /聊到多少[\s\S]*没人说话多久[\s\S]*还没整理过/);
+      const bar = await run(() => { const m = document.querySelector(".botMeter").getBoundingClientRect(), parts = [...document.querySelectorAll(".botMeter i")].reduce((n, e) => n + e.getBoundingClientRect().width, 0); return [parts / m.width, (document.querySelector(".botMeter u").getBoundingClientRect().left - m.left) / m.width]; });
+      assert.ok(Math.abs(bar[0] - .3) < .01 && Math.abs(bar[1] - .75) < .01, "as full as it says: " + bar);
+      await shot("context");
+      const slides = () => run(() => [...document.querySelectorAll(".botSlide")].map((e) => [e.querySelector("b").textContent, e.querySelector("input").dataset.stops.split(",").at(-1)]));
+      assert.deepEqual(await slides(), [["3 万", "480000"], ["1 小时", "1440"], ["2 万", "25000"]], "up to what the model can read; the last one stays below the first");
+      // A finger drags it: the number follows, and only letting go is sent.
+      const slide = async (name, to, held) => {
+        const el = p.locator(T("limit-" + name) + " input"); await el.scrollIntoViewIfNeeded();
+        const r = await el.boundingBox(), { max, value } = await el.evaluate((e) => ({ max: +e.max, value: +e.value })), x = (v) => r.x + 8 + (r.width - 16) * v / max, y = r.y + r.height / 2, index = await el.evaluate((e, n) => e.dataset.stops.split(",").indexOf(String(n)), to);
+        const cdp = await p.context().newCDPSession(p), touch = (type, at) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: at, y }] });
+        await touch("touchStart", x(value)); for (let i = 1; i <= 6; i++) await touch("touchMove", x(value + (index - value) * i / 6));
+        if (held) await held();
+        await touch("touchEnd");
+      };
+      await slide("auto", 60000, async () => {
+        await p.locator(T("limit-auto") + " b", { hasText: "6 万" }).waitFor();
+        assert.equal((await calls("bot.limits")).length, 0, "nothing is sent while it is held");
+      });
+      await p.locator(T("bot-context"), { hasText: "/ 70,000" }).waitFor();
+      await shot("context-slide");
+      await slide("minutes", 0);
+      await p.waitForFunction(() => !document.querySelector('[data-testid="limit-rest"]'));
+      await slide("minutes", 180); await see(T("limit-rest")); await slide("auto", 30000);
+      await p.locator(T("bot-context"), { hasText: "/ 40,000" }).waitFor();
+      assert.deepEqual(await calls("bot.limits"), [{ auto: 60000 }, { minutes: 0 }, { minutes: 180 }, { auto: 30000 }]);
       await tap(T("bot-compact"));
-      await words("30% → 9%");
+      await words("30% → 11%");
       await run(() => dismiss());
-      await p.locator(T("bot-context"), { hasText: "约 9%" }).waitFor();
-      await tap(T("bot-summary"));
-      await words("三件事在做");
-      await run(() => dismiss());
+      await p.locator(T("bot-context"), { hasText: "11%" }).waitFor();
+      assert.match(await text(T("bot-summary")), /三件事在做/);
+      await tap(T("bot-new"));
+      assert.equal((await calls("bot.new")).length, 0, "it asks once more");
+      await words("任务、项目、记住的习惯和聊天记录都留着");
+      await tap(".sheet .primary");
+      await p.locator(T("bot-context"), { hasText: "已用 3,600" }).waitFor();
+      assert.equal((await calls("bot.new")).length, 1);
       await tap(T("back"));
+      await p.locator(T("context-open"), { hasText: "用了 9%" }).waitFor();
+      // A computer with an older bot tells only the percentage.
+      await run(() => { fixture.plainContext = true; pushBot("context"); });
+      await p.locator(T("bot-context"), { hasText: "30%" }).waitFor();
+      assert.deepEqual([await count(T("bot-new")), await count(T("bot-compact"))], [0, 1]);
+      await run(() => { fixture.plainContext = false; });
+      await tap(T("back"));
+      await tap(T("back"));
+      await words("开了新会话，前面的聊天 Bot 不再带着");
       await words("整理了前面的对话，记录都在上面");
       await words("三件一起做");
     });

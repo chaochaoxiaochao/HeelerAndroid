@@ -156,13 +156,35 @@ try {
     await phone.see(T("bot-tone") + ".on", "活泼");
     assert.equal((await w.call("persona.list")).tone, "活泼");
   });
+  await show("models", async () => {
+    await phone.tap(T("model-tasks"));
+    await phone.see(T("model-sheet"), "other");
+    // A real finger moves the wheel elsewhere; here its place is set and its own scroll event chooses.
+    await phone.eval(() => { const wheel = document.querySelector(".modelWheel"); wheel.scrollTop = [...wheel.children].findIndex((e) => e.textContent === "other") * 46; });
+    await phone.see('.modelWheel [aria-selected="true"]', "other");
+    await phone.see(T("model-level"), "想多深");
+    await phone.shot("16-model");
+    await phone.tap(T("model-use"));
+    await phone.see(T("model-tasks"), "other");
+    assert.equal((await w.call("model.list")).tasks.model, "offline/other");
+    await phone.tap(T("model-tasks"));
+    await phone.tap(T("model-pi"));
+    await phone.see(T("model-tasks"), "跟着 Pi");
+  });
   await show("context", async () => {
-    await phone.see(T("bot-context"), "%");
-    const { percent } = await w.call("bot.context");
-    await phone.see(T("bot-context"), "约 " + percent + "%");
+    await phone.tap(T("context-open"));
+    const { percent, tokens } = await w.call("bot.context");
+    await phone.see(T("bot-context"), percent + "%");
+    await phone.see(T("bot-context"), "已用 " + tokens.toLocaleString("en-US"));
     await phone.tap(T("bot-compact"));
     await phone.see(".sheet", "整理", 60_000);
+    await phone.back();
     await phone.shot("17-context");
+    await phone.eval(() => { const e = document.querySelector('[data-limit="auto"]'); e.value = e.dataset.stops.split(",").indexOf("60000"); for (const type of ["input", "change"]) e.dispatchEvent(new Event(type, { bubbles: true })); });
+    await until("the limit is kept", async () => (await w.call("bot.context")).auto === 60_000, 15_000);
+    await phone.tap(T("bot-new"));
+    await phone.tap(".sheet .primary");
+    await until("the bot starts afresh", async () => (await w.call("bot.context")).parts.chat === 0, 30_000);
     await phone.back();
     await phone.back();
     await phone.see(T("bot-chat"));
