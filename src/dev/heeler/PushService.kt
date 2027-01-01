@@ -147,7 +147,7 @@ class PushService : Service() {
                 }
                 synchronized(lock) {
                     if (client(p, id) == key) check(p.edit().remove("client:$id").remove("cursor:$id")
-                        .remove("gap:$id").remove("socket:$id").remove("bot:$id").commit())
+                        .remove("gap:$id").remove("socket:$id").remove("bot:$id").remove("botDone:$id").commit())
                 }
                 return true
             } finally {
@@ -160,7 +160,7 @@ class PushService : Service() {
             synchronized(lock) {
                 if (!p.contains("client:$id")) return
                 val edit = p.edit().remove("active:$id").remove("pending:$id").remove("via:$id")
-                if (forget) edit.remove("client:$id").remove("cursor:$id").remove("gap:$id").remove("socket:$id").remove("bot:$id")
+                if (forget) edit.remove("client:$id").remove("cursor:$id").remove("gap:$id").remove("socket:$id").remove("bot:$id").remove("botDone:$id")
                 check(edit.commit())
                 states.remove(id)
                 liveByHost.remove(id)
@@ -207,6 +207,10 @@ class PushService : Service() {
             manager.activeNotifications.filter { it.tag?.startsWith("replay:") == true }
                 .forEach { manager.cancel(it.tag, it.id) }
         }
+
+        /** The user has seen it in the app. */
+        @JvmStatic fun cancelBotNotice(c: Context, hostId: String, key: String) =
+            c.getSystemService(NotificationManager::class.java).cancel("bot:$hostId:$key", 0)
 
         @JvmStatic fun cancelPaneNotifications(c: Context, hostId: String, paneId: String) {
             if (hostId.isEmpty() || paneId.isEmpty()) return
@@ -466,26 +470,33 @@ class PushService : Service() {
         }
 
         /** Shows each new thing once and removes what was handled, here or anywhere else. */
-        private fun showBot(items: List<BotWatch.Waiting>, key: SecretKey) = synchronized(lock) {
+        private fun showBot(items: List<BotWatch.Waiting>, done: List<BotWatch.Done>, key: SecretKey) = synchronized(lock) {
             if (!active() || !allowed(this@PushService)) return@synchronized
             val prefix = "bot:$id:"
             val keys = items.map { it.key }.toSet()
-            manager.activeNotifications.filter { it.tag?.startsWith(prefix) == true && it.tag.removePrefix(prefix) !in keys }
+            val results = done.map { it.notice.key }.toSet()
+            manager.activeNotifications.filter { it.tag?.startsWith(prefix) == true && it.tag.removePrefix(prefix).let { old -> old !in keys && old !in results } }
                 .forEach { manager.cancel(it.tag, it.id) }
             val seen = store.getStringSet("bot:$id", emptySet()).orEmpty()
             // In the foreground the cards themselves are on screen or one tap away, with a count on the home page.
-            if (!appForeground) for (item in items) if (item.key !in seen) {
+            fun tell(item: BotWatch.Waiting, tone: String) {
                 val target = JSONObject().put("host", id).put("backend", "bot").put("pane", item.target).put("kind", "bot")
                 manager.notify(prefix + item.key, 0, Notification.Builder(this@PushService, AgentStatus.BOT_CHANNEL)
                     .setSmallIcon(R.drawable.ic_stat_heeler)
-                    .setColor(AgentStatus.accentColor("blocked"))
+                    .setColor(AgentStatus.accentColor(tone))
                     .setContentTitle(item.title).setContentText(item.text)
                     .setStyle(Notification.BigTextStyle().bigText(item.text))
                     .setContentIntent(AgentNotification.open(this@PushService, key, target, token))
                     .setCategory(Notification.CATEGORY_MESSAGE)
                     .setAutoCancel(true).setVisibility(Notification.VISIBILITY_PUBLIC).build())
             }
+            if (!appForeground) for (item in items) if (item.key !in seen) tell(item, "blocked")
             if (seen != keys) check(store.edit().putStringSet("bot:$id", keys).commit())
+            // Each result once. What was there before this phone started to look is not told.
+            val newest = done.maxOfOrNull { it.at } ?: 0L
+            val told = if (store.contains("botDone:$id")) store.getLong("botDone:$id", 0L) else newest
+            if (!appForeground) for (item in done) if (item.at > told) tell(item.notice, if (item.well) "done" else "error")
+            if (!store.contains("botDone:$id") || newest > told) check(store.edit().putLong("botDone:$id", maxOf(newest, told)).commit())
         }
 
         private fun updateBotLive(next: List<AgentStatus.LiveAgent>) {
@@ -504,7 +515,7 @@ class PushService : Service() {
                         wait = 3_000L
                         bot.follow {
                             val overview = bot.overview()
-                            showBot(BotWatch.waiting(overview), key)
+                            showBot(BotWatch.waiting(overview), BotWatch.done(overview), key)
                             updateBotLive(BotWatch.live(id, overview))
                         }
                     } else {

@@ -6,9 +6,11 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import org.json.JSONObject
 
-/** What waits for the user on a host's bot service, read over the subscription's own SSH session. */
+/** What waits for the user on a host's bot service and what it finished, read over the subscription's own SSH session. */
 internal class BotWatch(private val remote: Remote) {
     data class Waiting(val key: String, val target: String, val title: String, val text: String)
+    /** A result. `at` is the computer's time, and `well` is false when the agent could not finish. */
+    data class Done(val notice: Waiting, val at: Long, val well: Boolean)
 
     companion object {
         private const val MAX_LINE = 256 * 1024
@@ -23,6 +25,23 @@ internal class BotWatch(private val remote: Remote) {
             val rows = overview.optJSONArray("waiting") ?: return emptyList()
             return List(rows.length()) { rows.getJSONObject(it) }
                 .map { Waiting(it.getString("key"), it.getString("target"), it.getString("title"), it.getString("text")) }
+        }
+
+        /** Results that need nothing from the user. Work that waits to be merged is in `waiting`, and merged work was tapped by the user. */
+        @JvmStatic fun done(overview: JSONObject): List<Done> {
+            if (!matches(overview)) return emptyList()
+            val tasks = overview.optJSONArray("tasks")
+            val status = (0 until (tasks?.length() ?: 0)).mapNotNull { tasks!!.optJSONObject(it) }
+                .associate { it.optLong("id") to it.optJSONObject("report")?.optString("status").orEmpty() }
+            val cards = overview.optJSONArray("cards") ?: return emptyList()
+            return (0 until cards.length()).mapNotNull { cards.optJSONObject(it) }
+                .filter { it.optString("kind") == "done" && it.isNull("outcome") }
+                .map {
+                    val id = it.getLong("id")
+                    val well = status[it.optLong("taskId")].orEmpty().let { said -> said.isEmpty() || said == "done" }
+                    val project = if (it.isNull("project")) "Bot" else it.optString("project")
+                    Done(Waiting("done:$id", "card-$id", "${it.optString("title")} · $project", (if (well) "✓ " else "没做完：") + it.optString("headline")), it.optLong("at"), well)
+                }
         }
 
         /** Active Bot tasks (or the Bot replying) mapped from `task.view` for the live lockscreen card and Super Island. */

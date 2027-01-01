@@ -57,6 +57,15 @@ final class WidgetChecks {
         || !botLive.get(1).getStatus().equals("working")
         || !botLive.get(1).getLabel().equals("Bot · 登录改造（1/3）"))
       throw new AssertionError("BotWatch.live task mapping: " + botLive);
+    java.util.List<BotWatch.Done> results = BotWatch.done(new JSONObject(
+        "{\"protocol\":3,\"tasks\":[{\"id\":1,\"report\":{\"status\":\"done\"}},{\"id\":2,\"report\":{\"status\":\"blocked\"}},{\"id\":3}],\"cards\":[" +
+        "{\"id\":7,\"taskId\":1,\"kind\":\"done\",\"outcome\":null,\"project\":null,\"title\":\"鹈鹕骑车\",\"headline\":\"动图做好了\",\"at\":5}," +
+        "{\"id\":8,\"taskId\":2,\"kind\":\"done\",\"outcome\":null,\"project\":\"shop\",\"title\":\"查日志\",\"headline\":\"没有权限\",\"at\":6}," +
+        "{\"id\":9,\"taskId\":3,\"kind\":\"merge\",\"outcome\":null,\"project\":\"shop\",\"title\":\"登录\",\"headline\":\"好了\",\"at\":7}]}"));
+    if (results.size() != 2
+        || !results.get(0).getNotice().equals(new BotWatch.Waiting("done:7", "card-7", "鹈鹕骑车 · Bot", "✓ 动图做好了")) || !results.get(0).getWell()
+        || !results.get(1).getNotice().getText().equals("没做完：没有权限") || results.get(1).getWell())
+      throw new AssertionError("BotWatch.done: " + results);
     android.app.Notification botCard = AgentStatus.buildLiveNotification(
         context, AgentStatus.LIVE_CHANNEL, botLive, 1, 1, true, openIntent, null, 0L, null);
     String botBig = String.valueOf(botCard.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT));

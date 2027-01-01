@@ -11,6 +11,7 @@ export const story = {
     ],
     "背景再深一点": [{ tool: "task_reply", task: "深色模式", args: { text: "背景再深一点" } }],
     "帮我做个番茄钟": [{ tool: "task_dispatch", args: { title: "番茄钟", name: "tomato", goal: "做一个番茄钟网页，竖着看。" } }],
+    "给妈妈做张贺卡": [{ tool: "task_dispatch", args: { title: "生日贺卡", name: "card", goal: "做一张电子生日贺卡，竖着看。" } }],
     "停一下": [{ tool: "task_stop", task: "深色模式", args: { quote: "停一下" } }],
     "合入": ["合入要你点卡片上的按钮，打字不算。"],
     "以后 Heeler 的按钮都用圆角": [{ tool: "remember", args: { text: "按钮都用圆角", project: "HeelerAndroid" } }],
@@ -33,6 +34,7 @@ export const story = {
       ask: { question: "要动图还是视频？", reason: "你说过想加海浪声，可动图放不了声音。", options: [{ label: "就要动图", detail: "没有声音，微信里能直接发" }, { label: "改成视频", detail: "有声音，文件大约 3 MB" }], recommended: "就要动图" },
       report: { headline: "动图做好了", summary: "踏板、车轮和身体会动，两秒循环。", files: ["鹈鹕骑车.gif"] },
     },
+    生日贺卡: { say: "开始了。", steps: ["画", "交付"], work: "echo '<h1>生日快乐</h1>' > card.html", report: { headline: "贺卡做好了", summary: "点开就有动画。", files: ["card.html"] } },
     番茄钟: { say: "开始了。", steps: ["画界面", "写计时", "交付"], work: "echo '<h1>25:00</h1>' > index.html", report: { headline: "番茄钟做好了", summary: "点一下就开始。", files: ["index.html"] } },
   },
 };

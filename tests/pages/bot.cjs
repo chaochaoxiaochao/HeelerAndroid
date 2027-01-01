@@ -496,49 +496,90 @@ function installBridge() {
     await fresh();
     await show("face-states", async () => {
       await p.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
-      const now = '.botNow .botFace', look = async () => { await p.waitForTimeout(700); return run((sel) => { const e = document.querySelector(sel), eye = new DOMMatrix(getComputedStyle(e.children[0]).transform), dot = getComputedStyle(e, "::after"); return { mood: e.dataset.mood, color: getComputedStyle(e).backgroundColor, y: Math.sign(Math.round(eye.f)), tall: eye.d, wide: eye.a, dot: dot.content !== "none" && dot.backgroundColor }; }, now); };
-      const set = (work) => run(work), blue = "rgb(35, 145, 255)";
-      let f = await look();
-      assert.deepEqual([f.mood, f.color, f.dot], ["busy", blue, false]);
-      assert.ok(f.y > 0, "at work it looks down");
-      await set(() => { fixture.busy = true; fixture.change(); }); f = await look();
-      assert.deepEqual([f.mood, f.color, f.y], ["think", blue, -1]);
-      await set(() => { fixture.busy = false; fixture.ask(1, "?", "", [["a", ""], ["b", ""]]); fixture.change(); }); f = await look();
-      assert.deepEqual([f.mood, f.color, f.dot], ["ask", blue, "rgb(255, 184, 77)"]);
-      await set(() => { fixture.decisions = []; fixture.tasks = fixture.tasks.filter((t) => t.id === 4); fixture.routes = []; fixture.change(); }); f = await look();
-      assert.deepEqual([f.mood, f.color, f.dot], ["idle", blue, false]);
-      // An open eye shuts for a moment, and a repaint in between does not start anything again.
-      const lids = await run(async (sel) => { let low = 9, end = performance.now() + 5200, odd = 0, before = 0; while (performance.now() < end) { const e = document.querySelector(sel), m = new DOMMatrix(e.children[0].style.transform); low = Math.min(low, m.d); if (before && Math.abs(m.e - before) > 2) odd++; before = m.e; if (Math.random() < .1) { fixture.change(); paintBot(); } await new Promise(requestAnimationFrame); } return [low, odd]; }, now);
-      assert.ok(lids[0] < .4, "it blinks: " + lids[0]);
-      assert.equal(lids[1], 0, "the eyes never jump");
-      await set(() => { hosts[0].online = false; paintBot(); }); f = await look();
-      assert.deepEqual([f.mood, f.color], ["off", "rgb(91, 100, 112)"]);
+      const now = ".botNow .botFace", look = async () => { await p.waitForTimeout(500); return run((sel) => { const e = document.querySelector(sel); return [e.dataset.mood, e.querySelector(".dogCoat").getAttribute("fill"), e.querySelector(".dogEyes").getAttribute("d"), getComputedStyle(e.querySelector(".dogHead")).animationName]; }, now); };
+      const all = [];
+      const is = async (mood, coat, moves) => { const f = await look(); assert.deepEqual([f[0], f[1], f[3]], [mood, coat, moves]); all.push(f); };
+      await is("busy", "#60b4ff", "dogBusy");
+      await run(() => { fixture.busy = fixture.answering = true; fixture.change(); }); await is("think", "#8bcaff", "dogThink");
+      await run(() => { fixture.busy = true; fixture.answering = false; fixture.change(); });
+      assert.notEqual((await look())[0], "idle", "work goes on while the bot looks at a report");
+      await run(() => { fixture.busy = false; fixture.ask(1, "?", "", [["a", ""], ["b", ""]]); fixture.change(); }); await is("ask", "#ffca55", "dogAsk");
+      await run(() => { fixture.card(3, { headline: "动图做好了" }); fixture.change(); });
+      assert.equal((await look())[0], "ask", "what waits for the user comes before a result");
+      await run(() => { fixture.decisions = []; fixture.tasks = fixture.tasks.filter((t) => t.id >= 3); fixture.routes = []; fixture.change(); });
+      await p.waitForFunction((sel) => document.querySelector(sel).dataset.mood === "idle", now, { timeout: 9000 }); await is("idle", "#becddc", "none");
+      // At rest it blinks by itself, and a repaint starts nothing again.
+      await p.waitForFunction((sel) => document.querySelector(sel).classList.contains("blink"), now, { timeout: 9000, polling: 30 });
+      await run(() => { hosts[0].online = false; paintBot(); }); await is("off", "#929faa", "none");
       await words("连接断开了");
-      await set(() => { hosts[0].online = true; followBot(hosts[0]); paintBot(); });
+      await run(() => { hosts[0].online = true; followBot(hosts[0]); paintBot(); });
       await tap(T("bot-about"));
-      // The page is painted anew with every pose: the eyes are right in the first frame that is seen, not some time later.
-      await tap(`${T("bot-pose")}[data-pose="happy"]`); await p.waitForTimeout(600);
-      const first = await run(async () => { const box = document.querySelector("#botList"); [...document.querySelectorAll('[data-testid="bot-pose"]')].find((e) => e.dataset.pose === "off").click(); await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); return new DOMMatrix(getComputedStyle(box.querySelector(".botBig .botFace i")).transform).d; });
-      assert.ok(first < .5, "no open eyes in between: " + first);
-      await tap(`${T("bot-pose")}[data-pose="off"]`);
-      for (const pose of ["idle", "think", "busy", "ask", "happy", "off"]) { await tap(`${T("bot-pose")}[data-pose="${pose}"]`); await p.locator(`.botBig .botFace[data-mood="${pose}"]`).waitFor(); }
+      for (const pose of ["idle", "think", "busy", "ask", "done", "stuck", "off"]) { await tap(`${T("bot-pose")}[data-pose="${pose}"]`); await p.locator(`.botBig .botFace[data-mood="${pose}"]`).waitFor(); all.push(await run(() => [0, document.querySelector(".botBig .dogCoat").getAttribute("fill"), document.querySelector(".botBig .dogEyes").getAttribute("d")])); await shot("face-" + pose); }
+      assert.equal(new Set(all.map((f) => f[1])).size, 7, "a colour for each state");
+      assert.equal(new Set(all.map((f) => f[2])).size, 7, "and eyes for each, so that colour is not all there is");
       await tap(T("back"));
     });
     await fresh();
     await show("one-hop", async () => {
-      const peak = (ms) => run(async (span) => { let top = 0, end = performance.now() + span; while (performance.now() < end) { const e = document.querySelector(".botNow .botFace"); top = Math.min(top, new DOMMatrix(getComputedStyle(e).transform).f); await new Promise(requestAnimationFrame); } return top; }, ms);
-      assert.equal(await peak(900), 0, "work alone never hops");
-      const hops = (ms) => run(async (span) => { let count = 0, up = false, top = 0, end = performance.now() + span; while (performance.now() < end) { const y = new DOMMatrix(getComputedStyle(document.querySelector(".botNow .botFace")).transform).f; if (y < -1 && !up) { up = true; count++; } if (y > -.2) up = false; top = Math.min(top, y); await new Promise(requestAnimationFrame); } return [count, top < -3]; }, ms);
-      const hop = hops(2600);
-      await run(() => { fixture.card(3, {}); fixture.change(); setTimeout(() => { fixture.change(); paintBot(); }, 250); });
-      assert.deepEqual(await hop, [1, true], "it leaves the ground once when something is done, also when the page is painted meanwhile");
-      await p.waitForFunction(() => document.querySelector(".botNow .botFace").dataset.mood === "busy");
-      assert.equal(await peak(1500), 0, "once");
+      await run(() => { window.hops = []; const old = Element.prototype.animate; Element.prototype.animate = function (frames, options) { if (this.classList?.contains("botFace")) hops.push(frames[1].transform); return old.call(this, frames, options); }; });
+      await p.waitForTimeout(600);
+      assert.deepEqual(await run(() => hops), [], "work alone never hops");
+      await run(() => { fixture.card(3, { headline: "动图做好了" }); fixture.change(); setTimeout(() => { fixture.change(); paintBot(); }, 250); });
+      await p.waitForTimeout(1200);
+      assert.deepEqual(await run(() => hops), ["translateY(-22%)"], "it leaves the ground once when something is done, also when the page is painted meanwhile");
+      await run(() => { fixture.get(2).report = { status: "blocked" }; fixture.card(2, { headline: "没有权限" }); fixture.change(); });
+      await p.waitForTimeout(600);
+      assert.equal(await run(() => hops.length), 1, "not for work that could not be done");
+      // Done while the app is in the background: nothing moves and nothing breaks.
+      await run(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); fixture.card(4, { headline: "后台做完的" }); fixture.change(); return readBot(hosts[0]).then(() => { botCheer(); botBlink(); }); });
+      await run(() => { delete document.hidden; });
+      assert.equal(await run(() => hops.length), 1);
       await p.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
-      const quiet = hops(1500);
-      await run(() => { fixture.card(2, {}); fixture.change(); });
-      assert.deepEqual(await quiet, [0, false]);
-      assert.equal(await peak(900), 0, "not at all when the phone asks for less motion");
+      await run(() => { fixture.card(4, {}); fixture.change(); });
+      await p.waitForTimeout(600);
+      assert.equal(await run(() => hops.length), 1, "not at all when the phone asks for less motion");
+      assert.equal(await run(() => getComputedStyle(document.querySelector(".botNow .dogHead")).animationName), "none");
+      await p.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
+    });
+    await fresh();
+    await show("result-seen", async () => {
+      // Done while the user is elsewhere: it stays green until the result itself was on screen for a while.
+      await run(() => go(0));
+      const entry = T("bot-entry"), face = entry + " .botFace";
+      await run(() => { for (const id of [1, 2]) { const t = fixture.get(id); Object.assign(t, { status: "stopped", words: "停下了，改动留着", clock: { worked: 9000 } }); } fixture.card(3, { headline: "鹈鹕会骑车了" }); fixture.change(); });
+      await p.locator(entry, { hasText: "✓ 做好了：鹈鹕会骑车了" }).waitFor();
+      await p.locator(face + '[data-mood="done"]').waitFor();
+      // The app starts again. The computer does not, so it still has the same tasks and cards; here the fixture is new and gets them back.
+      const kept = await run(() => ({ tasks: fixture.tasks, cards: fixture.cards }));
+      const restart = async () => { await open(); await see(entry); await run((had) => { Object.assign(fixture, structuredClone(had)); fixture.change(); }, kept); await p.locator(entry, { hasText: "鹈鹕会骑车了" }).waitFor(); };
+      await p.waitForTimeout(5200);
+      assert.equal(await p.locator(face).getAttribute("data-mood"), "done", "the home page does not count as seen");
+      await shot("home-done");
+      await restart();
+      await p.locator(face + '[data-mood="done"]').waitFor();
+      await tap(entry);
+      await see(card("鹈鹕动图", "card-done") + " .botDone");
+      await p.locator(T("bot-say") + ".good", { hasText: "✓ 做好了：鹈鹕会骑车了" }).waitFor();
+      await shot("chat-result-new");
+      await tap(T("work-open"));
+      assert.match(await text('.botJob[data-task-id="3"]'), /鹈鹕动图\s*✓ done/);
+      assert.equal(await count('.botJob[data-task-id="3"] .botPlan.good'), 1);
+      assert.equal(await count('.botJob[data-task-id="1"] .botDone, .botJob[data-task-id="1"] .botPlan.good'), 0, "what was stopped is not green");
+      await shot("work-ended");
+      await p.waitForTimeout(4500);
+      assert.equal(await p.locator(".botNow .botFace").getAttribute("data-mood"), "done", "nor does a page under a sheet");
+      await run(() => dismiss());
+      await p.locator('.botNow .botFace[data-mood="idle"]').waitFor({ timeout: 8000 });
+      await p.locator(T("bot-say"), { hasText: "有事叫我" }).waitFor();
+      await see(card("鹈鹕动图", "card-done") + " .botDone");
+      await restart();
+      await p.locator(face + '[data-mood="idle"]').waitFor();
+      await p.locator(entry, { hasText: "✓ 做好了：鹈鹕会骑车了" }).waitFor();
+      // Not finished is not green.
+      await run(() => { fixture.get(2).report = { status: "partial" }; fixture.card(2, { headline: "只查了一半" }); fixture.change(); });
+      await p.locator(entry, { hasText: "没做完：只查了一半" }).waitFor();
+      await p.locator(face + '[data-mood="stuck"]').waitFor();
+      assert.equal(await count(entry + " .botDone"), 0);
     });
 
     await fresh();

@@ -1,12 +1,18 @@
 :root { --bot-bg:#0d1117; --bot-bub:#1c2129; --bot-dim:#949ca6; --bot-line:#2b323b; --bot-edge:#3a434f; --bot-blue:#1677e0; --bot-word:#8fc8ff; --bot-amber:#ffb84d; --bot-soft:#14304d; --bot-off:#262c35; --bot-code:#0b0f14; --bot-bar:#39424d; --bot-past:#7a8694; --bot-add:#74d69b; --bot-del:#ff9b93; --bot-sheet:#242427; }
 :root.sLight { --bot-bg:#fff; --bot-bub:#f0f2f5; --bot-dim:#5f6873; --bot-line:#dce0e6; --bot-edge:#b9c1cb; --bot-word:#0b63c4; --bot-amber:#955800; --bot-soft:#dcebfd; --bot-off:#e4e8ed; --bot-code:#fff; --bot-bar:#cfd5dd; --bot-past:#8d97a3; --bot-add:#1c7a3e; --bot-del:#b3261e; --bot-sheet:#fff; }
 
-/* The bot's face. The script moves the eyes; nothing else here moves by itself. */
-.botFace { --s:44px; display:block; flex:none; position:relative; width:var(--s); height:var(--s); border-radius:50%; background:#2391ff; transition:background-color .4s; }
-.botFace i { position:absolute; top:35%; left:31%; width:11%; height:30%; border-radius:99px; background:#fff; }
-.botFace i + i { left:58%; }
-.botFace[data-mood="off"] { background:#5b6470; }
-.botFace[data-mood="ask"]::after { content:""; position:absolute; right:-2px; top:-2px; width:30%; height:30%; border-radius:50%; background:#ffb84d; border:2px solid var(--bg); }
+/* The bot's face: see botDog. What goes on by itself moves slowly and only while the bot is at something. */
+.botFace { --s:44px; display:block; flex:none; width:var(--s); height:var(--s); color:#132237; }
+.botFace svg { display:block; width:100%; height:100%; overflow:visible; }
+.dogHead, .dogEyes { transform-box:view-box; transform-origin:50% 62%; } .dogEyes { transform-origin:50% 45%; transition:transform .07s; }
+.botFace.blink .dogEyes { transform:scaleY(.1); }
+.botFace[data-mood="think"] .dogHead { transform:rotate(-8deg); animation:dogThink 3.2s ease-in-out var(--at) infinite; }
+.botFace[data-mood="busy"] .dogHead { animation:dogBusy 1.6s ease-in-out var(--at) infinite; }
+.botFace[data-mood="ask"] .dogHead { animation:dogAsk 2.4s ease-in-out var(--at) infinite; }
+@keyframes dogThink { 0%,100% { transform:rotate(-10deg); } 50% { transform:rotate(7deg); } }
+@keyframes dogBusy { 0%,100% { transform:none; } 50% { transform:translateY(1.3px); } }
+@keyframes dogAsk { 0%,66%,100% { transform:none; } 76% { transform:translateY(-2px) rotate(5deg); } 88% { transform:rotate(-2deg); } }
+.botDone { color:var(--bot-add) !important; } .botDone, .botOver { font-style:normal; font-weight:600; } em:is(.botDone,.botOver) { margin-left:8px; font-size:13px; } .botOver { color:var(--bot-dim); font-weight:400; }
 
 main:is(.home024,.botPage) ~ #toast { top:auto; bottom:98px; }
 
@@ -14,7 +20,6 @@ main:is(.home024,.botPage) ~ #toast { top:auto; bottom:98px; }
 .botEntry { width:100%; text-align:left; gap:14px; padding:14px 16px; margin-bottom:10px; border-radius:24px; background:var(--card); border:1px solid #7f7f8826; }
 .botEntry b { font-size:19px; line-height:24px; }
 .botEntry small { font-size:14px; margin-top:2px; }
-.botEntry [data-mood="ask"]::after { border-color:var(--card); }
 .botEnd { flex:none; display:flex; flex-direction:column; align-items:flex-end; gap:3px; min-height:42px; }
 .botEnd small { font-size:13px; }
 .botEnd em { font:700 13px/1.55 sans-serif; min-width:1.55em; padding:0 .4em; border-radius:99px; background:var(--bot-blue); color:#fff; text-align:center; }
@@ -101,12 +106,13 @@ time { font-variant-numeric:tabular-nums; }
 .botPlan span { --from:var(--bot-bar); --to:var(--bot-bar); background:linear-gradient(var(--from),var(--from)) 0 6px / 50% 2px no-repeat, linear-gradient(var(--to),var(--to)) 100% 6px / 50% 2px no-repeat; }
 .botPlan span:first-child { --from:transparent; } .botPlan span:last-child { --to:transparent !important; } .botPlan .done { --to:var(--bot-past); } .botPlan .done + span { --from:var(--bot-past); }
 .botPlan .done::before { background:var(--bot-past); }
+.botPlan.good .done { --to:var(--bot-add); } .botPlan.good .done + span { --from:var(--bot-add); } .botPlan.good .done::before, .botBar.good .done { background:var(--bot-add); }
 .botPlan :is(.now,.wait) { color:var(--ink); font-weight:600; } .botPlan .now::before { background:#2391ff; box-shadow:0 0 0 3px #2391ff40; } .botPlan .wait::before { background:#ffb84d; box-shadow:0 0 0 3px #ffb84d40; }
 #botFlow { flex:none; display:block; padding:0 8px 6px; }
 
 /* Under the list */
 .botNow { flex:none; display:flex; align-items:center; gap:10px; width:100%; min-height:44px; padding:4px 14px; color:var(--bot-dim); font-size:14px; text-align:left; }
-.botNow button { min-height:40px; } .botNow .grow { display:block; text-align:left; line-height:40px; } .botNow span.grow { line-height:inherit; } .botNow > :last-child { flex:none; } .botNow .waits { color:var(--bot-amber); }
+.botNow button { min-height:40px; } .botNow .grow { display:block; text-align:left; line-height:40px; } .botNow span.grow { line-height:inherit; } .botNow > :last-child { flex:none; } .botNow .waits { color:var(--bot-amber); } .botNow .good { color:var(--bot-add); }
 .botScope { display:flex; align-items:center; gap:4px; padding:0 18px; color:var(--bot-word); font-size:13.5px; } .botScope button { width:36px; height:36px; }
 .botComposer { flex:none; display:flex; align-items:flex-end; gap:6px; margin:4px 12px 12px; padding:5px; border-radius:26px; background:var(--bot-bub); border:1px solid transparent; }
 .botComposer:focus-within { border-color:var(--bot-blue); } .botPage .botComposer textarea:focus-visible { outline:none; }
@@ -142,7 +148,7 @@ time { font-variant-numeric:tabular-nums; }
 .updateMeter { height:7px; margin:16px 0 10px; border-radius:5px; background:#7f7f8840; overflow:hidden; } .updateMeter i { display:block; width:0; height:100%; border-radius:5px; background:#2391ff; }
 .updateNotes { max-height:38vh; overflow-y:auto; margin:10px 0 14px; padding:12px 14px; border-radius:14px; background:var(--bot-sheet); font-size:14px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
 
-@media (prefers-reduced-motion:reduce) { .botFace, .botSwitch, .botSwitch::after { transition:none; } }
+@media (prefers-reduced-motion:reduce) { .botSwitch, .botSwitch::after, .dogEyes { transition:none; } .dogHead { animation:none !important; } }
 /* Lying on its side a phone is as low as a few lines: leave the height to the list. */
 @media (max-height:430px) and (orientation:landscape) { .botTop { padding:3px 12px; } .bot-term.detail #termFloat { top:48px; } .botNow { min-height:36px; padding:0 14px; } #botFlow { display:none; } .botComposer { margin:2px 12px 4px; padding:2px 5px; } }
 .botPage :is(.botCard,.botPanel) .green { color:var(--bot-add); } .botPage :is(.botCard,.botPanel) .red { color:var(--bot-del); }

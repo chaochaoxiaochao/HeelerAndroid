@@ -117,8 +117,8 @@ object AgentStatus {
             }
         )
         manager.createNotificationChannel(
-            NotificationChannel(BOT_CHANNEL, "Bot 等你处理", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Bot 的任务等你合入，或有事要你选"
+            NotificationChannel(BOT_CHANNEL, "Bot 的提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Bot 做完了一件事，或有事等你选、等你合入"
                 setSound(Settings.System.DEFAULT_NOTIFICATION_URI, alertSound)
                 enableVibration(true)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC

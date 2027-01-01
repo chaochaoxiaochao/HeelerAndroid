@@ -1,17 +1,18 @@
 // The real app on the emulator, over real SSH, with the real service, Herdr and Pi. Only the models are scripted.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { computer, emulator, Phone, results, root, sleep, until } from "./phone.mjs";
+import { APP, computer, emulator, HOST, Phone, results, root, shell, sleep, until } from "./phone.mjs";
 import { START, story } from "./bot-story.mjs";
 
 const bot = resolve(process.env.PI_BOT_DIR || join(root, "../pi-toolkit-bot/packages/pi-bot"));
 const { world } = await import(pathToFileURL(join(bot, "tests/e2e/fixture.mjs")).href);
 const show = results(), phone = new Phone(), T = (id) => `[data-testid="${id}"]`, notes = mkdtempSync(join(tmpdir(), "heeler-story-"));
 writeFileSync(join(notes, "story.json"), JSON.stringify(story));
-let w, pc;
+let w, pc, herdr, subscribed = false, mayNotify = true;
 const names = ["深色模式", "CI 为什么红", "鹈鹕动图"], card = (title, id = "card-choice") => `${T(id)}:has(.botAbout[aria-label="${title}"])`;
 const hold = (name) => writeFileSync(join(w.home, "hold-" + name), ""), go = (name) => rmSync(join(w.home, "hold-" + name), { force: true });
 const state = async (title) => (await w.task(title))?.status, words = (title, text) => w.db("SELECT outbox.state FROM outbox JOIN tasks ON tasks.id=outbox.task_id WHERE title=? AND words=? AND outbox.state<>'dropped'", title, text).length;
@@ -160,6 +161,49 @@ try {
     await phone.see(T("task-page"), "跟随系统");
     await phone.shot("18-task");
   });
+  await show("done-notice", async () => {
+    // The app is in the background when the work is done: the phone tells it once, and a tap leads to the result.
+    mayNotify = /POST_NOTIFICATIONS: granted=true/.test(shell("dumpsys package " + APP));
+    shell("pm grant " + APP + " android.permission.POST_NOTIFICATIONS");
+    const told = () => shell("dumpsys notification --noredact").split("NotificationRecord(").slice(1).filter((x) => x.includes("pkg=" + APP) && x.includes("贺卡做好了")).length;
+    await phone.back();
+    hold("生日贺卡");
+    await phone.say("给妈妈做张贺卡");
+    await until("it is at work", async () => (await w.task("生日贺卡"))?.status === "running");
+    // Notices need the user's own Herdr session as well. This one lives in the temporary home, and only there.
+    assert.ok(w.vars.HOME === w.home && !Object.keys(w.vars).some((key) => key.startsWith("HERDR_")), "never the user's own Herdr");
+    herdr = spawn("herdr", ["server"], { env: w.vars, cwd: w.home, stdio: "ignore" });
+    await until("its socket", () => existsSync(join(w.home, ".config/herdr/herdr.sock")), 15_000);
+    subscribed = true;
+    await phone.eval((id) => call("pushSubscribe", { id }), HOST);
+    await until("the service follows", async () => await phone.eval((id) => Android.pushState(id), HOST) === "online", 60_000);
+    await sleep(4000);
+    shell("input keyevent KEYCODE_HOME");
+    await sleep(1500);
+    assert.equal(told(), 0);
+    go("生日贺卡");
+    await until("the phone tells it", () => told() === 1, 60_000);
+    await sleep(4000);
+    assert.equal(told(), 1, "once");
+    shell("cmd statusbar expand-notifications");
+    await sleep(1200);
+    await phone.shot("19-done-notice");
+    await phone.tapSystem("the notification", (x) => x.text.includes("贺卡做好了"));
+    await phone.attach();
+    await phone.see(card("生日贺卡", "card-done") + " .botDone", "✓", 30_000);
+    await phone.shot("19-done-opened");
+    // Earlier results went by too fast to count as seen. The line leads to each of them, and then the face rests.
+    // Both are read at once: a card that is on screen can be seen at any moment.
+    const look = () => phone.eval(() => [document.querySelector(".botNow .botFace").dataset.mood, botNews(botView.host).map((c) => c.title)]);
+    await until("the card that was opened is seen", async () => !(await look())[1].includes("生日贺卡"), 15_000);
+    await until("green until all are seen, then it rests", async () => {
+      const [mood, left] = await look();
+      assert.equal(mood, left.length ? "done" : "idle", left.join());
+      if (left.length) await phone.eval(() => { if (botNews(botView.host).length) document.querySelector("#botSay").click(); });
+      await sleep(1000);
+      return !left.length;
+    }, 40_000);
+  });
   assert.deepEqual(phone.errors, []);
 } catch (e) {
   console.error(e);
@@ -167,8 +211,11 @@ try {
   if (w) console.error(w.log().slice(-1500));
   process.exitCode = 1;
 } finally {
+  if (subscribed) try { await phone.eval((id) => call("pushUnsubscribe", { id }), HOST); } catch (e) { console.error("still subscribed: " + e.message); process.exitCode = 1; }
   await phone.removeHost();
   phone.leave();
+  if (!mayNotify) try { shell("pm revoke " + APP + " android.permission.POST_NOTIFICATIONS"); } catch (e) { console.error(e.message); }
+  herdr?.kill();
   pc?.close();
   await w?.close();
   rmSync(notes, { recursive: true, force: true });

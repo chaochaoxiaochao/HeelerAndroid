@@ -41,54 +41,89 @@ setInterval(() => { if (!document.hidden) for (const el of document.querySelecto
 // ---- the face: one bot, one face. Tasks have none ----
 const botCalm = matchMedia("(prefers-reduced-motion:reduce)"), botMoves = () => !botCalm.matches;
 const botEase = "cubic-bezier(.22,1,.36,1)";
-/** Where the eyes rest: x, y, height, width. */
-const botPoses = { idle: [.05, -.03, 1, 1], think: [0, -.12, .95, 1], busy: [0, .08, .8, 1], ask: [0, 0, 1.12, 1.05], happy: [0, .02, .3, 1.6], off: [0, .05, .16, 1.5] };
-const botFace = (size, host) => '<span class="botFace" ' + (host ? 'data-host="' + esc(host.id) + '" data-mood="' + botMood(host) + '" ' : "") + 'style="--s:' + size + 'px" aria-hidden="true"><i></i><i></i></span>';
-/** By what matters most: no connection, just done, thinking, waiting for the user, at work, at rest. */
-function botMood(h) {
-  const b = h.bot;
-  if (botView?.host === h && botPage()?.pose) return botPage().pose;
-  if (!h.online || b.error) return "off";
-  if (b.glad > Date.now()) return "happy";
-  if (b.mood === "think" || b.sending.some((m) => !m.failed)) return "think";
-  return b.mood in botPoses ? b.mood : "idle";
+/** A small dog with one ear folded. Every state has its own colour, eyes and mouth, so that a still picture tells them apart without colour too. */
+const botPoses = {
+  idle: ["#becddc", "M10 14v1 M22 14v1", "M13 24q3 2 6 0"], think: ["#8bcaff", "M10 10l4-1 M13 13v1 M23 11v1", "M17 25h4"],
+  busy: ["#60b4ff", "M8 11l5 3.5L8 18 M19 11l5 3.5-5 3.5", "M13 25h6"], ask: ["#ffca55", "M12.5 14a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M18 11c0-4 7-4 7 0 0 2.5-3.5 2.5-3.5 4 M21.5 18v.1", "M16 25v1"],
+  done: ["#61dc9f", "M6.8 15q3.2-6 6.4 0 M18.8 15q3.2-6 6.4 0", "M11 24l3.5 3 7-5"], stuck: ["#ff857b", "M7 11l6 6 M13 11l-6 6 M19 11l6 6 M25 11l-6 6", "M11 26q5-5 10 0"], off: ["#929faa", "M7 16h6 M19 16h6", "M12 26l8-4"],
+};
+function botDog(mood) {
+  const [coat, eyes, mouth] = botPoses[mood], line = (d, width, name) => '<path class="' + name + '" d="' + d + '" fill="none" stroke="currentColor" stroke-width="' + width + '" stroke-linecap="round" stroke-linejoin="round"/>';
+  return '<svg viewBox="0 0 32 32"><g class="dogHead"><path class="dogCoat" fill="' + coat + '" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" d="M4 12Q1 14 1 11L3 6Q4 3 8 4L13 5Q16 4 20 5L26 1.6Q29 0 29 4L28 11Q31 15 31 20C31 27 24 30.6 16 30.6S1 27 1 20Q1 16 4 12Z"/>' +
+    '<path fill="currentColor" opacity=".28" d="M2 11L4 6Q5 4 10 6L4 13Z M23 6L27 3.8 26.5 9Z"/><ellipse cx="16" cy="23.3" rx="7.9" ry="5.9" fill="#fff" opacity=".55"/>' + line(eyes, mood === "idle" ? 3.8 : 2.45, "dogEyes") +
+    '<path fill="currentColor" d="M13.2 19.7Q13.2 18.7 16 18.7T18.8 19.7Q18.8 21 16 22Q13.2 21 13.2 19.7Z"/>' + line(mouth, 2.1, "") + "</g></svg>";
 }
-function botCheer(h) {
-  h.bot.glad = Date.now() + 1500;
-  paintFace(h);
-  setTimeout(() => paintFace(h), 1520);
+/** `--at` keeps a movement in step when the page around the face is painted anew. */
+function botFace(size, host) {
+  const mood = host ? botMood(host) : "idle";
+  return '<span class="botFace" ' + (host ? 'data-host="' + esc(host.id) + '" ' : "") + 'data-mood="' + mood + '" style="--s:' + size + "px;--at:-" + Date.now() % 9600 + 'ms" aria-hidden="true">' + botDog(mood) + "</span>";
+}
+/** By what matters most: no connection, an answer on its way, trouble, the user's turn, a result not seen yet, at work, at rest. */
+function botMood(h) {
+  const b = h.bot, news = botNews(h);
+  if (botView?.host === h && botPage()?.pose) return botPage().pose;
+  if (!h.online || b.error || b.mismatch) return "off";
+  if (b.answering || b.sending.some((m) => !m.failed)) return "think";
+  if (b.tasks.some((t) => t.view.live && t.view.tone === "red") || news.some((c) => !wentWell(b, c))) return "stuck";
+  return b.waiting.length ? "ask" : news.length ? "done" : b.mood in botPoses ? b.mood : "idle";
 }
 function paintFace(h) {
   if (!h.bot) return;
   const mood = botMood(h);
-  for (const face of main.querySelectorAll('.botFace[data-host="' + CSS.escape(h.id) + '"]')) if (face.dataset.mood !== mood) face.dataset.mood = mood;
-  // A face that was just painted gets its eyes before it is seen.
-  clearTimeout(botRest);
-  botLook();
+  for (const face of main.querySelectorAll('.botFace[data-host="' + CSS.escape(h.id) + '"]')) if (face.dataset.mood !== mood) { face.dataset.mood = mood; face.innerHTML = botDog(mood); }
 }
-// One clock moves the eyes of the face on screen, so a repaint never starts a movement again.
-const botEyes = [0, 0, 1, 1];
-let botLooking = 0, botRest = 0, botHop = 0, botWas = "";
-function botLook() { if (!botLooking) botLooking = requestAnimationFrame(lookStep); }
-function lookStep(t) {
-  botLooking = 0;
-  const face = !document.hidden && main.querySelector(".botFace[data-host]");
-  if (!face) return;
-  const mood = face.dataset.mood, still = botCalm.matches, rest = botPoses[mood] || botPoses.idle, to = [...rest];
-  if (mood === "happy" && botWas !== "happy") botHop = t;
-  botWas = mood;
-  if (!still && mood === "think") to[0] = .1 * Math.sin(t / 480);
-  if (!still && mood === "busy") to[0] = .06 * Math.sin(t / 1300);
-  let moving = !still && (mood === "think" || mood === "busy");
-  for (let i = 0; i < 4; i++) { const way = to[i] - botEyes[i]; botEyes[i] += way * (still ? 1 : .14); if (Math.abs(way) > .002) moving = true; }
-  const jump = (t - botHop) / 420, hops = botHop && jump < 1 && !still, blink = t % 4700, shuts = !still && ["idle", "busy", "ask"].includes(mood) && blink < 150;
-  const size = face.offsetWidth, lid = shuts ? Math.abs(blink - 75) / 75 : 1;
-  face.style.transform = hops ? "translateY(" + (-.22 * size * Math.sin(Math.PI * jump)).toFixed(2) + "px)" : "";
-  for (const eye of face.children) eye.style.transform = "translate(" + (botEyes[0] * size).toFixed(2) + "px," + (botEyes[1] * size).toFixed(2) + "px) scale(" + botEyes[3].toFixed(3) + "," + Math.max(.08, botEyes[2] * lid).toFixed(3) + ")";
-  // A face at rest costs no frames until its next blink.
-  if (moving || hops || shuts) botLook();
-  else if (!still) { clearTimeout(botRest); botRest = setTimeout(botLook, Math.min(400, 4700 - blink)); }
+const shownFace = () => document.hidden ? null : main.querySelector(".botFace[data-host]");
+/** Once per result, when it comes. */
+function botCheer() {
+  if (botMoves()) shownFace()?.animate([{ transform: "none" }, { transform: "translateY(-22%)" }, { transform: "none" }], { duration: 420, easing: "ease-in-out" });
 }
+// At rest it only blinks now and then, and sometimes tilts its head. In between it costs nothing.
+function botBlink() {
+  const face = botMoves() ? shownFace() : null;
+  if (face?.dataset.mood === "idle") {
+    face.classList.add("blink");
+    setTimeout(() => face.classList.remove("blink"), 150);
+    if (Math.random() < .4) face.querySelector(".dogHead").animate([{ transform: "none" }, { transform: "rotate(-9deg)", offset: .25 }, { transform: "rotate(-9deg)", offset: .7 }, { transform: "none" }], { duration: 1500, easing: "ease-in-out" });
+  }
+  setTimeout(botBlink, 3600 + Math.random() * 3000);
+}
+setTimeout(botBlink, 4000);
+document.addEventListener("click", (e) => {
+  const face = e.target.closest?.(".botNow .botFace, .botBig .botFace");
+  if (face && botMoves()) face.animate([{ transform: "none" }, { transform: "rotate(-13deg) scale(1.06)" }, { transform: "rotate(10deg)" }, { transform: "rotate(-5deg)" }, { transform: "none" }], { duration: 460, easing: "ease-out" });
+});
+
+// ---- results the user has not seen yet ----
+/** Whether the work behind a result was finished. An agent can also report a part, or that it cannot be done. */
+const reportedWell = (t) => !t?.report?.status || t.report.status === "done";
+const wentWell = (b, c) => reportedWell(taskOf(b, c.taskId));
+const overWell = (t) => t.view.tone === "green" && reportedWell(t);
+const newsMark = (c) => c.id + ":" + c.at, newsStore = (h) => "botSeen." + botWho(h);
+function seenNews(h) { try { return JSON.parse(localStorage[newsStore(h)] || "null"); } catch { return null; } }
+const keepSeen = (h, marks) => { try { localStorage[newsStore(h)] = JSON.stringify(marks); } catch { /* full: it is told once more */ } };
+/** Merged work is no news: the user tapped it. What was there before this phone kept count is none either. */
+function botNews(h) {
+  const seen = seenNews(h);
+  return seen ? h.bot.cards.filter((c) => c.kind === "done" && !c.outcome && !seen.includes(newsMark(c))) : [];
+}
+/** Seen is a result whose title stood on the open page for a few seconds, not one that was only loaded. */
+let newsWatched = {};
+setInterval(() => {
+  const h = botView?.host, box = $("#botList"), watched = {};
+  if (h?.bot && box && !current && !document.hidden && !overlay.childElementCount && ["chat", "task"].includes(botPage().page)) {
+    const view = box.getBoundingClientRect(), done = [];
+    for (const c of botNews(h)) {
+      const at = box.querySelector('[data-card-id="' + c.id + '"] h2')?.getBoundingClientRect();
+      if (!at || at.top < view.top - 4 || at.bottom > view.bottom + 4) continue;
+      const mark = newsMark(c);
+      if ((watched[mark] = (newsWatched[mark] || 0) + 1) >= 4) { done.push(mark); window.Android?.clearBotNotice?.(h.id, "done:" + c.id); }
+    }
+    if (done.length) { const there = new Set(h.bot.cards.map(newsMark)); keepSeen(h, [...seenNews(h).filter((m) => there.has(m)), ...done]); paintFace(h); paintSay(h); }
+  }
+  newsWatched = watched;
+}, 1000);
+/** The result in a few words. */
+const newsLine = (b, c) => wentWell(b, c) ? "✓ " + (/^(做好|做完|完成|找到)/.test(c.headline) ? c.headline : "做好了：" + c.headline) : "没做完：" + c.headline;
 
 // ---- data ----
 function noteBot(h, present) {
@@ -154,9 +189,11 @@ async function readBotOnce(h, b) {
     if (botView?.host === h) { botView = null; render(); } else if (b.mismatch !== before && activeView() === "tab" && tab === 0) refresh();
     return;
   }
-  const known = new Set(b.cards.map((c) => c.id)), pushed = (list) => list.filter((d) => d.kind === "push" && d.execute === "done").length;
-  const finished = b.loaded && (overview.cards.some((c) => !known.has(c.id)) || pushed(overview.decisions) > pushed(b.decisions));
+  const known = new Set(b.cards.map(newsMark)), pushed = (list) => list.filter((d) => d.kind === "push" && d.execute === "done").length;
+  const fresh = overview.cards.filter((c) => c.kind === "done" && !known.has(newsMark(c)));
+  const finished = b.loaded && (fresh.some((c) => wentWell(overview, c)) || pushed(overview.decisions) > pushed(b.decisions));
   Object.assign(b, overview, { error: "", loaded: true, skew: overview.now - Date.now() });
+  if (!seenNews(h)) keepSeen(h, b.cards.map(newsMark));
   if (typeof window.Android?.setBotLive === "function") {
     const payload = JSON.stringify({ protocol: overview.protocol, waiting: overview.waiting, tasks: overview.tasks, busy: !!overview.busy });
     if (payload !== b.liveKey) { b.liveKey = payload; window.Android.setBotLive(h.id, payload); }
@@ -171,12 +208,12 @@ async function readBotOnce(h, b) {
     b.sending = b.sending.filter((m) => !there.has(m.key));
     keepUnsent(h);
   }
-  if (finished) botCheer(h);
   if (botView?.host === h) paintBot();
   else if (activeView() === "tab" && tab === 0) refresh();
+  if (finished && (botView ? botView.host === h && !current : true)) botCheer();
   if (failed) throw failed;
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { botLook(); for (const h of hosts) if (h.bot) followBot(h); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { for (const h of hosts) if (h.bot) followBot(h); } });
 /** Runs an action on the host, then shows its result without waiting for the next event. */
 async function botAct(method, params) {
   const h = botView.host;
@@ -397,8 +434,10 @@ const sendingItems = (h, list) => list.map((m) => ({ at: Infinity, row: botItem(
   (m.failed ? '<div class="botFailed">' + tbtn("bot-resend", "没发出去，点这里重试", () => { if (homeless(h).includes(m)) { m.task = undefined; m.key = uid(); } return deliverToBot(h, m); }, "red") + btn("不发了", () => dropUnsent(h, m), "sub") + "</div>" : "")) }));
 
 // ---- cards ----
-const botPlan = (t) => '<span class="botPlan">' + t.view.plan.map((s) => '<span class="' + esc(s.state) + '">' + esc(s.name) + "</span>").join("") + "</span>";
-const botBar = (t) => '<span class="botBar">' + t.view.plan.map((s) => '<i class="' + esc(s.state) + '"></i>').join("") + "</span>";
+const botPlan = (t) => '<span class="botPlan' + (overWell(t) ? " good" : "") + '">' + t.view.plan.map((s) => '<span class="' + esc(s.state) + '">' + esc(s.name) + "</span>").join("") + "</span>";
+const botBar = (t) => '<span class="botBar' + (overWell(t) ? " good" : "") + '">' + t.view.plan.map((s) => '<i class="' + esc(s.state) + '"></i>').join("") + "</span>";
+/** How a task ended. What goes on says so in its own words. */
+const botEnded = (t) => t.view.live ? "" : overWell(t) ? '<em class="botDone">✓ ' + esc(t.view.name) + "</em>" : '<em class="botOver">' + (t.view.tone === "green" ? "没全做完" : esc(t.view.name)) + "</em>";
 const terminalButton = (h, t) => t.view.terminal ? tbtn("task-terminal", ">_", () => openBotTerminal(h, t.id), "round mono", t.title + " 的终端") : "";
 const fileKinds = { html: "网页", htm: "网页", svg: "图片", png: "图片", jpg: "图片", jpeg: "图片", gif: "动图", webp: "图片", apk: "安装包" };
 const fileKind = (path) => fileKinds[path.split(".").pop().toLowerCase()] || "文件";
@@ -493,7 +532,7 @@ function resultCard(h, c) {
     (!open ? c.outcome ? botAnswer({ merged: "已合入 " + c.base, again: "接着改了", stopped: "已停下" }[c.outcome] || c.outcome, true) : ""
       : c.merging ? '<div class="botAns off" data-testid="merging" role="status"><b>正在合入 ' + esc(c.base) + "…</b></div>"
         : tbtn("merge-confirm", "合入 " + esc(c.base), () => botDo("task.merge", { id: c.taskId, report: c.id }), "botPrimary") + tbtn("merge-again", "再改改", () => wordsSheet("哪里要改？", "直接说", "让它接着改", (reason) => botDo("task.sendBack", { id: c.taskId, reason, report: c.id }, "back-" + c.id), botWho(h) + "-again-" + c.id), "botOther"));
-  return botCard(merge ? "card-merge" : "card-done", 'data-task-id="' + c.taskId + '" data-card-id="' + c.id + '"', c, open ? "等你点" : c.clock.worked >= 1000 ? "用了 " + botDur(c.clock.worked) : "", body, picture ? pictureHTML(h, c, picture.path) : "");
+  return botCard(merge ? "card-merge" : "card-done", 'data-task-id="' + c.taskId + '" data-card-id="' + c.id + '"', c, open ? "等你点" : (c.outcome === "merged" || !merge && !c.outcome && wentWell(h.bot, c) ? '<i class="botDone">✓</i> ' : "") + (c.clock.worked >= 1000 ? "用了 " + botDur(c.clock.worked) : ""), body, picture ? pictureHTML(h, c, picture.path) : "");
 }
 /** Said in the chat, so that the bot starts it as work that may change something. */
 async function nextStep(c) {
@@ -565,7 +604,15 @@ function sayLine(h) {
   const b = h.bot, live = b.tasks.filter((t) => t.view.live), t = live[botTicks % (live.length || 1)];
   if (b.answering || b.sending.some((m) => !m.failed && !m.task)) return "正在想…";
   if (b.waiting.length) return b.waiting.length + (b.decisions.some((d) => d.status === "pending" && d.kind === "choice") ? " 件在等你回话 ↑" : " 件等你点 ↑");
+  const news = botNews(h);
+  if (news.length) return news.length > 1 ? (news.every((c) => wentWell(b, c)) ? "✓ " + news.length + " 件做好了" : news.length + " 件有结果了") : newsLine(b, news[0]);
   return t ? t.title + "：" + t.view.words : "有事叫我";
+}
+/** What the line is about: the first thing that waits, or a result that was not seen, or everything in hand. */
+function followSay() {
+  const h = botView.host, news = botNews(h)[0];
+  if (h.bot.waiting.length) jumpToWaiting();
+  else if (!news || !botShow("card-" + news.id)) workSheet();
 }
 function paintSay(h) {
   const say = $("#botSay");
@@ -573,15 +620,16 @@ function paintSay(h) {
   const text = sayLine(h);
   if (say.textContent !== text) say.textContent = text;
   say.classList.toggle("waits", text.endsWith("↑"));
+  say.classList.toggle("good", text.startsWith("✓"));
 }
 setInterval(() => { if (!document.hidden && botPage()?.page === "chat" && !current) { botTicks++; paintSay(botView.host); } }, 2600);
 const byProject = (b, list) => [...b.projects.map((p) => p.name), null].map((name) => [name, list.filter((t) => t.project === name)]).filter(([, tasks]) => tasks.length);
 /** Everything in hand, with the way to each terminal. The one place that stops all of it. */
 function workSheet() {
-  const h = botView.host, b = h.bot, live = b.tasks.filter((t) => t.view.live), list = live.length ? live : b.tasks.slice(0, 8);
+  const h = botView.host, b = h.bot, live = b.tasks.filter((t) => t.view.live), news = new Set(botNews(h).map((c) => c.taskId)), list = live.length ? b.tasks.filter((t) => t.view.live || news.has(t.id)) : b.tasks.slice(0, 8);
   sheet(live.length ? "手上的事" : "最近的事", list.length ? '<div class="botWork" data-testid="work-sheet">' + byProject(b, list).map(([name, tasks]) =>
     (name ? btn(icon("folder") + esc(name) + "<span>项目 ›</span>", () => { dismiss(); pushBot("project", name); }, "botGroup") : '<div class="botGroup">不属于项目</div>') + tasks.map((t) =>
-      '<div class="botJob" data-task-id="' + t.id + '"><div>' + tbtn("work-task", "<b>" + esc(t.title) + "</b><small>" + esc(t.view.words) + "　" + botTimer(t) + "</small>", () => { dismiss(); openTaskPage(t.id); }, "grow", t.title) + terminalButton(h, t) + "</div>" + botPlan(t) + "</div>").join("")).join("") + "</div>" +
+      '<div class="botJob" data-task-id="' + t.id + '"><div>' + tbtn("work-task", "<b>" + esc(t.title) + botEnded(t) + "</b><small>" + esc(t.view.words) + "　" + botTimer(t) + "</small>", () => { dismiss(); openTaskPage(t.id); }, "grow", t.title) + terminalButton(h, t) + "</div>" + botPlan(t) + "</div>").join("")).join("") + "</div>" +
     (live.length > 1 ? tbtn("bot-stop-all", "全部停下", stopAllSheet, "botOther red") : "") : '<p class="sub">还没有事。回到聊天里说一句就行。</p>');
 }
 function stopAllSheet() {
@@ -608,7 +656,7 @@ function sessionSheet(h, t) {
 
 // ---- lists on the other pages ----
 const botBox = (rows, none = "还没有") => '<div class="botBox">' + (rows.join("") || '<div class="botLine sub">' + none + "</div>") + "</div>";
-const taskRows = (tasks) => tasks.map((t) => '<div class="paneRow botSwipeRow"' + (t.view.live ? "" : ' data-bot-del-task="' + t.id + '"') + ">" + tbtn("task-row", '<span class="grow clip"><span class="clip">' + esc(t.title) + '</span><small class="clip">' + esc(t.view.words) + "</small></span><small>" + botTimer(t) + "</small>", () => pushBot("task", t.id), "botLine", t.title, { "task-id": t.id }) + "</div>");
+const taskRows = (tasks) => tasks.map((t) => '<div class="paneRow botSwipeRow"' + (t.view.live ? "" : ' data-bot-del-task="' + t.id + '"') + ">" + tbtn("task-row", '<span class="grow clip"><span class="clip">' + esc(t.title) + botEnded(t) + '</span><small class="clip">' + esc(t.view.words) + "</small></span><small>" + botTimer(t) + "</small>", () => pushBot("task", t.id), "botLine", t.title, { "task-id": t.id }) + "</div>");
 const scheduleRows = (h, list, project) => list.map((s) => '<div class="paneRow botSwipePanel" data-bot-del-schedule="' + s.id + '">' + '<div class="botLine botSwipeBody" data-testid="schedule-row" data-schedule-id="' + s.id + '"><span class="grow">' + esc(s.title) + "<small>" + esc(s.when) + (project && s.project ? " · " + esc(s.project) : "") + "<br>" +
   (s.last ? esc(s.last.time) + "，" + esc(s.last.summary) : s.enabled ? "下次 " + esc(s.nextTime) : "还没跑过") + "</small></span>" + tbtn("schedule-toggle", '<i class="botSwitch"></i>', () => botAct("schedule.toggle", { id: s.id, enabled: !s.enabled }), "", s.title).replace("<button ", '<button role="switch" aria-checked="' + s.enabled + '" ') + "</div></div>");
 const memoryRows = (lines, project, view) => lines.map((line) => '<div class="botLine" data-testid="memory-row"><span class="grow selectable">' + esc(line) + "</span>" + tbtn("memory-forget", icon("x"), async () => { await botAct("memory.forget", { text: line, ...(project ? { project } : {}) }); view.data = null; paintBot(); }, "sub", "删掉：" + line) + "</div>");
@@ -639,7 +687,7 @@ const botPages = {
   chat: {
     frame: (h) => '<header class="botTop">' + backButton() + tbtn("bot-about", "<b>Bot</b>" + icon("chevron-right"), () => pushBot("bot"), "botName still", "Bot 的性格和记忆") + '<span class="grow"></span>' +
       tbtn("projects-open", icon("folder"), () => pushBot("projects"), "round", "项目") + tbtn("schedule-open", icon("clock"), () => pushBot("schedules"), "round", "定时") + "</header>" + botListHTML("bot-chat") +
-      '<div class="botNow">' + botFace(30, h) + tbtn("bot-say", "", () => h.bot.waiting.length ? jumpToWaiting() : workSheet(), "grow clip", "现在在做什么").replace("<button ", '<button id="botSay" ') + tbtn("work-open", "", workSheet, "", "手上的事") + '</div><div id="botScope"></div>' + botComposer("跟 Bot 说…"),
+      '<div class="botNow">' + botFace(32, h) + tbtn("bot-say", "", followSay, "grow clip", "现在在做什么").replace("<button ", '<button id="botSay" ') + tbtn("work-open", "", workSheet, "", "手上的事") + '</div><div id="botScope"></div>' + botComposer("跟 Bot 说…"),
     paint(h, b) {
       const box = $("#botList"), items = chatItems(h), live = b.tasks.filter((t) => t.view.live).length, count = $('[data-testid="work-open"]');
       box.onscroll ??= () => { box.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60; };
@@ -713,7 +761,7 @@ const botPages = {
     frame: (h) => botHead("Bot") + botListHTML("bot-page"),
     paint(h, b, view) {
       const data = botNeeds(h, view, () => botContext(h)), again = () => { view.data = null; };
-      paintWhole(h, [data, view.pose, view.compacting, h.online], () => '<div class="botBig">' + botFace(84, h) + "</div>" + botSection("它的表情（点着看）", '<div class="botChips" data-testid="bot-poses">' + Object.entries({ idle: "空闲", think: "在想", busy: "在做", ask: "等你", happy: "做完了", off: "断线" }).map(([pose, name]) =>
+      paintWhole(h, [data, view.pose, view.compacting, h.online], () => '<div class="botBig">' + botFace(84, h) + "</div>" + botSection("它的表情（点着看）", '<div class="botChips" data-testid="bot-poses">' + Object.entries({ idle: "空闲", think: "在想", busy: "在做", ask: "等你", done: "做完了", stuck: "卡住了", off: "断线" }).map(([pose, name]) =>
         tbtn("bot-pose", name, () => { view.pose = view.pose === pose ? "" : pose; paintBot(); }, view.pose === pose ? "on" : "", "", { pose })).join("") + "</div>") + (!data ? '<p class="sub">正在读取…</p>' :
         botSection("说话方式", '<div class="botChips" data-testid="bot-tones">' + ["短句", "详细点", "活泼"].map((name) => tbtn("bot-tone", name, async () => { await botCall(h, "persona.tone", { name }); again(); paintBot(); }, data.tone === name ? "on" : "")).join("") + "</div>") +
         botSection("记住你的，所有项目都用", botBox(memoryRows(data.memory, "", view), "还没有。跟 Bot 说“以后……”就会记下")) +
@@ -888,8 +936,10 @@ function botHome() {
     const b = h.bot, waits = b.waiting.length, name = "<b>Bot" + (owners.length > 1 ? " · " + esc(h.name) : "") + "</b>";
     if (b.mismatch === "app") return tbtn("bot-entry", botFace(48, h) + '<span class="grow">' + name + "<small>电脑上的 Bot 更新，先更新这个 App</small></span>" + arrow, () => openUpdate(), "botEntry", "更新 App", { mismatch: "app" });
     if (b.mismatch) return tbtn("bot-entry", botFace(48, h) + '<span class="grow">' + name + "<small>电脑上的 Bot 要更新，点一下就行</small></span>" + arrow, () => botSetup(h), "botEntry", "更新 Bot", { mismatch: "computer" });
-    const live = b.tasks.some((t) => t.view.live), at = b.waiting.at(-1)?.at || b.last?.at;
-    return tbtn("bot-entry", botFace(48, h) + '<span class="grow clip">' + name + '<small class="clip">' + esc(live || waits ? b.line : b.last?.text?.split("\n")[0] || (b.loaded ? "想做什么，直接说" : "正在读取…")) + "</small></span>" +
+    const live = b.tasks.some((t) => t.view.live), news = botNews(h), latest = b.cards.filter((c) => !c.outcome || c.outcome === "merged").at(-1), result = news.length ? news.at(-1) : latest?.kind === "done" && latest.at > (b.last?.at || 0) ? latest : null;
+    const at = b.waiting.at(-1)?.at || result?.at || b.last?.at, good = result && wentWell(b, result), count = news.length ? (news.every((c) => wentWell(b, c)) ? "✓ " + news.length + " 件做好了" : news.length + " 件有结果了") : "";
+    const line = live || waits ? [count, live ? b.line : waits + " 件等你点"].filter(Boolean).join(" · ") : news.length > 1 ? count : result ? newsLine(b, result) : b.last?.text?.split("\n")[0] || (b.loaded ? "想做什么，直接说" : "正在读取…");
+    return tbtn("bot-entry", botFace(48, h) + '<span class="grow clip">' + name + '<small class="clip' + (good && line.startsWith("✓") ? " botDone" : "") + '">' + esc(line) + "</small></span>" +
       '<span class="botEnd"><small>' + (at ? botClock(at) : "") + "</small>" + (waits ? '<em data-testid="bot-badge" aria-label="' + waits + ' 件在等你">' + waits + "</em>" : "") + "</span>", () => openBot(h), "botEntry", "Bot");
   }).join("") + offers;
 }

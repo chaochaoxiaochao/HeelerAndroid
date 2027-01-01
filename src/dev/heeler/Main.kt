@@ -1166,6 +1166,11 @@ class Main : Activity() {
         }
 
         @JavascriptInterface
+        fun clearBotNotice(hostId: String?, key: String?) {
+            if (!closed && !hostId.isNullOrEmpty() && !key.isNullOrEmpty()) PushService.cancelBotNotice(this@Main, hostId, key)
+        }
+
+        @JavascriptInterface
         fun clearPaneNotice(hostId: String?, paneId: String?, key: String?) {
             if (closed) return
             if (!hostId.isNullOrEmpty() && !paneId.isNullOrEmpty()) {
