@@ -735,7 +735,7 @@ function talkBody(x) {
   if (x.kind === "plan") {
     const list = '<ol class="botStepsSaid">' + x.steps.map((name, i) => '<li class="' + (i < x.at ? "done" : i === x.at ? "now" : "") + '">' + esc(name) + "</li>").join("") + "</ol>", done = x.steps[x.at - 1];
     // The plan is shown once. After that only what moved, unless the plan itself changed.
-    return '<div class="botBubble selectable">' + (x.how !== "step" ? list : (done ? '<b class="botDone">✓ ' + esc(done) + "</b>" : "") + (x.note ? "" : "　接着" + esc(x.steps[x.at]))) + (x.note ? '<p class="botStepNote">' + esc(x.note) + "</p>" : "") + "</div>";
+    return '<div class="botBubble selectable">' + (x.how !== "step" ? list : (done ? '<b class="botDone">✓ ' + esc(done) + "</b>" : "") + (x.note || !x.steps[x.at] ? "" : "　接着" + esc(x.steps[x.at]))) + (x.note ? '<p class="botStepNote">' + esc(x.note) + "</p>" : "") + "</div>";
   }
   if (x.kind === "report") {
     const r = x.report, state = x.checking ? "Bot 在核对" : "没通过，接着改了";
