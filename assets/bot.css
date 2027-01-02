@@ -100,6 +100,10 @@ main.botPage { --bg:var(--bot-bg); display:flex; flex-direction:column; padding:
 .botCode u { text-decoration:none; color:var(--bot-add); } .botCode s { text-decoration:none; color:var(--bot-del); }
 .botNotice { margin:9px 0 0; padding:9px 12px; border-radius:12px; background:var(--bot-off); font-size:14px; white-space:pre-wrap; }
 .botPicture { display:block; width:100%; } .botPicture.empty { display:none; } .botPicture img { display:block; width:100%; max-height:260px; object-fit:cover; }
+.botFind { flex:none; display:block; width:calc(100% - 28px); min-height:46px; margin:4px 14px 10px; padding:0 15px; border:0; border-radius:14px; background:var(--bot-bub); color:var(--ink); font-size:16px; outline:none; }
+.botFind.inSheet { width:100%; margin:4px 0 12px; background:var(--bot-sheet); } .botAdd { flex:none; min-height:38px; padding:0 15px; border-radius:19px; background:var(--bot-soft); color:var(--bot-word); font-size:15px; } .botIn { flex:none; color:var(--bot-add); font-size:14px; } .botLine > button.grow { text-align:left; justify-content:flex-start; }
+.botNew { flex:none; color:var(--bot-amber); font-size:13px; font-style:normal; } .botGone { display:flex; align-items:center; min-height:48px; margin-top:12px; padding:0 15px; border-radius:16px; background:var(--bot-off); } .botGone .grow { flex:1; } .botParts b { flex:none; width:60px; font-weight:600; font-size:15px; } .botParts small { overflow-wrap:anywhere; }
+.botMade { margin:-5px 0 14px; } .botMade .botFile { margin-top:0; background:var(--bot-bub); } .botMade .botFile + .botFile { margin-top:8px; }
 .botFile { width:100%; min-height:52px; margin-top:9px; padding:7px 12px; gap:12px; border-radius:14px; text-align:left; background:var(--bot-off); font-size:15px; } .botFile > svg { color:var(--bot-dim); } .botFile b { font-weight:500; }
 
 /* How far things are: a bar in the conversation, steps with names elsewhere */

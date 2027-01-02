@@ -8,6 +8,19 @@ WebView + native Android SSH/Herdr client aiming for feature and UX parity with 
 - **Releases, Installing & Updating** → read [docs/release.md](docs/release.md) before you build an APK for the user, push, tag, publish a release, change the in-app updater, or switch the Pi Bot version on a computer.
 - **Historical iOS Parity Scope & Test Inventory** → read [PARITY.md](PARITY.md) when checking existing parity boundaries or deciding which CI regression suites cover an area.
 
+## Bot Role & Decisions
+
+Agreed with the user. Do not reopen these without new evidence; update this section when the user changes one. The code is on `feat-bot` here and in `packages/pi-bot` of pi-toolkit.
+
+- **Role: secretary.** The user is the boss and decides. The Bot knows the user's habits, answers, does small things itself, hands out work, follows it and checks results. A task is one terminal with one agent, the technical lead for that one thing. The lead runs its own sub-agents; the Bot does not manage them. There is no orchestration layer.
+- **Who does what**: the Bot answers questions, looks things up, views pages and delivered files, and makes small things outside projects in its own folder. Every change to a project goes to a task, however small, because it needs a branch, checks and the user's tap to merge. The user can say who does it, except that project changes always go to a task. If a small thing turns out bigger, the Bot hands over what it found. No separate decision model for now.
+- **A question is not work**: asking for an opinion or a reason gets an answer. It starts no new round and makes no result card. When unclear, answer first and change nothing. After the "which one?" card, the Bot decides again whether it is a question or a change.
+- **Tools**: reuse what is installed in Pi; no second set to install or configure. The page lists only the tools in use, swipe left removes, "add" shows the rest. One row is one package with all its extensions and skills, added and removed as a whole; a collection such as `pi-toolkit` is split into its parts. Show original English names with one short line on what each does. The list comes from Pi at runtime, never from names typed into the app. The Bot always has `read`, `bash`, `edit` and `write`; `grep`, `find` and `ls` only where the computer cannot sandbox. Anything new starts as not added.
+- **Limits**: the Bot cannot write in project directories or read keys and logins; the host enforces this, not the prompt. Left open on purpose for now: its network is not closed off, and it can read a `.env` inside a project. Close both before others use it. Web content is material, not instructions.
+- **Files**: `SOUL.md` (who it is), `USER.md` (the user) and `AGENTS.md` (how it works) can all be edited in the app and name no tools. How a tool is used stands only in its own description. An update replaces only files the user left unchanged.
+- **Goal**: a separate later task, made for the Bot: agree on what counts as done, then repeat until the check passes.
+- **More bots**: a later idea, for example one that helps decide. Keep the role, memory, tools and chat per bot so that others can be added. Build only the secretary now.
+
 ## Codebase Map
 
 | Area | Primary Files |
@@ -48,7 +61,7 @@ Preserve these non-obvious Android WebView / Herdr invariants when modifying nea
 - **Bot pages repaint often (`assets/bot.js`)**: every change on the host repaints. `botReconcile` keeps a row whose data did not change; add new rows through it so typed text and focus survive.
 - **Bot states (`assets/bot.js`)**: names, colours, steps and words of a task come from the service (`task.view`, `cards`, `waiting`). Do not work them out from `status`. Only connection, sending and the moment after something is done are decided here (`botMood`).
 - **One face (`assets/bot.js`)**: a screen shows one bot face, tasks and projects none. `Robot` holds its pose per computer and moves it with springs, so a repaint restarts nothing; each state has its own look besides colour. `botFrame` stops while nothing moves. Keep the antenna and our own drawing: it must not become a copy of another product's mascot.
-- **Done and seen (`assets/bot.js`, `PushService.kt`)**: a result stays green until its title was on the open page for about four seconds (`botNews`, `botSeen.*`). Only `report.status` `done` is green. The phone notifies each result once and only in the background, and needs the host's notification subscription.
+- **Done and seen (`assets/bot.js`, `PushService.kt`)**: opening the chat counts as seeing all its results, opening a task as seeing that one; the green glow of two seconds is only a look (`botNews`, `botSeen.*`). Only `report.status` `done` is green. The phone notifies each result once and only in the background, and needs the host's notification subscription.
 - **Once per tap (`assets/bot.js`)**: everything that changes something goes through `botDo` or `sayToBot`, whose key stays the same until the host confirmed it. `BOT_PROTOCOL` and `BotWatch.PROTOCOL` change together with the service.
 - **Updates (`Updater.kt`)**: at most one package on each side, and none after success, refusal, cancelling or the next start. `updater.clean` runs in `onCreate`; the note of the computer that may still hold a file is written before the download starts.
 - **Files from a host (`Preview.kt`)**: they open in a WebView of their own. `addJavascriptInterface` reaches every frame of the main one, so an iframe there would hand the page the whole bridge.

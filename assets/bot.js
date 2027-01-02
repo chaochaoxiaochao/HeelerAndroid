@@ -751,7 +751,7 @@ function chatItems(h, older = botView.older) {
     ...b.messages.map((m) => {
       if (startsAfresh(m)) return { at: m.at, id: m.id, line: true, row: botItem("m-" + m.id, m, () => '<div class="botEv botFresh" data-testid="chat-fresh"><span>新会话 ' + (new Date().toDateString() === new Date(m.at).toDateString() ? "" : botClock(m.at) + " ") + new Date(m.at).toTimeString().slice(0, 5) + "</span></div>") };
       if (m.role === "event") return { at: m.at, row: botItem("m-" + m.id, m, () => '<div class="botEv">' + esc(m.text) + "</div>") };
-      if (m.role !== "user") return { at: m.at, row: botItem("m-" + m.id, m, () => '<div class="botText botBubble selectable">' + botRich(m.text) + "</div>") };
+      if (m.role !== "user") return { at: m.at, row: botItem("m-" + m.id, m, () => '<div class="botText botBubble selectable">' + botRich(m.text) + "</div>" + (m.files?.length ? '<div class="botMade">' + fileRows(h, m.files) + "</div>" : "")) };
       const routes = b.routes.filter((r) => r.message === m.message), live = routes.length > 1 ? routes.map((r) => { const t = taskOf(b, r.taskId); return t && [t.view.words, t.view.plan, t.clock]; }) : 0;
       return { at: m.at, routes, row: botItem("m-" + (m.message ? "u" + m.message : m.id), [m.text, m.error, routes, live], () => '<div class="botSaid selectable">' + esc(m.text) + "</div>" + (routes.length ? routeHTML(h, m, routes) : "") +
         (m.error ? '<div class="botFailed" data-testid="unanswered"><span>没处理成：' + esc(m.error) + "</span>" + tbtn("bot-retry", "再试一次", () => botAct("chat.retry", { id: m.id }), "blue") + "</div>" : "")) };
@@ -979,7 +979,9 @@ const botPages = {
       if (!p) return b.loaded ? mount($("#botList"), empty("circle-help", "没有这个项目", "它可能已经移除了。")) : undefined;
       paintWhole(h, [p, data, schedules, tasks.map((t) => [t.id, t.title, t.view, t.clock])], () => '<p class="botSec">' + esc(p.dir) + " · Herdr workspace</p>" + tbtn("project-scope", "跟 Bot 说这个项目的事", () => { botView.scope = view.id; botView.stack = [{ page: "chat" }]; showBot(-1); $("#botDraft")?.focus(); }, "botPrimary") +
         botSection("做过的事", botBox(taskRows(tasks))) + (data ? botSection("规矩（写在项目的 AGENTS.md）", botBox([...data.rules.slice(0, view.all ? undefined : 5).map((r) => '<div class="botLine">' + esc(r) + "</div>"), ...(data.rules.length > 5 && !view.all ? [btn("全部 " + data.rules.length + " 条", () => { view.all = true; $("#botList").sig = ""; paintBot(); }, "botLine blue")] : [])])) +
-        botSection("Bot 记住的，只在这个项目用", botBox(memoryRows(data.memory, view.id, view))) : "") + (schedules.length ? botSection("定时", botBox(scheduleRows(h, schedules))) : ""));
+        botSection("Bot 记住的，只在这个项目用", botBox(memoryRows(data.memory, view.id, view))) : "") + (schedules.length ? botSection("定时", botBox(scheduleRows(h, schedules))) : "") +
+        botSection("更多", botBox([tbtn("project-aliases", '<span class="grow clip">别的叫法<small class="clip">' + esc((p.aliases || []).join("、") || "还没有，例如“商城”") + "</small></span>" + arrow, () => aliasSheet(h, p), "botLine")])) +
+        tbtn("project-remove", "不再管这个项目", () => question("不再管这个项目？", "「" + p.name + "」\n只是 Bot 不再管它，电脑上的目录和代码都不动。Bot 给它记住的事会删掉。", "移除", async () => { await botDo("project.remove", { name: p.name }); back(); toast("已移除"); }), "botOther red"));
     },
   },
   bot: {
@@ -990,6 +992,7 @@ const botPages = {
         (data.models ? botSection("模型", botBox([["bot", "Bot 自己", h.bot.model, botModelSheet], ["tasks", "新任务默认", data.models.tasks ? { modelName: data.models.models.find((m) => m.model === data.models.tasks.model)?.name || data.models.tasks.model, thinking: data.models.tasks.thinking } : data.models.pi, newTaskModelSheet]].map(([of, name, m, open]) => [of, name, !m ? "还没设" : of === "tasks" && !data.models.tasks ? "Default（" + sayModel(m) + "）" : sayModel(m), open]).map(([of, name, text, open]) =>
           tbtn("model-" + of, '<span class="grow">' + name + "<small>" + esc(text) + "</small></span>" + arrow, () => open(h), "botLine")))) : "") +
         botSection("聊天的上下文", botBox([tbtn("context-open", '<span class="grow">用了 ' + usedPercent(data) + "%<small>看用量、压缩" + (data.parts ? "、Bot 开新会话" : "") + "</small></span>" + arrow, () => pushBot("context"), "botLine")])) +
+        (data.kits ? botSection("工具", botBox([tbtn("kits-open", '<span class="grow clip">能用的工具<small class="clip">' + esc(data.kits.join("、") || "还没有") + "</small></span>" + arrow, () => pushBot("kits"), "botLine")])) : "") +
         botSection("说话方式", '<div class="botChips" data-testid="bot-tones">' + ["短句", "详细点", "活泼"].map((name) => tbtn("bot-tone", name, async () => { await botCall(h, "persona.tone", { name }); again(); paintBot(); }, data.tone === name ? "on" : "")).join("") + "</div>") +
         botSection("记住你的，所有项目都用", botBox(memoryRows(data.memory, "", view), "还没有。跟 Bot 说“以后……”就会记下")) +
         botSection("更多", botBox([tbtn("persona-open", '<span class="grow">直接改文件<small>SOUL.md、USER.md、AGENTS.md</small></span>' + arrow, () => pushBot("persona"), "botLine")])) +
@@ -1015,16 +1018,36 @@ const botPages = {
       });
     },
   },
+  kits: {
+    frame: () => botHead("Bot 的工具", '<span class="grow"></span>' + tbtn("kits-more", icon("plus") + "添加", () => pushBot("kitsAdd"), "botName still")) + botListHTML("kits-page"),
+    paint(h, b, view) {
+      const data = botNeeds(h, view, () => botCall(h, "kits.list")), used = data?.kits.filter((k) => k.on);
+      paintWhole(h, [data, view.gone], () => !data ? '<p class="sub">正在读取…</p>' : botBox(used.map((k) => '<div class="paneRow botSwipeRow" data-bot-del-kit="' + esc(k.name) + '">' + tbtn("kit-row", '<span class="grow clip">' + esc(k.name) + '<small class="clip">' + esc(k.text) + "</small></span>" + (k.fresh.length ? '<em class="botNew">有新内容</em>' : ""), () => kitSheet(h, k), "botLine", k.name) + "</div>"), "还没有。点右上角添加") +
+        '<p class="botSec">左滑删除，只是 Bot 不再用，Pi 里还在。下一句话生效。</p>' + (view.gone ? '<div class="botGone" data-testid="kit-gone"><span class="grow">已删除 ' + esc(view.gone) + "</span>" + tbtn("kit-undo", "撤销", () => changeKit(h, "add", view.gone), "blue") + "</div>" : ""));
+    },
+  },
+  kitsAdd: {
+    frame: () => botHead("添加工具") + '<input id="kitFind" class="botFind" data-testid="kit-find" type="search" placeholder="搜索" aria-label="搜索工具" autocomplete="off">' + botListHTML("kits-add-page"),
+    paint(h, b, view) {
+      const data = botNeeds(h, view, () => botCall(h, "kits.list")), find = $("#kitFind"), q = (view.find || "").trim().toLowerCase();
+      if (!find.oninput) { find.value = view.find || ""; find.oninput = () => { view.find = find.value; paintBot(); }; }
+      const all = data?.kits.filter((k) => !q || (k.name + k.text).toLowerCase().includes(q)), never = all?.filter((k) => k.never);
+      paintWhole(h, [data, q, view.never], () => !data ? '<p class="sub">正在读取…</p>' : botBox(all.filter((k) => !k.never).map((k) => '<div class="botLine">' + tbtn("kit-about", "<span>" + esc(k.name) + "<small>" + esc(k.text) + "</small></span>", () => kitSheet(h, k), "grow", k.name) +
+        (k.on ? '<span class="botIn">已添加</span>' : tbtn("kit-add", "添加", () => k.warning ? kitSheet(h, k, true) : changeKit(h, "add", k.name), "botAdd", "添加 " + k.name)) + "</div>"), "没有找到能加的") +
+        (never.length ? tbtn("kit-never", "不能加的 " + never.length + " 项<span>" + icon(view.never ? "chevron-down" : "chevron-right") + "</span>", () => { view.never = !view.never; paintBot(); }, "botGroup") + (view.never ? botBox(never.map((k) => '<div class="botLine"><span class="grow">' + esc(k.name) + "<small>" + esc(k.never) + "</small></span></div>")) : "") : ""));
+    },
+  },
   persona: {
     frame: () => botHead("直接改文件") + botListHTML("persona-page"),
     paint(h, b, view) {
       const data = botNeeds(h, view, () => botCall(h, "persona.list"));
       paintWhole(h, data?.files, () => data ? botBox(data.files.map((f) => tbtn("persona-file", '<span class="grow clip">' + personaNames[f.name][0] + '<small class="clip">' + personaNames[f.name][1] + "</small></span>" + arrow,
-        () => { botView.stack.push({ page: "personaFile", id: f.name, before: f.text, text: f.text }); showBot(1); }, "botLine", personaNames[f.name][0], { name: f.name }))) + '<p class="botSec">存好后，下一句话就生效。更新 Bot 不会改掉这些。</p>' : '<p class="sub">正在读取…</p>');
+        () => { botView.stack.push({ page: "personaFile", id: f.name, before: f.text, text: f.text, reset: data.resets?.includes(f.name) }); showBot(1); }, "botLine", personaNames[f.name][0], { name: f.name }))) + '<p class="botSec">存好后，下一句话就生效。你改过的，更新 Bot 时不会覆盖。</p>' : '<p class="sub">正在读取…</p>');
     },
   },
   personaFile: {
-    frame: (h, view) => botHead(personaNames[view.id][0], '<span class="grow"></span>' + tbtn("persona-save", "保存", savePersona, "botName still")) + '<p id="botNote" role="status" hidden></p><textarea id="personaText" data-testid="persona-text" aria-label="' + personaNames[view.id][0] + '" spellcheck="false"></textarea>',
+    frame: (h, view) => botHead(personaNames[view.id][0], '<span class="grow"></span>' + tbtn("persona-save", "保存", savePersona, "botName still")) + '<p id="botNote" role="status" hidden></p><textarea id="personaText" data-testid="persona-text" aria-label="' + personaNames[view.id][0] + '" spellcheck="false"></textarea>' +
+      (view.id === "USER.md" ? '<p class="botSec">每条以“- ”开头，才会一起带给任务。</p>' : view.reset ? tbtn("persona-reset", "恢复出厂", () => resetPersona(h, view), "botOther") : ""),
     paint(h, b, view) {
       const text = $("#personaText");
       if (text.oninput) return;
@@ -1090,7 +1113,45 @@ function newBotTalk(h, view) {
     contextChanged(view);
   });
 }
-const personaNames = { "SOUL.md": ["Bot 的性格", "名字、说话的口气"], "USER.md": ["你的偏好", "你说过“记住”和“以后都这样”的事"], "AGENTS.md": ["补充规则", "想让它一直照做的事"] };
+const personaNames = { "SOUL.md": ["它是谁", "SOUL.md · 定位、口气"], "USER.md": ["关于你", "USER.md · 你的习惯和偏好"], "AGENTS.md": ["怎么做事", "AGENTS.md · 什么自己做、什么派出去、怎么核对"] };
+/** Adds or removes one kit. Every page that shows the list gets the answer. */
+async function changeKit(h, how, name) {
+  dismiss();
+  const now = await botCall(h, "kits." + how, { name });
+  for (const view of botView?.stack || []) {
+    if (view.page === "bot") view.data = null;
+    if (!["kits", "kitsAdd"].includes(view.page)) continue;
+    view.mark = (view.mark || 0) + 1; // a list asked for before is older than this one
+    view.data = now;
+    view.gone = how === "remove" ? name : "";
+  }
+  paintBot();
+}
+/** What a kit is made of. `ask`: it was tapped to be added, and there is something to know first. */
+function kitSheet(h, k, ask = false) {
+  const part = (title, names) => '<div class="botLine"><b>' + title + '</b><span class="grow">' + (names.length ? names.length + " 个<small>" + names.map(esc).join("、") + "</small>" : "没有") + "</span></div>";
+  sheet((ask ? "添加 " : "") + k.name + (ask ? "？" : ""), "<p>" + esc(k.text) + "</p>" + (k.warning ? '<p class="botNotice">' + esc(k.warning) + "</p>" : "") +
+    (k.fresh.length ? "<p>更新后多了：" + esc(k.fresh.join("、")) + "。你同意后 Bot 才会用。</p>" : "") +
+    (k.pack ? "<p>这是一个包，整个一起加、一起删。里面有：</p>" + '<div class="botBox botParts">' + part("工具", k.tools) + part("Skill", k.skills) + "</div>" : '<p class="sub">单独一个 ' + (k.skills.length ? "Skill" : "Extension") + "</p>") +
+    (k.fresh.length ? tbtn("kit-agree", "也给 Bot 用", () => changeKit(h, "add", k.name), "primary") : "") +
+    (k.on ? tbtn("kit-remove", "删除", () => changeKit(h, "remove", k.name), "plain danger") : tbtn("kit-confirm", "添加", () => changeKit(h, "add", k.name), "primary")));
+}
+function aliasSheet(h, p) {
+  sheet("别的叫法", '<p>你平时怎么叫「' + esc(p.name) + '」，用顿号隔开。</p><input id="aliasText" class="botFind inSheet" data-testid="alias-text" aria-label="别的叫法" autocomplete="off">' + tbtn("alias-save", "保存", async () => {
+    await botCall(h, "project.aliases", { name: p.name, aliases: $("#aliasText").value.split(/[、，,]/) });
+    dismiss();
+    await readBot(h);
+  }, "primary"));
+  $("#aliasText").value = (p.aliases || []).join("、");
+}
+function resetPersona(h, view) {
+  question("恢复出厂？", "「" + personaNames[view.id][0] + "」里你改过的内容会换成原来的。", "恢复", async () => {
+    const { file } = await botCall(h, "persona.reset", { name: view.id });
+    view.before = view.text = file.text;
+    leavePersona();
+    toast("恢复好了，下一句话就生效");
+  });
+}
 async function savePersona() {
   const h = botView.host, view = botPage();
   const box = $("#personaText");
@@ -1123,6 +1184,10 @@ function bindBotSwipeRows(box, b) {
   for (const wrap of box.querySelectorAll("[data-bot-del-task]")) {
     const id = Number(wrap.dataset.botDelTask), t = taskOf(b, id), el = wrap.querySelector(":scope > button");
     if (el && t && !t.view.live) paneButtons.set(el, { title: t.title, remove: () => confirmDeleteBotTask(t) });
+  }
+  for (const wrap of box.querySelectorAll("[data-bot-del-kit]")) {
+    const name = wrap.dataset.botDelKit;
+    paneButtons.set(wrap.querySelector(":scope > button"), { title: name, remove: () => changeKit(botView.host, "remove", name).catch(showError) });
   }
   for (const wrap of box.querySelectorAll("[data-bot-del-schedule]")) {
     const id = Number(wrap.dataset.botDelSchedule), s = b.schedules.find((x) => x.id === id);

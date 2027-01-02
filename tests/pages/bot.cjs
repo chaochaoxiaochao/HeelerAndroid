@@ -20,6 +20,7 @@ function installBridge() {
     calls: [], failed: 0, dropped: 0, seq: 5, chat: 1, waiting: [], bot: query.get("s") !== "install", plain: query.get("s") === "plain", install: [], busy: false, answering: false, protocol: 3, keys: {}, sent: {}, n: 100, compacted: 0,
     tasks: [task(1, "深色模式", "HeelerAndroid", "running", "在改颜色"), task(2, "CI 为什么红", "pi-toolkit", "running", "在看日志"), task(3, "鹈鹕动图", null, "running", "在画第 6 帧"), task(4, "旧网页", null, "done", "做好了")],
     decisions: [], cards: [], routes: [{ message: 1, taskId: 1, how: "new" }, { message: 1, taskId: 2, how: "new" }, { message: 1, taskId: 3, how: "new" }],
+    kits: [{ name: "pi-web-access", text: "搜网页、读链接", pack: true, tools: ["web_search", "fetch_content"], skills: [], on: true }, { name: "web-browser", text: "打开网页、点按、截图", on: true }, { name: "tapd", text: "查和改 TAPD 需求、缺陷", warning: "它能改 TAPD 上的线上数据，隔离环境拦不住。" }, { name: "pdlog", text: "解压和查看日志" }, { name: "pi-codex-edit", text: "改文件", never: "改项目要走任务" }],
     messages: [{ id: "a", role: "user", text: "给 Heeler 加深色模式，CI 红了也查下，再把鹈鹕做成动图", at: now - 600000, message: 1, key: "k1" }, { id: "b", role: "assistant", text: "好，三件一起做，有要你定的再问你。", at: now - 599000 }],
     log: { 1: [{ id: "s1", kind: "event", text: "新会话，读了项目规矩", at: 1 }, { id: "s2", kind: "user", text: "给 Heeler 加深色模式", at: 2 }, { id: "s3", kind: "agent", text: "开始了。", at: 3 }] },
     helpers: [{ name: "查页面", status: "completed", paneId: null, step: 0 }, { name: "查主题", status: "running", paneId: "w9:p8", step: 1 }],
@@ -58,7 +59,7 @@ function installBridge() {
       if (f.protocol !== 3) return { protocol: f.protocol, version: "0.2.0", tasks: [{ odd: true }] };
       const tasks = f.tasks.map(seen), live = tasks.filter((t) => t.view.live), waiting = [...f.cards.filter((c) => c.kind === "merge" && !c.outcome && !c.merging).map((c) => ({ key: "card:" + c.id, target: "card-" + c.id, taskId: c.taskId, at: c.at, title: c.title, text: "等你合入" })), ...f.decisions.filter((d) => d.status === "pending").map((d) => ({ key: "decision:" + d.id, target: "decision-" + d.id, taskId: d.taskId, at: d.createdAt, title: d.title || "Bot", text: d.question }))].sort((a, b) => a.at - b.at);
       return { protocol: 3, version: "0.3.0", now: Date.now(), tasks, decisions: f.decisions, cards: f.cards, waiting, line: live.length ? live.length + " 件在做" : "现在没在做事", mood: f.busy ? "think" : waiting.length ? "ask" : live.length ? "busy" : "idle", busy: f.busy, answering: f.answering, ...(f.plainContext ? {} : { model: f.botModel }), last: null, schedules: f.schedules,
-        projects: Object.keys(f.projects).map((name) => ({ name, dir: "/home/u/" + name, tasks: f.tasks.filter((t) => t.project === name).length })), herdrSession: "bot", seq: f.seq, chat: f.chat };
+        projects: Object.keys(f.projects).map((name) => ({ name, dir: "/home/u/" + name, aliases: f.projects[name].aliases || [], tasks: f.tasks.filter((t) => t.project === name).length })), herdrSession: "bot", seq: f.seq, chat: f.chat };
     },
     "chat.list": ({ task: id }) => { if (id) { if (f.moved?.from === id) id = f.moved.to; return { task: id, log: [...f.log[id] || [], ...f.decisions.filter((d) => d.taskId === id && d.kind === "choice").map((d) => ({ id: "d" + d.id, kind: "ask", at: d.createdAt, decision: d })), ...f.cards.filter((c) => c.taskId === id).map((c) => ({ id: "r" + c.id, kind: "result", at: c.at, card: c }))].sort((a, b) => a.at - b.at), helpers: id === 1 ? f.helpers : [], ...(f.oldTalk ? {} : { talk: [...(f.talk?.[id] || []), ...(f.log[id] || []).map((x) => ({ ...x, side: { user: "user", event: "event" }[x.kind] || "agent" })), ...f.decisions.filter((d) => d.taskId === id && d.kind === "choice").map((d) => ({ id: "d" + d.id, side: "agent", kind: "ask", at: d.createdAt, decision: d })), ...f.cards.filter((c) => c.taskId === id).map((c) => ({ id: "r" + c.id, side: "agent", kind: "report", at: c.at, card: c, report: { status: "done", headline: c.headline, summary: c.summary, points: c.points, verification: "跑了 npm test", deviations: "" } }))].sort((a, b) => a.at - b.at) }) }; } return { messages: f.messages, routes: f.routes.map((r) => ({ ...r, title: f.get(r.taskId)?.title || "旧的", project: f.get(r.taskId)?.project })), busy: f.busy }; },
     "chat.send": once(({ text, project, key }) => { said(text, project, key); }),
@@ -77,14 +78,21 @@ function installBridge() {
     "decision.change": once(({ id, option, text }) => { const d = f.decisions.find((x) => x.id === id); f.settle(d, option, text); (f.sent[d.title] ??= []).push("改成" + d.answerLabel); }),
     "memory.undo": once(({ id }) => { const d = f.decisions.find((x) => x.id === id); d.status = "undone"; if (d.project) f.projects[d.project].memory = f.projects[d.project].memory.filter((x) => x !== d.question); else f.persona["USER.md"] = f.persona["USER.md"].replace("- " + d.question + "\n", ""); }),
     "memory.forget": once(({ text, project }) => { if (project) f.projects[project].memory = f.projects[project].memory.filter((x) => x !== text); else f.persona["USER.md"] = f.persona["USER.md"].replace("- " + text + "\n", ""); }),
+    "project.aliases": ({ name, aliases }) => { f.projects[name].aliases = aliases.map((x) => x.trim()).filter(Boolean); f.change(); return {}; },
+    "project.remove": once(({ name }) => { delete f.projects[name]; }),
     "project.get": ({ name }) => ({ name, dir: "/home/u/" + name, ...f.projects[name] }),
-    "bot.context": () => f.plainContext ? { percent: 30, summary: null } : { limit: 40000, auto: 30000, most: 485616, rest: { tokens: 20000, minutes: 60 }, ...f.limits, ...(f.renewed ? { percent: 9, tokens: 3600, parts: { rules: 3600, summary: 0, chat: 0, tasks: 0 }, summary: null } : f.compacted ? { percent: 11, tokens: 4400, parts: { rules: 3400, summary: 1000, chat: 0, tasks: 0 }, summary: "三件事在做" } : { percent: 30, tokens: 12000, parts: { rules: 3400, summary: 0, chat: 600, tasks: 8000 }, summary: null }) },
+    "bot.context": () => ({ ...methods.contextNow(), ...(f.plainContext ? {} : { kits: f.kits.filter((k) => k.on).map((k) => k.name) }) }),
+    contextNow: () => f.plainContext ? { percent: 30, summary: null } : { limit: 40000, auto: 30000, most: 485616, rest: { tokens: 20000, minutes: 60 }, ...f.limits, ...(f.renewed ? { percent: 9, tokens: 3600, parts: { rules: 3600, summary: 0, chat: 0, tasks: 0 }, summary: null } : f.compacted ? { percent: 11, tokens: 4400, parts: { rules: 3400, summary: 1000, chat: 0, tasks: 0 }, summary: "三件事在做" } : { percent: 30, tokens: 12000, parts: { rules: 3400, summary: 0, chat: 600, tasks: 8000 }, summary: null }) },
     "bot.limits": ({ auto, rest, minutes }) => { const old = { auto: 30000, rest: { tokens: 20000, minutes: 60 }, ...f.limits }, now = auto ?? old.auto; f.limits = { auto: now, limit: now + 10000, rest: { tokens: Math.min(rest ?? old.rest.tokens, now - 5000), minutes: minutes ?? old.rest.minutes } }; return methods["bot.context"](); },
     "model.list": () => ({ models: f.models, bot: f.botModel, tasks: f.taskModel || null, pi: { model: "agy/neon", modelName: "Gemini 4 Neon", thinking: "high" } }),
     "model.set": ({ of, model, thinking }) => { const named = { model, modelName: f.models.find((m) => m.model === model)?.name, thinking }; if (of === "bot") f.botModel = named; else if (of === "tasks") f.taskModel = model && { model, thinking }; else { const t = f.get(of); if (t.status === "running") t.nextModel = named; else Object.assign(t, named); } f.change(); return { ok: true }; },
     "bot.new": once(() => { f.renewed = true; f.messages.push({ id: "n" + f.id(), role: "event", text: "开了新会话，前面的聊天 Bot 不再带着", at: Date.now() }); return { done: true }; }),
     "bot.compact": once(() => { f.compacted++; f.messages.push({ id: "c" + f.id(), role: "event", text: "整理了前面的对话，记录都在上面", at: Date.now() }); return { done: true, before: 30, ...methods["bot.context"]() }; }),
-    "persona.list": () => ({ files: Object.entries(f.persona).map(([name, text]) => ({ name, text })), tone: f.tone, memory: lines() }),
+    "kits.list": () => ({ kits: f.kits.map((k) => ({ from: "", pack: false, tools: [], skills: [k.name], never: null, on: false, fresh: [], warning: null, ...k })) }),
+    "kits.add": ({ name }) => { Object.assign(f.kits.find((k) => k.name === name), { on: true, fresh: [] }); return methods["kits.list"](); },
+    "kits.remove": ({ name }) => { f.kits.find((k) => k.name === name).on = false; return methods["kits.list"](); },
+    "persona.reset": ({ name }) => { f.persona[name] = "出厂的\n"; return { file: { name, text: f.persona[name] } }; },
+    "persona.list": () => ({ resets: ["SOUL.md", "AGENTS.md"], files: Object.entries(f.persona).map(([name, text]) => ({ name, text })), tone: f.tone, memory: lines() }),
     "persona.save": ({ name, text }) => { f.persona[name] = text; return { file: { name, text } }; },
     "persona.tone": ({ name }) => { f.tone = name; return { tone: name }; },
     "schedule.toggle": once(({ id, enabled }) => { f.schedules.find((s) => s.id === id).enabled = enabled; }),
@@ -220,6 +228,14 @@ function installBridge() {
       assert.equal(await count(".botBubble img"), 0, "markup in a message stays text");
       await tap(links);
       assert.deepEqual(await run(() => fixture.calls.filter((c) => ["link", "preview"].includes(c[0])).map((c) => c[2].url || c[2].path)), ["/home/u/files/原图.html", "https://example.invalid/a?b=1&c=2"]);
+      // What the bot made itself stands under its words and opens like a file on a card.
+      await run(() => { fixture.messages.push({ id: "made", role: "assistant", at: Date.now(), text: "做好了：骰子", files: [{ path: "/home/u/files/dice/骰子.html" }] }); fixture.change(); });
+      const made = T("bot-chat") + " .botMade " + T("bot-file");
+      await see(made);
+      assert.match(await text(made), /骰子\.html[\s\S]*网页 · 点开看/);
+      await shot("chat-made");
+      await tap(made);
+      assert.equal(await run(() => fixture.calls.filter((c) => c[0] === "preview").at(-1)[2].path), "/home/u/files/dice/骰子.html");
     });
 
     await fresh();
@@ -605,6 +621,21 @@ function installBridge() {
       for (const part of [/Herdr workspace/, /深色模式/, /合入前跑 ci\/test\.sh/]) assert.match(page, part);
       assert.doesNotMatch(page, /鹈鹕|CI 为什么红/);
       await shot("project");
+      await tap(T("project-aliases"));
+      await p.locator(T("alias-text")).fill("手机端、 App ，");
+      await shot("project-aliases");
+      await tap(T("alias-save"));
+      await p.locator(T("project-aliases"), { hasText: "手机端、App" }).waitFor();
+      // Taking one off the list asks first, and says that the code stays.
+      await run(() => { fixture.projects["old-site"] = { memory: [], rules: [] }; fixture.change(); back(); });
+      await tap(T("project-row") + '[data-name="old-site"]');
+      await tap(T("project-remove"));
+      await words("目录和代码都不动");
+      assert.equal((await calls("project.remove")).length, 0);
+      await p.locator("#overlay button", { hasText: "移除" }).click();
+      await p.locator(T("project-row") + '[data-name="old-site"]').waitFor({ state: "detached" });
+      await see(T("project-row"));
+      await tap(T("project-row") + '[data-name="HeelerAndroid"]');
       await tap(T("memory-forget"));
       await p.getByText("签名文件不进 Git").waitFor({ state: "detached" });
       await tap(T("project-scope"));
@@ -658,7 +689,51 @@ function installBridge() {
       await tap(T("persona-save"));
       await see(T("persona-file"));
       assert.deepEqual(await calls("persona.save"), [{ name: "SOUL.md", text: "短一点", before: "# 你是谁\n" }]);
+      await tap(T("persona-file") + '[data-name="SOUL.md"]');
+      await tap(T("persona-reset"));
+      await p.getByRole("button", { name: "恢复", exact: true }).click();
+      await see(T("persona-file"));
+      assert.equal(await run(() => fixture.persona["SOUL.md"]), "出厂的\n");
       await tap(T("back"));
+    });
+    await show("kits", async () => {
+      assert.match(await text(T("kits-open")), /pi-web-access、web-browser/);
+      await tap(T("kits-open"));
+      const names = () => p.locator(T("kit-row")).evaluateAll((all) => all.map((e) => e.getAttribute("aria-label")));
+      await see(T("kit-row"));
+      assert.deepEqual(await names(), ["pi-web-access", "web-browser"]);
+      await shot("kits");
+      await tap(T("kit-row") + '[aria-label="pi-web-access"]');
+      await words("整个一起加、一起删");
+      await words("web_search、fetch_content");
+      await shot("kit-parts");
+      await run(() => dismiss());
+      const row = await p.locator('[data-bot-del-kit="web-browser"] > button').boundingBox(), cdp = await p.context().newCDPSession(p), y = row.y + row.height / 2;
+      const touch = (type, x) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+      await touch("touchStart", 300); for (let x = 285; x >= 200; x -= 15) await touch("touchMove", x); await touch("touchEnd");
+      await p.locator('[data-bot-del-kit="web-browser"] .swipeTray button').click();
+      await see(T("kit-gone"));
+      assert.deepEqual(await names(), ["pi-web-access"]);
+      await tap(T("kit-undo"));
+      await p.locator('[data-bot-del-kit="web-browser"]').waitFor();
+      await tap(T("kits-more"));
+      await p.locator(T("kit-find")).fill("日志");
+      await tap('[aria-label="添加 pdlog"]');
+      await words("已添加");
+      assert.equal(await p.locator(T("kit-find")).inputValue(), "日志", "what was typed stays");
+      await p.locator(T("kit-find")).fill("");
+      await tap('[aria-label="添加 tapd"]');
+      await words("线上数据");
+      assert.equal(await run(() => !!fixture.kits.find((k) => k.name === "tapd").on), false, "nothing is added before the user knows");
+      await shot("kit-warning");
+      await run(() => dismiss());
+      await tap(T("kit-never"));
+      await words("改项目要走任务");
+      await shot("kits-add");
+      await tap(T("back"));
+      assert.deepEqual(await names(), ["pi-web-access", "web-browser", "pdlog"]);
+      await tap(T("back"));
+      assert.match(await text(T("kits-open")), /pdlog/);
     });
     await show("context", async () => {
       assert.match(await text(T("context-open")), /用了 40%/);

@@ -1,7 +1,7 @@
 // The real app on the emulator, over real SSH, with the real service, Herdr and Pi. Only the models are scripted.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -155,6 +155,23 @@ try {
     await phone.tap(T("bot-tone"), "活泼");
     await phone.see(T("bot-tone") + ".on", "活泼");
     assert.equal((await w.call("persona.list")).tone, "活泼");
+  });
+  await show("kits", async () => {
+    // Installed while the service runs: the page reads Pi anew, and nothing new is added by itself.
+    const dir = join(w.home, ".pi", "agent", "skills", "star-map");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "SKILL.md"), "---\nname: star-map\ndescription: Draws a map of the stars.\n---\nDraw it.\n");
+    await phone.tap(T("kits-open"));
+    await phone.tap(T("kits-more"));
+    await phone.see(T("kit-about"), "star-map");
+    assert.equal((await w.call("kits.list")).kits.find((kit) => kit.name === "star-map").on, false);
+    await phone.tap('[aria-label="添加 star-map"]');
+    await until("the bot has it", async () => (await w.call("kits.list")).kits.find((kit) => kit.name === "star-map").on);
+    await phone.shot("16-kits-add");
+    await phone.back();
+    await phone.see(T("kit-row"), "star-map");
+    await phone.shot("16-kits");
+    await phone.back();
   });
   await show("models", async () => {
     await phone.tap(T("model-tasks"));
